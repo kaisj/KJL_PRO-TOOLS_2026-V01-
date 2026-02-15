@@ -2,6 +2,7 @@
 import React from 'react';
 import { NAV_ITEMS } from '../constants';
 import { ToolType } from '../types';
+import { LayoutGrid, Home } from 'lucide-react';
 
 interface SidebarProps {
   activeTool: ToolType;
@@ -21,7 +22,7 @@ const Sidebar: React.FC<SidebarProps> = ({ activeTool, onNavigate }) => {
         </div>
       </div>
 
-      <nav className="flex-1 px-4 py-4 space-y-2">
+      <nav className="flex-1 px-4 py-4 space-y-2 overflow-y-auto">
         {NAV_ITEMS.map((item) => (
           <button
             key={item.id}
@@ -46,14 +47,22 @@ const Sidebar: React.FC<SidebarProps> = ({ activeTool, onNavigate }) => {
         ))}
       </nav>
 
-      <div className="p-4 border-t border-slate-800">
+      <div className="p-4 border-t border-slate-800 space-y-4 bg-slate-900/50">
         <div className="hidden md:block p-4 bg-slate-950/50 rounded-2xl border border-slate-800">
-          <p className="text-[10px] uppercase font-bold text-slate-500 mb-2">Workspace</p>
+          <p className="text-[10px] uppercase font-bold text-slate-500 mb-2 tracking-widest">Workspace Status</p>
           <div className="flex items-center gap-2">
             <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            <span className="text-[11px] font-medium text-emerald-400">READY</span>
+            <span className="text-[11px] font-black text-emerald-400 uppercase">READY</span>
           </div>
         </div>
+
+        <button 
+          onClick={() => onNavigate('polyline')}
+          className="w-full flex items-center justify-center gap-3 p-4 bg-slate-800 hover:bg-emerald-500 hover:text-slate-950 text-emerald-400 rounded-2xl border border-slate-700 hover:border-emerald-400 transition-all group shadow-lg active:scale-95"
+        >
+          <LayoutGrid size={18} className="group-hover:rotate-90 transition-transform duration-500" />
+          <span className="hidden md:block text-[11px] font-black uppercase tracking-widest">Menu Principal</span>
+        </button>
       </div>
     </aside>
   );
