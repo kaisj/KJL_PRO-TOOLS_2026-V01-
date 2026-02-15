@@ -1,5 +1,5 @@
 
-export type ToolType = 'polyline' | 'counter' | 'layers' | 'blocks' | 'library' | 'advanced' | 'settings';
+export type ToolType = 'polyline' | 'preview' | 'counter' | 'layers' | 'blocks' | 'library' | 'advanced' | 'settings';
 
 export interface BlockData {
   id: string;

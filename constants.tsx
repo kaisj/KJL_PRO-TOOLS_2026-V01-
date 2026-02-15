@@ -8,12 +8,14 @@ import {
   Library, 
   Wrench, 
   Settings as SettingsIcon,
-  Maximize2
+  Maximize2,
+  Eye
 } from 'lucide-react';
 import { ToolType } from './types';
 
 export const NAV_ITEMS = [
   { id: 'polyline' as ToolType, label: 'Polyline Tools', icon: <Square size={20} />, description: 'Extract coordinates and label vertices' },
+  { id: 'preview' as ToolType, label: 'Geometry Preview', icon: <Eye size={20} />, description: 'Interactive CAD canvas and measurement' },
   { id: 'counter' as ToolType, label: 'Block Counter', icon: <Hash size={20} />, description: 'Scan and count blocks in drawing' },
   { id: 'layers' as ToolType, label: 'Layer Manager', icon: <Layers size={20} />, description: 'Control and synchronize layers' },
   { id: 'blocks' as ToolType, label: 'Block Manager', icon: <Box size={20} />, description: 'WBlock export and renaming' },
