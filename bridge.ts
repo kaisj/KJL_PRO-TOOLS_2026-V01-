@@ -1,7 +1,6 @@
 
 /**
  * Bridge Service for Eel communication
- * Encapsulates all Python calls to provide a clean API to the frontend.
  */
 
 const delay = (ms: number) => new Promise(res => setTimeout(res, ms));
@@ -12,9 +11,7 @@ const eelMock = {
     return [
       { id: 1, x: 145.23, y: 890.12, z: 0.0, dist: 0.0 },
       { id: 2, x: 160.45, y: 905.34, z: 0.0, dist: 21.52 },
-      { id: 3, x: 180.89, y: 910.11, z: 0.0, dist: 42.10 },
-      { id: 4, x: 205.12, y: 915.00, z: 0.0, dist: 67.45 },
-      { id: 5, x: 220.00, y: 900.50, z: 0.0, dist: 85.30 }
+      { id: 3, x: 180.89, y: 910.11, z: 0.0, dist: 42.10 }
     ];
   },
   insert_blocks: (config: any) => () => Promise.resolve({ success: true, count: 5 }),
@@ -26,19 +23,34 @@ const eelMock = {
   check_objects: () => () => Promise.resolve({ blocks: 5, texts: 5, mleaders: 5, dims: 4 }),
   delete_objects: (type: string) => () => Promise.resolve(true),
   get_styles: (type: string) => () => Promise.resolve(
-    type === 'dim' ? ['Standard', 'ISO-25', 'Annotative'] : ['Standard', 'Annotative', 'LeaderStyle1']
+    type === 'dim' ? ['Standard', 'ISO-25', 'Annotative'] : ['Standard', 'Annotative']
   ),
   count_blocks: () => async () => {
     await delay(800);
     return [
       { name: 'MOB_Bureau', count: 12, type: 'Static' },
-      { name: 'EQUIP_PC', count: 45, type: 'Dynamic' },
-      { name: 'CHAISE_Ergo', count: 15, type: 'Static' },
-      { name: 'LAMP_Table', count: 8, type: 'Static' },
-      { name: 'PORT_Entree', count: 4, type: 'Dynamic' },
-      { name: 'FEN_Alu', count: 10, type: 'Dynamic' }
+      { name: 'EQUIP_PC', count: 45, type: 'Dynamic' }
     ];
   },
+  // Block Manager Mock
+  get_block_definitions: () => async () => {
+    await delay(600);
+    return [
+        { name: "MOB_Table_Reunion", type: "Static", isUsed: true, isXRef: false },
+        { name: "EQUIP_Clim_Ext", type: "Dynamic", isUsed: true, isXRef: false },
+        { name: "ARCHI_Logo_Client", type: "Static", isUsed: false, isXRef: true },
+        { name: "MOB_Fauteuil_V01", type: "Static", isUsed: true, isXRef: false },
+        { name: "ELEC_Prise_Double", type: "Dynamic", isUsed: true, isXRef: false },
+        { name: "EQUIP_PC_Portable", type: "Static", isUsed: false, isXRef: false },
+        { name: "KJL_Title_Block", type: "Static", isUsed: true, isXRef: false },
+        { name: "FEN_Alu_Coulissante", type: "Dynamic", isUsed: true, isXRef: false },
+    ];
+  },
+  rename_block_definition: (oldName: string, newName: string) => () => Promise.resolve({ success: true }),
+  purge_unused_blocks: () => () => Promise.resolve({ success: true, purgedCount: 2 }),
+  export_wblock: (name: string, path: string, settings: any) => () => Promise.resolve({ success: true }),
+  batch_export_wblocks: (names: string[], path: string, settings: any) => () => Promise.resolve({ success: true, exportedCount: names.length }),
+  
   export_to_excel: (data: string) => () => Promise.resolve({ success: true }),
   purge_drawing: () => () => Promise.resolve(true),
   get_layers: () => () => Promise.resolve([
@@ -73,6 +85,32 @@ export const CADService = {
   async checkObjects() { return await eel.check_objects()(); },
   async deleteObjects(type: string) { return await eel.delete_objects(type)(); },
   async getStyles(type: string) { return await eel.get_styles(type)(); },
+
+  // Block Manager Service
+  async scanBlockDefinitions(): Promise<any[]> {
+    try {
+      return await eel.get_block_definitions()();
+    } catch (err) {
+      console.error("Block Scan Error:", err);
+      return [];
+    }
+  },
+
+  async renameBlock(oldName: string, newName: string) {
+    return await eel.rename_block_definition(oldName, newName)();
+  },
+
+  async purgeUnusedBlocks() {
+    return await eel.purge_unused_blocks()();
+  },
+
+  async exportWBlock(name: string, path: string, settings: any) {
+    return await eel.export_wblock(name, path, settings)();
+  },
+
+  async batchExportWBlocks(names: string[], path: string, settings: any) {
+    return await eel.batch_export_wblocks(names, path, settings)();
+  },
 
   async scanBlocks(): Promise<any[]> {
     try {

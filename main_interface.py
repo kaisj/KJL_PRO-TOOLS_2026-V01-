@@ -60,6 +60,43 @@ def count_blocks():
     ]
 
 @eel.expose
+def get_block_definitions():
+    """Simulates fetching all block definitions from the CAD database."""
+    return [
+        {"name": "MOB_Table_Reunion", "type": "Static", "isUsed": True, "isXRef": False},
+        {"name": "EQUIP_Clim_Ext", "type": "Dynamic", "isUsed": True, "isXRef": False},
+        {"name": "ARCHI_Logo_Client", "type": "Static", "isUsed": False, "isXRef": True},
+        {"name": "MOB_Fauteuil_V01", "type": "Static", "isUsed": True, "isXRef": False},
+        {"name": "ELEC_Prise_Double", "type": "Dynamic", "isUsed": True, "isXRef": False},
+        {"name": "EQUIP_PC_Portable", "type": "Static", "isUsed": False, "isXRef": False},
+        {"name": "KJL_Title_Block", "type": "Static", "isUsed": True, "isXRef": False},
+        {"name": "FEN_Alu_Coulissante", "type": "Dynamic", "isUsed": True, "isXRef": False},
+    ]
+
+@eel.expose
+def rename_block_definition(old_name, new_name):
+    print(f"Renaming block '{old_name}' to '{new_name}'")
+    return {"success": True}
+
+@eel.expose
+def purge_unused_blocks():
+    print("Purging unused block definitions...")
+    return {"success": True, "purgedCount": 2}
+
+@eel.expose
+def export_wblock(block_name, path, settings):
+    print(f"Exporting WBlock: {block_name} to {path} with settings {settings}")
+    return {"success": True}
+
+@eel.expose
+def batch_export_wblocks(block_names, path, settings):
+    """Handles multiple WBlock exports in a single call."""
+    print(f"Batch Exporting {len(block_names)} blocks to {path}...")
+    for name in block_names:
+        print(f"-> Exporting {name}...")
+    return {"success": True, "exportedCount": len(block_names)}
+
+@eel.expose
 def export_to_excel(data_json):
     try:
         data = json.loads(data_json)
@@ -70,7 +107,6 @@ def export_to_excel(data_json):
 
 @eel.expose
 def get_layers():
-    # Simulation of pyautocad layer scanning
     return [
         {"name": "0", "color": "7", "linetype": "Continuous", "lineweight": "Default", "visible": True, "isFrozen": False, "isLocked": False, "isPlottable": True, "description": "Default layer"},
         {"name": "CLOISON", "color": "1", "linetype": "Continuous", "lineweight": "0.35", "visible": True, "isFrozen": False, "isLocked": False, "isPlottable": True, "description": "Interior walls"},
@@ -79,45 +115,30 @@ def get_layers():
 
 @eel.expose
 def apply_layers_to_drawing(layers_json):
-    """
-    Simulates applying the UI layer state back to AutoCAD using pyautocad.
-    """
     try:
         layers = json.loads(layers_json)
         print(f"Applying {len(layers)} layers to active AutoCAD drawing...")
-        # Conceptual: acad = Autocad(); for layer in layers: acad.doc.Layers.Add(layer['name'])...
         return {"success": True}
     except Exception as e:
         return {"success": False, "error": str(e)}
 
 @eel.expose
 def export_layers_csv(active_file, layers_json):
-    """
-    Exports layer list to CSV named after the active drawing.
-    """
     try:
         layers = json.loads(layers_json)
         base_name = active_file.replace('.dwg', '').replace('.DWG', '')
         filename = f"{base_name}_Layers.csv"
-        
-        # Save to current project root for simplicity
         with open(filename, 'w', newline='', encoding='utf-8') as f:
             if layers:
                 writer = csv.DictWriter(f, fieldnames=layers[0].keys())
                 writer.writeheader()
                 writer.writerows(layers)
-        
-        print(f"Layer CSV exported: {filename}")
         return {"success": True, "filename": filename}
     except Exception as e:
         return {"success": False, "error": str(e)}
 
 @eel.expose
 def import_layers_from_file():
-    """
-    Simulates importing layer configurations from a file.
-    """
-    # In a real app, this would use a file dialog.
     return [
         {"name": "NEW_IMPORT_LAYER", "color": "2", "linetype": "Dashed", "lineweight": "Default", "visible": True, "isFrozen": False, "isLocked": False, "isPlottable": True}
     ]
