@@ -1,36 +1,13 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { 
-  Package, 
-  Download, 
-  Edit3, 
-  Trash2, 
-  FolderSync, 
-  Box, 
-  Search, 
-  Filter, 
-  RefreshCw, 
-  Loader2, 
-  X, 
-  CheckCircle2, 
-  AlertTriangle,
-  FileDown,
-  ChevronRight,
-  Info,
-  Layers,
-  Settings2,
-  CheckSquare,
-  Square,
-  Copy,
-  Zap,
-  LayoutGrid,
-  List,
-  ArrowUpDown,
-  ChevronUp,
-  ChevronDown,
-  ExternalLink
+  Package, Download, Edit3, Trash2, FolderSync, Box, Search, Filter, RefreshCw, Loader2, 
+  X, CheckCircle2, AlertTriangle, FileDown, ChevronRight, Info, Layers, Settings2, 
+  CheckSquare, Square, Copy, Zap, LayoutGrid, List, ArrowUpDown, ChevronUp, ChevronDown, 
+  ExternalLink, MousePointer2, Paintbrush, FileText, Crosshair, GripVertical, Hash
 } from 'lucide-react';
 import { CADService } from '../../bridge';
+import CoordinateLabeler from './CoordinateLabeler';
 
 interface BlockDefinition {
   name: string;
@@ -55,6 +32,10 @@ const BlockManager: React.FC = () => {
   // Selection State
   const [selectedBlockNames, setSelectedBlockNames] = useState<string[]>([]);
   
+  // Pro Toolbar Visibility
+  const [showProToolbox, setShowProToolbox] = useState(false);
+  const [activeProTool, setActiveProTool] = useState<'xyxyz' | 'counter' | 'colorize' | 'modify' | null>(null);
+
   // Sorting State
   const [sortConfig, setSortConfig] = useState<{ key: SortKey; order: 'asc' | 'desc' | null }>({ key: 'name', order: 'asc' });
 
@@ -88,18 +69,8 @@ const BlockManager: React.FC = () => {
   }, []);
 
   const handleProAudit = async () => {
-    setIsProLoading(true);
-    try {
-      const res = await CADService.runBlockProAudit();
-      if (res.success) {
-        alert(`Block PRO! Audit complete. Optimized ${res.optimizedCount} definitions.`);
-        fetchBlocks();
-      }
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setIsProLoading(false);
-    }
+    // Replicating Python logic: show the floating toolbox
+    setShowProToolbox(!showProToolbox);
   };
 
   const handlePurge = async () => {
@@ -205,6 +176,33 @@ const BlockManager: React.FC = () => {
   return (
     <div className="grid grid-cols-1 lg:grid-cols-4 gap-6 h-[calc(100vh-160px)] animate-in fade-in slide-in-from-bottom-2 duration-500 relative">
       
+      {/* Coordinate Labeler Tool (PRO View) */}
+      {activeProTool === 'xyxyz' && <CoordinateLabeler onClose={() => setActiveProTool(null)} />}
+
+      {/* Floating PRO Toolbox (From BlockTab.py logic) */}
+      {showProToolbox && (
+        <div className="fixed right-10 top-1/2 -translate-y-1/2 z-[100] flex flex-col gap-2 p-2 bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-2xl shadow-2xl animate-in slide-in-from-right-4 duration-300">
+           <div className="px-3 py-1 flex items-center justify-center text-slate-600 border-b border-slate-800 pb-2 mb-1"><GripVertical size={14} /></div>
+           <button onClick={() => { setActiveProTool('xyxyz'); setShowProToolbox(false); }} className="w-12 h-12 flex items-center justify-center bg-slate-950 hover:bg-emerald-500/20 text-slate-500 hover:text-emerald-400 rounded-xl transition-all shadow-lg group relative" title="XY-XYZ Coordinate Labeler">
+              <Crosshair size={22} />
+              <div className="absolute left-[-110px] top-1/2 -translate-y-1/2 px-3 py-1.5 bg-slate-900 border border-slate-800 rounded-lg opacity-0 group-hover:opacity-100 transition-opacity text-[9px] font-black uppercase pointer-events-none tracking-widest text-emerald-400">XY-XYZ Tool</div>
+           </button>
+           <button className="w-12 h-12 flex items-center justify-center bg-slate-950 hover:bg-amber-500/20 text-slate-500 hover:text-amber-400 rounded-xl transition-all shadow-lg group relative" title="Block Counter App">
+              <Hash size={22} />
+              <div className="absolute left-[-110px] top-1/2 -translate-y-1/2 px-3 py-1.5 bg-slate-900 border border-slate-800 rounded-lg opacity-0 group-hover:opacity-100 transition-opacity text-[9px] font-black uppercase pointer-events-none tracking-widest text-amber-400">Block Counter</div>
+           </button>
+           <button className="w-12 h-12 flex items-center justify-center bg-slate-950 hover:bg-blue-500/20 text-slate-500 hover:text-blue-400 rounded-xl transition-all shadow-lg group relative" title="Colorize Blocks">
+              <Paintbrush size={22} />
+           </button>
+           <button className="w-12 h-12 flex items-center justify-center bg-slate-950 hover:bg-purple-500/20 text-slate-500 hover:text-purple-400 rounded-xl transition-all shadow-lg group relative" title="Modify Definitions">
+              <Settings2 size={22} />
+           </button>
+           <div className="border-t border-slate-800 mt-1 pt-2">
+             <button onClick={() => setShowProToolbox(false)} className="w-12 h-12 flex items-center justify-center bg-slate-950 hover:bg-red-500/20 text-slate-600 hover:text-red-400 rounded-xl transition-all"><X size={18} /></button>
+           </div>
+        </div>
+      )}
+
       {/* Rename Modal */}
       {renamingBlock && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-in fade-in">
@@ -342,18 +340,17 @@ const BlockManager: React.FC = () => {
               </div>
               
               <div className="flex bg-slate-950 border border-slate-800 rounded-2xl p-1">
-                 <button onClick={() => setViewMode('grid')} className={`p-2 rounded-xl transition-all ${viewMode === 'grid' ? 'bg-emerald-500 text-slate-950 shadow-lg' : 'text-slate-500 hover:text-slate-300'}`}><LayoutGrid size={16} /></button>
-                 <button onClick={() => setViewMode('table')} className={`p-2 rounded-xl transition-all ${viewMode === 'table' ? 'bg-emerald-500 text-slate-950 shadow-lg' : 'text-slate-500 hover:text-slate-300'}`}><List size={16} /></button>
+                 <button onClick={() => setViewMode('grid')} className={`p-2 rounded-xl transition-all ${viewMode === 'grid' ? 'bg-emerald-500 text-slate-950 shadow-lg' : 'text-slate-500 hover:text-slate-300'}`} title="Grid View"><LayoutGrid size={16} /></button>
+                 <button onClick={() => setViewMode('table')} className={`p-2 rounded-xl transition-all ${viewMode === 'table' ? 'bg-emerald-500 text-slate-950 shadow-lg' : 'text-slate-500 hover:text-slate-300'}`} title="Table View"><List size={16} /></button>
               </div>
            </div>
 
            <div className="flex items-center gap-3">
               <button 
                 onClick={handleProAudit}
-                disabled={isProLoading}
-                className="px-6 py-3 bg-gradient-to-r from-amber-500 to-emerald-500 hover:scale-105 text-slate-950 rounded-2xl font-black text-[10px] uppercase tracking-widest flex items-center gap-2 transition-all shadow-xl shadow-emerald-500/10 active:scale-95"
+                className={`px-6 py-3 rounded-2xl font-black text-[10px] uppercase tracking-widest flex items-center gap-2 transition-all shadow-xl shadow-emerald-500/10 active:scale-95 border ${showProToolbox ? 'bg-amber-500 text-slate-950 border-amber-400' : 'bg-gradient-to-r from-slate-900 to-slate-800 text-amber-500 border-slate-700 hover:border-amber-500/50'}`}
               >
-                {isProLoading ? <Loader2 size={16} className="animate-spin" /> : <Zap size={16} />}
+                <Zap size={16} className={showProToolbox ? 'fill-current' : ''} />
                 Block PRO!
               </button>
               <button onClick={fetchBlocks} disabled={loading} className="p-3 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-2xl border border-slate-700 transition-all">
@@ -457,6 +454,25 @@ const BlockManager: React.FC = () => {
               </div>
             </div>
           )}
+        </div>
+
+        {/* Footer Info */}
+        <div className="p-4 bg-slate-950/50 border-t border-slate-800 flex items-center justify-between px-8">
+           <div className="flex items-center gap-4">
+              <div className="flex items-center gap-2">
+                <div className="w-2 h-2 rounded-full bg-emerald-500" />
+                <span className="text-[9px] font-black text-slate-500 uppercase tracking-widest">Database Synced</span>
+              </div>
+              <div className="h-4 w-[1px] bg-slate-800" />
+              <div className="flex items-center gap-2">
+                <span className="text-[9px] font-black text-slate-500 uppercase tracking-widest">Active File:</span>
+                <span className="text-[9px] font-bold text-slate-300">JK_Docking_Station.dwg</span>
+              </div>
+           </div>
+           
+           <div className="text-[9px] font-black text-slate-600 uppercase tracking-widest">
+              KJL CAD Automation Suite v2.0
+           </div>
         </div>
       </div>
     </div>
