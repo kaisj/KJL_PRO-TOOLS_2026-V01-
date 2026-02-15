@@ -18,6 +18,8 @@ export interface LayerData {
   isPlottable: boolean;
   isFrozen: boolean;
   isLocked: boolean;
+  description?: string;
+  visible?: boolean;
 }
 
 export interface LibraryItem {

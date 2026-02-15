@@ -2,7 +2,7 @@
 import React, { useRef, useEffect, useState, useMemo } from 'react';
 import { 
   Maximize2, ZoomIn, ZoomOut, Target, Ruler, 
-  Trash2, RefreshCw, Eye, EyeOff, Gaps, 
+  Trash2, RefreshCw, Eye, EyeOff, 
   MousePointer2, Circle, Square, Minus, 
   ChevronRight, GripVertical, AlertCircle, Info,
   CheckCircle2, Box, Layers

@@ -2,6 +2,7 @@
 import eel
 import os
 import sys
+import re
 
 @eel.expose
 def extract_polyline_coords():
@@ -55,3 +56,44 @@ def count_blocks():
 @eel.expose
 def get_layers():
     return [{"name": "0", "color": "#FFFFFF", "linetype": "Continuous", "visible": True, "locked": False, "plottable": True}]
+
+@eel.expose
+def get_linetypes():
+    """
+    Scans the project root directory for all *.lin files (e.g., acad.lin).
+    Extracts linetype names defined with the '*' prefix.
+    """
+    # Initialize with default CAD linetypes
+    linetypes = {"Continuous", "ByLayer", "ByBlock"}
+    
+    try:
+        # Define root directory relative to this script
+        root_dir = os.path.dirname(os.path.abspath(__file__))
+        
+        # Scan for .lin files
+        for file_name in os.listdir(root_dir):
+            if file_name.lower().endswith('.lin'):
+                file_path = os.path.join(root_dir, file_name)
+                try:
+                    # Use errors='ignore' to handle binary or strangely encoded files gracefully
+                    with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
+                        for line in f:
+                            # AutoCAD linetype definitions start with '*'
+                            # Format: *LINETYPE_NAME, Description
+                            line = line.strip()
+                            if line.startswith('*'):
+                                # Split by comma to separate name from description
+                                parts = line.split(',')
+                                if parts:
+                                    # Remove the '*' and whitespace
+                                    lt_name = parts[0][1:].strip()
+                                    if lt_name:
+                                        linetypes.add(lt_name)
+                except Exception as file_error:
+                    print(f"Error reading linetype file {file_name}: {file_error}")
+                    
+    except Exception as e:
+        print(f"Global error scanning linetypes: {e}")
+    
+    # Return sorted list for the UI
+    return sorted(list(linetypes))

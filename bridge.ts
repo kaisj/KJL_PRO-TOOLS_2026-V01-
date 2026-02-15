@@ -42,7 +42,8 @@ const eelMock = {
     { name: '0', color: '#FFFFFF', linetype: 'Continuous', visible: true, locked: false, plottable: true },
     { name: 'CLOISON', color: '#FF0000', linetype: 'Continuous', visible: true, locked: false, plottable: true },
     { name: 'KJL_ANNOTATIONS', color: '#00FF00', linetype: 'Continuous', visible: true, locked: false, plottable: true }
-  ])
+  ]),
+  get_linetypes: () => () => Promise.resolve(['Continuous', 'DASHED', 'HIDDEN', 'CENTER', 'PHANTOM', 'DOT'])
 };
 
 const eel = (window as any).eel || eelMock;
@@ -91,6 +92,15 @@ export const CADService = {
     } catch (err) {
       console.error("Layer Fetch Error:", err);
       return [];
+    }
+  },
+
+  async getLinetypes(): Promise<string[]> {
+    try {
+      return await eel.get_linetypes()();
+    } catch (err) {
+      console.error("Linetype Fetch Error:", err);
+      return ["Continuous"];
     }
   }
 };
