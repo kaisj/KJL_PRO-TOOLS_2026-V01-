@@ -5,30 +5,99 @@ import sys
 import re
 import json
 import datetime
+import hashlib
 
-# Simulation d'une base de données de bibliothèque enrichie
+# Simulation d'une base de données de bibliothèque intelligente
 LIBRARY_DATABASE = [
-    {"id": "1", "name": "BUREAU_120x80", "path": "MOB/BUREAU_A.dwg", "hash": "geom_hash_a1", "attributes": {"Fournisseur": "IKEA", "Serie": "Malm", "Materiau": "Bois"}},
-    {"id": "2", "name": "CHAISE_ERG_01", "path": "MOB/CHAISE_A.dwg", "hash": "geom_hash_b2", "attributes": {"Fournisseur": "Steelcase", "Type": "Task", "Couleur": "Noir"}},
-    {"id": "3", "name": "BUREAU_PRO_NEW", "path": "MOB/BUREAU_TEMP.dwg", "hash": "geom_hash_a1", "attributes": {"Fournisseur": "IKEA", "Note": "Copie de travail"}},
-    {"id": "4", "name": "LAMPE_ARCHI", "path": "ELEC/LAMPE_L.dwg", "hash": "geom_hash_c3", "attributes": {"Puissance": "15W", "Culot": "E27"}},
-    {"id": "5", "name": "MOB_TABLE_REUNION", "path": "MOB/TABLE_R.dwg", "hash": "geom_hash_d4", "attributes": {"Capacite": "8 pers", "Fournisseur": "IKEA"}},
+    {
+        "id": "1", "name": "BUREAU_120x80", "path": "MOB/BUREAU_A.dwg", "hash": "geom_hash_a1", "version": "1.2", 
+        "tags": ["mobilier", "bureau", "travail"], "usage_count": 45, "isFavorite": True,
+        "mapping_layer": "MOB_MOBILIER",
+        "attributes": {"Fournisseur": "IKEA", "Serie": "Malm", "Materiau": "Bois"}
+    },
+    {
+        "id": "2", "name": "CHAISE_ERG_01", "path": "MOB/CHAISE_A.dwg", "hash": "geom_hash_b2", "version": "1.0", 
+        "tags": ["mobilier", "assise", "chaise"], "usage_count": 120, "isFavorite": False,
+        "mapping_layer": "MOB_MOBILIER",
+        "attributes": {"Fournisseur": "Steelcase", "Type": "Task", "Couleur": "Noir"}
+    },
+    {
+        "id": "3", "name": "BUREAU_PRO_NEW", "path": "MOB/BUREAU_TEMP.dwg", "hash": "geom_hash_a1", "version": "1.1", 
+        "tags": ["mobilier", "bureau"], "usage_count": 5, "isFavorite": False,
+        "mapping_layer": "MOB_MOBILIER",
+        "attributes": {"Fournisseur": "IKEA", "Note": "Copie de travail"}
+    },
+    {
+        "id": "4", "name": "LAMPE_ARCHI", "path": "ELEC/LAMPE_L.dwg", "hash": "geom_hash_c3", "version": "2.1", 
+        "tags": ["elec", "luminaire", "bureau"], "usage_count": 32, "isFavorite": True,
+        "mapping_layer": "ELE_EQUIPEMENT",
+        "attributes": {"Puissance": "15W", "Culot": "E27"}
+    },
+    {
+        "id": "5", "name": "MOB_TABLE_REUNION", "path": "MOB/TABLE_R.dwg", "hash": "geom_hash_d4", "version": "1.0", 
+        "tags": ["mobilier", "reunion", "table"], "usage_count": 12, "isFavorite": False,
+        "mapping_layer": "MOB_MOBILIER",
+        "attributes": {"Capacite": "8 pers", "Fournisseur": "IKEA"}
+    },
 ]
 
-# Nouvelles structures de données collaboratives
-COLLECTIONS = {
-    "Projet Tertiaire X": ["1", "2", "5"],
-    "Standard KJL 2026": ["2", "4"]
+DRAWING_BLOCK_VERSIONS = {
+    "BUREAU_120x80": "1.0",
+    "CHAISE_ERG_01": "1.0",
+    "LAMPE_ARCHI": "2.0"
 }
 
-INSERTION_HISTORY = [
-    {"id": "h1", "assetName": "BUREAU_120x80", "user": "Admin", "timestamp": "2025-05-20 10:30:12"},
-    {"id": "h2", "assetName": "CHAISE_ERG_01", "user": "Expert_User", "timestamp": "2025-05-20 11:15:45"},
-]
+INSERTION_HISTORY = []
+COLLECTIONS = {"Standard KJL": ["1", "2", "4"]}
 
 @eel.expose
 def get_library_assets():
+    for asset in LIBRARY_DATABASE:
+        asset["updateAvailable"] = False
+        if asset["name"] in DRAWING_BLOCK_VERSIONS:
+            if asset["version"] > DRAWING_BLOCK_VERSIONS[asset["name"]]:
+                asset["updateAvailable"] = True
     return LIBRARY_DATABASE
+
+@eel.expose
+def get_frequent_assets():
+    return sorted(LIBRARY_DATABASE, key=lambda x: x["usage_count"], reverse=True)[:4]
+
+@eel.expose
+def get_contextual_suggestions(last_asset_id):
+    last_asset = next((a for a in LIBRARY_DATABASE if a["id"] == last_asset_id), None)
+    if not last_asset: return []
+    suggestions = []
+    for asset in LIBRARY_DATABASE:
+        if asset["id"] == last_asset_id: continue
+        common = set(asset["tags"]) & set(last_asset["tags"])
+        if common:
+            suggestions.append(asset)
+    return suggestions[:3]
+
+@eel.expose
+def log_insertion(asset_name, user="User_A"):
+    for asset in LIBRARY_DATABASE:
+        if asset["name"] == asset_name:
+            asset["usage_count"] += 1
+            break
+    new_entry = {
+        "id": hashlib.md5(str(datetime.datetime.now()).encode()).hexdigest()[:8],
+        "assetName": asset_name,
+        "user": user,
+        "timestamp": datetime.datetime.now().strftime("%H:%M:%S"),
+        "date": datetime.datetime.now().strftime("%Y-%m-%d")
+    }
+    INSERTION_HISTORY.insert(0, new_entry)
+    return {"success": True, "history": INSERTION_HISTORY[:10]}
+
+@eel.expose
+def toggle_favorite(asset_id):
+    for asset in LIBRARY_DATABASE:
+        if asset["id"] == asset_id:
+            asset["isFavorite"] = not asset["isFavorite"]
+            return asset["isFavorite"]
+    return False
 
 @eel.expose
 def get_collections():
@@ -36,30 +105,18 @@ def get_collections():
 
 @eel.expose
 def create_collection(name):
-    if name not in COLLECTIONS:
+    if name and name not in COLLECTIONS:
         COLLECTIONS[name] = []
-    return COLLECTIONS
+        return {"success": True, "collections": COLLECTIONS}
+    return {"success": False, "error": "Nom invalide ou déjà existant"}
 
 @eel.expose
 def add_to_collection(coll_name, asset_id):
-    if coll_name in COLLECTIONS and asset_id not in COLLECTIONS[coll_name]:
-        COLLECTIONS[coll_name].append(asset_id)
-    return COLLECTIONS
-
-@eel.expose
-def get_insertion_history():
-    return INSERTION_HISTORY
-
-@eel.expose
-def log_insertion(asset_name, user="Current User"):
-    new_entry = {
-        "id": hashlib.md5(str(datetime.datetime.now()).encode()).hexdigest()[:8],
-        "assetName": asset_name,
-        "user": user,
-        "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    }
-    INSERTION_HISTORY.insert(0, new_entry)
-    return INSERTION_HISTORY
+    if coll_name in COLLECTIONS:
+        if asset_id not in COLLECTIONS[coll_name]:
+            COLLECTIONS[coll_name].append(asset_id)
+            return {"success": True, "collections": COLLECTIONS}
+    return {"success": False}
 
 @eel.expose
 def analyze_library_duplicates():
@@ -75,22 +132,6 @@ def analyze_library_duplicates():
             seen_hashes[h] = item["id"]
     return duplicates
 
-# ... rest of existing exposes unchanged ...
 @eel.expose
-def extract_polyline_coords():
-    return [{"id": 1, "x": 145.23, "y": 890.12, "z": 0.0, "dist": 0.0}]
-@eel.expose
-def insert_blocks(config):
-    return {"success": True, "count": 3}
-@eel.expose
-def run_block_count_selection():
-    return [{"name": "MOB_Bureau", "count": 5, "type": "Simple"}]
-@eel.expose
-def get_block_definitions():
-    return [{"name": "MOB_Table", "type": "Static", "count": 4, "isUsed": True, "isXRef": False, "path": "Internal"}]
-@eel.expose
-def get_layers():
-    return [{"name": "0", "color": "7", "linetype": "Continuous", "visible": True}]
-@eel.expose
-def get_linetypes():
-    return ["Continuous", "ByLayer", "Dashed"]
+def get_insertion_history():
+    return INSERTION_HISTORY
