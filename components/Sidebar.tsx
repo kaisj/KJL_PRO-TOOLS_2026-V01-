@@ -57,8 +57,12 @@ const Sidebar: React.FC<SidebarProps> = ({ activeTool, onNavigate }) => {
         </div>
 
         <button 
-          onClick={() => onNavigate('polyline')}
-          className="w-full flex items-center justify-center gap-3 p-4 bg-slate-800 hover:bg-emerald-500 hover:text-slate-950 text-emerald-400 rounded-2xl border border-slate-700 hover:border-emerald-400 transition-all group shadow-lg active:scale-95"
+          onClick={() => onNavigate('dashboard')}
+          className={`w-full flex items-center justify-center gap-3 p-4 rounded-2xl border transition-all group shadow-lg active:scale-95 ${
+            activeTool === 'dashboard'
+            ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+            : 'bg-slate-800 hover:bg-emerald-500/10 text-emerald-400 border-slate-700 hover:border-emerald-400'
+          }`}
         >
           <LayoutGrid size={18} className="group-hover:rotate-90 transition-transform duration-500" />
           <span className="hidden md:block text-[11px] font-black uppercase tracking-widest">Menu Principal</span>

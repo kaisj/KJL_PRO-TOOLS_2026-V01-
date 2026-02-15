@@ -3,6 +3,7 @@ import React, { useState, useEffect } from 'react';
 import Sidebar from './components/Sidebar';
 import Header from './components/Header';
 import ToolLayout from './components/ToolLayout';
+import Dashboard from './components/tools/Dashboard';
 import PolylineTools from './components/tools/PolylineTools';
 import PolylinePreview from './components/tools/PolylinePreview';
 import BlockCounter from './components/tools/BlockCounter';
@@ -14,7 +15,7 @@ import Settings from './components/tools/Settings';
 import { ToolType } from './types';
 
 const App: React.FC = () => {
-  const [activeTool, setActiveTool] = useState<ToolType>('polyline');
+  const [activeTool, setActiveTool] = useState<ToolType>('dashboard');
   const [isConnected, setIsConnected] = useState(false);
   const [activeFile, setActiveFile] = useState('JK_Docking_Station.dwg');
 
@@ -26,6 +27,7 @@ const App: React.FC = () => {
 
   const renderTool = () => {
     switch (activeTool) {
+      case 'dashboard': return <Dashboard onNavigate={setActiveTool} />;
       case 'polyline': return <PolylineTools />;
       case 'preview': return <PolylinePreview />;
       case 'counter': return <BlockCounter />;
@@ -34,7 +36,7 @@ const App: React.FC = () => {
       case 'library': return <LibraryView />;
       case 'advanced': return <AdvancedTools />;
       case 'settings': return <Settings />;
-      default: return <PolylineTools />;
+      default: return <Dashboard onNavigate={setActiveTool} />;
     }
   };
 
@@ -51,7 +53,7 @@ const App: React.FC = () => {
         />
         
         <main className="flex-1 overflow-auto p-0">
-          <ToolLayout title={activeTool.toUpperCase()}>
+          <ToolLayout title={activeTool === 'dashboard' ? 'MENU PRINCIPAL' : activeTool.toUpperCase()}>
             {renderTool()}
           </ToolLayout>
         </main>
