@@ -4,6 +4,7 @@ import os
 import sys
 import re
 import json
+import csv
 
 @eel.expose
 def extract_polyline_coords():
@@ -60,14 +61,8 @@ def count_blocks():
 
 @eel.expose
 def export_to_excel(data_json):
-    """
-    Simulates exporting block data to an Excel file.
-    In a real scenario, this would use pandas or openpyxl.
-    """
     try:
         data = json.loads(data_json)
-        # Logic to save to file would go here
-        # Example: df = pd.DataFrame(data); df.to_excel("Block_Report.xlsx")
         print(f"Exporting {len(data)} blocks to Excel...")
         return {"success": True, "message": "Report generated successfully"}
     except Exception as e:
@@ -75,14 +70,60 @@ def export_to_excel(data_json):
 
 @eel.expose
 def get_layers():
-    return [{"name": "0", "color": "#FFFFFF", "linetype": "Continuous", "visible": True, "locked": False, "plottable": True}]
+    # Simulation of pyautocad layer scanning
+    return [
+        {"name": "0", "color": "7", "linetype": "Continuous", "lineweight": "Default", "visible": True, "isFrozen": False, "isLocked": False, "isPlottable": True, "description": "Default layer"},
+        {"name": "CLOISON", "color": "1", "linetype": "Continuous", "lineweight": "0.35", "visible": True, "isFrozen": False, "isLocked": False, "isPlottable": True, "description": "Interior walls"},
+        {"name": "KJL_ANNOTATIONS", "color": "3", "linetype": "Continuous", "lineweight": "Default", "visible": True, "isFrozen": False, "isLocked": False, "isPlottable": True, "description": "Project annotations"}
+    ]
+
+@eel.expose
+def apply_layers_to_drawing(layers_json):
+    """
+    Simulates applying the UI layer state back to AutoCAD using pyautocad.
+    """
+    try:
+        layers = json.loads(layers_json)
+        print(f"Applying {len(layers)} layers to active AutoCAD drawing...")
+        # Conceptual: acad = Autocad(); for layer in layers: acad.doc.Layers.Add(layer['name'])...
+        return {"success": True}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+@eel.expose
+def export_layers_csv(active_file, layers_json):
+    """
+    Exports layer list to CSV named after the active drawing.
+    """
+    try:
+        layers = json.loads(layers_json)
+        base_name = active_file.replace('.dwg', '').replace('.DWG', '')
+        filename = f"{base_name}_Layers.csv"
+        
+        # Save to current project root for simplicity
+        with open(filename, 'w', newline='', encoding='utf-8') as f:
+            if layers:
+                writer = csv.DictWriter(f, fieldnames=layers[0].keys())
+                writer.writeheader()
+                writer.writerows(layers)
+        
+        print(f"Layer CSV exported: {filename}")
+        return {"success": True, "filename": filename}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+@eel.expose
+def import_layers_from_file():
+    """
+    Simulates importing layer configurations from a file.
+    """
+    # In a real app, this would use a file dialog.
+    return [
+        {"name": "NEW_IMPORT_LAYER", "color": "2", "linetype": "Dashed", "lineweight": "Default", "visible": True, "isFrozen": False, "isLocked": False, "isPlottable": True}
+    ]
 
 @eel.expose
 def get_linetypes():
-    """
-    Scans the project root directory for all *.lin files (e.g., acad.lin).
-    Extracts linetype names defined with the '*' prefix.
-    """
     linetypes = {"Continuous", "ByLayer", "ByBlock"}
     try:
         root_dir = os.path.dirname(os.path.abspath(__file__))

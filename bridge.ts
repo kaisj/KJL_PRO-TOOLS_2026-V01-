@@ -42,10 +42,13 @@ const eelMock = {
   export_to_excel: (data: string) => () => Promise.resolve({ success: true }),
   purge_drawing: () => () => Promise.resolve(true),
   get_layers: () => () => Promise.resolve([
-    { name: '0', color: '#FFFFFF', linetype: 'Continuous', visible: true, locked: false, plottable: true },
-    { name: 'CLOISON', color: '#FF0000', linetype: 'Continuous', visible: true, locked: false, plottable: true },
-    { name: 'KJL_ANNOTATIONS', color: '#00FF00', linetype: 'Continuous', visible: true, locked: false, plottable: true }
+    { name: '0', color: '7', linetype: 'Continuous', lineweight: 'Default', visible: true, isFrozen: false, isLocked: false, isPlottable: true },
+    { name: 'CLOISON', color: '1', linetype: 'Continuous', lineweight: '0.35', visible: true, isFrozen: false, isLocked: false, isPlottable: true },
+    { name: 'KJL_ANNOTATIONS', color: '3', linetype: 'Continuous', lineweight: 'Default', visible: true, isFrozen: false, isLocked: false, isPlottable: true }
   ]),
+  apply_layers_to_drawing: (layersJson: string) => () => Promise.resolve({ success: true }),
+  export_layers_csv: (activeFile: string, layersJson: string) => () => Promise.resolve({ success: true, filename: 'export.csv' }),
+  import_layers_from_file: () => () => Promise.resolve([{ name: 'IMPORTED', color: '4', linetype: 'Continuous' }]),
   get_linetypes: () => () => Promise.resolve(['Continuous', 'DASHED', 'HIDDEN', 'CENTER', 'PHANTOM', 'DOT'])
 };
 
@@ -103,6 +106,33 @@ export const CADService = {
       return await eel.get_layers()();
     } catch (err) {
       console.error("Layer Fetch Error:", err);
+      return [];
+    }
+  },
+
+  async applyLayers(layers: any[]): Promise<any> {
+    try {
+      return await eel.apply_layers_to_drawing(JSON.stringify(layers))();
+    } catch (err) {
+      console.error("Apply Error:", err);
+      return { success: false };
+    }
+  },
+
+  async exportLayersCSV(activeFile: string, layers: any[]): Promise<any> {
+    try {
+      return await eel.export_layers_csv(activeFile, JSON.stringify(layers))();
+    } catch (err) {
+      console.error("Export CSV Error:", err);
+      return { success: false };
+    }
+  },
+
+  async importLayers(): Promise<any[]> {
+    try {
+      return await eel.import_layers_from_file()();
+    } catch (err) {
+      console.error("Import Error:", err);
       return [];
     }
   },
