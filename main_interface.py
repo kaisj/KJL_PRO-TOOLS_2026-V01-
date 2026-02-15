@@ -61,16 +61,16 @@ def count_blocks():
 
 @eel.expose
 def get_block_definitions():
-    """Simulates fetching all block definitions from the CAD database."""
+    """Simulates fetching all block definitions from the CAD database with enhanced PRO data."""
     return [
-        {"name": "MOB_Table_Reunion", "type": "Static", "isUsed": True, "isXRef": False},
-        {"name": "EQUIP_Clim_Ext", "type": "Dynamic", "isUsed": True, "isXRef": False},
-        {"name": "ARCHI_Logo_Client", "type": "Static", "isUsed": False, "isXRef": True},
-        {"name": "MOB_Fauteuil_V01", "type": "Static", "isUsed": True, "isXRef": False},
-        {"name": "ELEC_Prise_Double", "type": "Dynamic", "isUsed": True, "isXRef": False},
-        {"name": "EQUIP_PC_Portable", "type": "Static", "isUsed": False, "isXRef": False},
-        {"name": "KJL_Title_Block", "type": "Static", "isUsed": True, "isXRef": False},
-        {"name": "FEN_Alu_Coulissante", "type": "Dynamic", "isUsed": True, "isXRef": False},
+        {"name": "MOB_Table_Reunion", "type": "Static", "count": 4, "isUsed": True, "isXRef": False, "path": "Internal"},
+        {"name": "EQUIP_Clim_Ext", "type": "Dynamic", "count": 2, "isUsed": True, "isXRef": False, "path": "Internal"},
+        {"name": "ARCHI_Logo_Client", "type": "Static", "count": 1, "isUsed": True, "isXRef": True, "path": "C:/Projects/Ref/Logos.dwg"},
+        {"name": "MOB_Fauteuil_V01", "type": "Static", "count": 12, "isUsed": True, "isXRef": False, "path": "Internal"},
+        {"name": "ELEC_Prise_Double", "type": "Dynamic", "count": 24, "isUsed": True, "isXRef": False, "path": "Internal"},
+        {"name": "EQUIP_PC_Portable", "type": "Static", "count": 0, "isUsed": False, "isXRef": False, "path": "Internal"},
+        {"name": "KJL_Title_Block", "type": "Static", "count": 1, "isUsed": True, "isXRef": False, "path": "Internal"},
+        {"name": "FEN_Alu_Coulissante", "type": "Dynamic", "count": 8, "isUsed": True, "isXRef": False, "path": "Internal"},
     ]
 
 @eel.expose
@@ -95,6 +95,12 @@ def batch_export_wblocks(block_names, path, settings):
     for name in block_names:
         print(f"-> Exporting {name}...")
     return {"success": True, "exportedCount": len(block_names)}
+
+@eel.expose
+def run_block_pro_audit():
+    """Simulates a PRO deep audit process."""
+    print("Running Block PRO Deep Audit...")
+    return {"success": True, "optimizedCount": 5}
 
 @eel.expose
 def export_to_excel(data_json):

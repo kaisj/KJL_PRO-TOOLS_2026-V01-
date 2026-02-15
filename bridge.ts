@@ -36,20 +36,21 @@ const eelMock = {
   get_block_definitions: () => async () => {
     await delay(600);
     return [
-        { name: "MOB_Table_Reunion", type: "Static", isUsed: true, isXRef: false },
-        { name: "EQUIP_Clim_Ext", type: "Dynamic", isUsed: true, isXRef: false },
-        { name: "ARCHI_Logo_Client", type: "Static", isUsed: false, isXRef: true },
-        { name: "MOB_Fauteuil_V01", type: "Static", isUsed: true, isXRef: false },
-        { name: "ELEC_Prise_Double", type: "Dynamic", isUsed: true, isXRef: false },
-        { name: "EQUIP_PC_Portable", type: "Static", isUsed: false, isXRef: false },
-        { name: "KJL_Title_Block", type: "Static", isUsed: true, isXRef: false },
-        { name: "FEN_Alu_Coulissante", type: "Dynamic", isUsed: true, isXRef: false },
+        { name: "MOB_Table_Reunion", type: "Static", count: 4, isUsed: true, isXRef: false, path: "Internal" },
+        { name: "EQUIP_Clim_Ext", type: "Dynamic", count: 2, isUsed: true, isXRef: false, path: "Internal" },
+        { name: "ARCHI_Logo_Client", type: "Static", count: 1, isUsed: true, isXRef: true, path: "C:/Projects/Ref/Logos.dwg" },
+        { name: "MOB_Fauteuil_V01", type: "Static", count: 12, isUsed: true, isXRef: false, path: "Internal" },
+        { name: "ELEC_Prise_Double", type: "Dynamic", count: 24, isUsed: true, isXRef: false, path: "Internal" },
+        { name: "EQUIP_PC_Portable", type: "Static", count: 0, isUsed: false, isXRef: false, path: "Internal" },
+        { name: "KJL_Title_Block", type: "Static", count: 1, isUsed: true, isXRef: false, path: "Internal" },
+        { name: "FEN_Alu_Coulissante", type: "Dynamic", count: 8, isUsed: true, isXRef: false, path: "Internal" },
     ];
   },
   rename_block_definition: (oldName: string, newName: string) => () => Promise.resolve({ success: true }),
   purge_unused_blocks: () => () => Promise.resolve({ success: true, purgedCount: 2 }),
   export_wblock: (name: string, path: string, settings: any) => () => Promise.resolve({ success: true }),
   batch_export_wblocks: (names: string[], path: string, settings: any) => () => Promise.resolve({ success: true, exportedCount: names.length }),
+  run_block_pro_audit: () => async () => { await delay(1500); return { success: true, optimizedCount: 5 }; },
   
   export_to_excel: (data: string) => () => Promise.resolve({ success: true }),
   purge_drawing: () => () => Promise.resolve(true),
@@ -110,6 +111,10 @@ export const CADService = {
 
   async batchExportWBlocks(names: string[], path: string, settings: any) {
     return await eel.batch_export_wblocks(names, path, settings)();
+  },
+
+  async runBlockProAudit() {
+    return await eel.run_block_pro_audit()();
   },
 
   async scanBlocks(): Promise<any[]> {

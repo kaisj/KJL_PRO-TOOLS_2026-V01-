@@ -21,20 +21,33 @@ import {
   Settings2,
   CheckSquare,
   Square,
-  Copy
+  Copy,
+  Zap,
+  LayoutGrid,
+  List,
+  ArrowUpDown,
+  ChevronUp,
+  ChevronDown,
+  ExternalLink
 } from 'lucide-react';
 import { CADService } from '../../bridge';
 
 interface BlockDefinition {
   name: string;
   type: 'Static' | 'Dynamic';
+  count: number;
   isUsed: boolean;
   isXRef: boolean;
+  path: string;
 }
+
+type SortKey = 'name' | 'type' | 'count' | 'path';
 
 const BlockManager: React.FC = () => {
   const [blocks, setBlocks] = useState<BlockDefinition[]>([]);
   const [loading, setLoading] = useState(false);
+  const [isProLoading, setIsProLoading] = useState(false);
+  const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState('All');
   const [isPurging, setIsPurging] = useState(false);
@@ -42,6 +55,9 @@ const BlockManager: React.FC = () => {
   // Selection State
   const [selectedBlockNames, setSelectedBlockNames] = useState<string[]>([]);
   
+  // Sorting State
+  const [sortConfig, setSortConfig] = useState<{ key: SortKey; order: 'asc' | 'desc' | null }>({ key: 'name', order: 'asc' });
+
   // WBlock Settings
   const [exportPath, setExportPath] = useState('C:/KJL_Library/Blocks/');
   const [includeXRefs, setIncludeXRefs] = useState(false);
@@ -70,6 +86,21 @@ const BlockManager: React.FC = () => {
   useEffect(() => {
     fetchBlocks();
   }, []);
+
+  const handleProAudit = async () => {
+    setIsProLoading(true);
+    try {
+      const res = await CADService.runBlockProAudit();
+      if (res.success) {
+        alert(`Block PRO! Audit complete. Optimized ${res.optimizedCount} definitions.`);
+        fetchBlocks();
+      }
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setIsProLoading(false);
+    }
+  };
 
   const handlePurge = async () => {
     if (!window.confirm("This will remove all unused block definitions from the drawing. Proceed?")) return;
@@ -118,8 +149,26 @@ const BlockManager: React.FC = () => {
     }
   };
 
-  const filteredBlocks = useMemo(() => {
-    return blocks.filter(b => {
+  const toggleSort = (key: SortKey) => {
+    setSortConfig(prev => {
+      if (prev.key === key) {
+        if (prev.order === 'asc') return { key, order: 'desc' };
+        if (prev.order === 'desc') return { key, order: null };
+        return { key, order: 'asc' };
+      }
+      return { key, order: 'asc' };
+    });
+  };
+
+  const getSortIcon = (key: SortKey) => {
+    if (sortConfig.key !== key || !sortConfig.order) {
+      return <ArrowUpDown size={12} className="opacity-20 group-hover:opacity-100" />;
+    }
+    return sortConfig.order === 'asc' ? <ChevronUp size={12} /> : <ChevronDown size={12} />;
+  };
+
+  const filteredAndSortedBlocks = useMemo(() => {
+    let result = blocks.filter(b => {
       const matchesSearch = b.name.toLowerCase().includes(searchQuery.toLowerCase());
       const matchesType = typeFilter === 'All' || 
                          (typeFilter === 'Dynamic' && b.type === 'Dynamic') ||
@@ -127,37 +176,30 @@ const BlockManager: React.FC = () => {
                          (typeFilter === 'XRef' && b.isXRef);
       return matchesSearch && matchesType;
     });
-  }, [blocks, searchQuery, typeFilter]);
+
+    if (sortConfig.order) {
+      result.sort((a, b) => {
+        const valA = a[sortConfig.key];
+        const valB = b[sortConfig.key];
+        
+        let comparison = 0;
+        if (typeof valA === 'string' && typeof valB === 'string') {
+          comparison = valA.localeCompare(valB);
+        } else {
+          comparison = (valA as number) - (valB as number);
+        }
+        
+        return sortConfig.order === 'asc' ? comparison : -comparison;
+      });
+    }
+
+    return result;
+  }, [blocks, searchQuery, typeFilter, sortConfig]);
 
   const toggleSelect = (name: string) => {
     setSelectedBlockNames(prev => 
       prev.includes(name) ? prev.filter(n => n !== name) : [...prev, name]
     );
-  };
-
-  const selectAll = () => {
-    const allNames = filteredBlocks.map(b => b.name);
-    setSelectedBlockNames(allNames);
-  };
-
-  const deselectAll = () => {
-    setSelectedBlockNames([]);
-  };
-
-  const handleBatchExport = async () => {
-    if (selectedBlockNames.length === 0) return;
-    setIsBatching(true);
-    try {
-      const res = await CADService.batchExportWBlocks(selectedBlockNames, exportPath, { includeXRefs, purgeOnExport });
-      if (res.success) {
-        alert(`Batch export complete: ${res.exportedCount} blocks saved to ${exportPath}`);
-        setSelectedBlockNames([]);
-      }
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setIsBatching(false);
-    }
   };
 
   return (
@@ -204,7 +246,7 @@ const BlockManager: React.FC = () => {
       {/* Sidebar: Config & Stats */}
       <div className="lg:col-span-1 space-y-6 overflow-y-auto pr-2 custom-scrollbar">
         
-        {/* EXPORT WBLOCK (PAR LOT) - NEW CONTAINER */}
+        {/* EXPORT WBLOCK (PAR LOT) */}
         <section className="bg-slate-900 border border-emerald-500/20 rounded-[2rem] p-6 shadow-xl space-y-6 bg-gradient-to-br from-emerald-500/[0.03] to-transparent relative overflow-hidden">
           <div className="absolute top-0 right-0 p-4 opacity-5 pointer-events-none">
              <Copy size={60} className="text-emerald-500" />
@@ -223,26 +265,22 @@ const BlockManager: React.FC = () => {
              </div>
 
              <div className="grid grid-cols-2 gap-2">
-                <button 
-                  onClick={selectAll}
-                  className="py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-[9px] font-black uppercase tracking-widest border border-slate-700 transition-all"
-                >
-                  SELECT ALL
-                </button>
-                <button 
-                  onClick={deselectAll}
-                  className="py-2 bg-slate-950 hover:bg-slate-900 text-slate-500 rounded-xl text-[9px] font-black uppercase tracking-widest border border-slate-800 transition-all"
-                >
-                  CLEAR ALL
-                </button>
+                <button onClick={() => setSelectedBlockNames(filteredAndSortedBlocks.map(b => b.name))} className="py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-[9px] font-black uppercase tracking-widest border border-slate-700 transition-all">SELECT ALL</button>
+                <button onClick={() => setSelectedBlockNames([])} className="py-2 bg-slate-950 hover:bg-slate-900 text-slate-500 rounded-xl text-[9px] font-black uppercase tracking-widest border border-slate-800 transition-all">CLEAR ALL</button>
              </div>
 
              <button 
-               onClick={handleBatchExport}
+               onClick={async () => {
+                 if (selectedBlockNames.length === 0) return;
+                 setIsBatching(true);
+                 await CADService.batchExportWBlocks(selectedBlockNames, exportPath, { includeXRefs, purgeOnExport });
+                 setIsBatching(false);
+                 setSelectedBlockNames([]);
+               }}
                disabled={selectedBlockNames.length === 0 || isBatching}
-               className="w-full py-4 bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-2xl font-black text-xs uppercase tracking-[0.2em] shadow-xl shadow-emerald-500/20 transition-all flex items-center justify-center gap-2 group disabled:opacity-50 disabled:bg-slate-800 disabled:text-slate-600"
+               className="w-full py-4 bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-2xl font-black text-xs uppercase tracking-[0.2em] shadow-xl transition-all flex items-center justify-center gap-2 group disabled:opacity-50"
              >
-               {isBatching ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} className="group-hover:translate-y-0.5 transition-transform" />}
+               {isBatching ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
                EXPORT {selectedBlockNames.length} BLOCKS
              </button>
           </div>
@@ -256,30 +294,10 @@ const BlockManager: React.FC = () => {
           
           <div className="space-y-4">
             <div className="space-y-1.5">
-              <label className="text-[10px] font-bold text-slate-500 uppercase tracking-tighter px-1">Export Library Path</label>
+              <label className="text-[10px] font-bold text-slate-500 uppercase px-1">Export Library Path</label>
               <div className="flex gap-2">
-                <input 
-                  type="text" 
-                  value={exportPath} 
-                  onChange={(e) => setExportPath(e.target.value)}
-                  className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-4 py-2 text-xs font-mono text-slate-400 outline-none focus:border-emerald-500/50" 
-                />
-                <button className="p-2.5 bg-slate-800 hover:bg-slate-700 rounded-xl transition-all border border-slate-700"><FolderSync size={16} /></button>
-              </div>
-            </div>
-            
-            <div className="p-5 bg-slate-950/50 rounded-2xl border border-slate-800 space-y-4">
-              <div className="flex items-center justify-between group cursor-pointer" onClick={() => setIncludeXRefs(!includeXRefs)}>
-                <span className="text-[11px] font-bold text-slate-400 group-hover:text-slate-200 transition-colors">Include XRefs</span>
-                <div className={`w-10 h-5 rounded-full relative transition-all ${includeXRefs ? 'bg-emerald-500' : 'bg-slate-800'}`}>
-                  <div className={`absolute top-1 w-3 h-3 bg-white rounded-full transition-all ${includeXRefs ? 'right-1' : 'left-1'}`} />
-                </div>
-              </div>
-              <div className="flex items-center justify-between group cursor-pointer" onClick={() => setPurgeOnExport(!purgeOnExport)}>
-                <span className="text-[11px] font-bold text-slate-400 group-hover:text-slate-200 transition-colors">Purge Unused</span>
-                <div className={`w-10 h-5 rounded-full relative transition-all ${purgeOnExport ? 'bg-emerald-500' : 'bg-slate-800'}`}>
-                  <div className={`absolute top-1 w-3 h-3 bg-white rounded-full transition-all ${purgeOnExport ? 'right-1' : 'left-1'}`} />
-                </div>
+                <input type="text" value={exportPath} onChange={(e) => setExportPath(e.target.value)} className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-4 py-2 text-xs font-mono text-slate-400 outline-none" />
+                <button className="p-2.5 bg-slate-800 hover:bg-slate-700 rounded-xl border border-slate-700"><FolderSync size={16} /></button>
               </div>
             </div>
           </div>
@@ -288,11 +306,7 @@ const BlockManager: React.FC = () => {
         <section className="bg-slate-900 border border-slate-800 rounded-[2rem] p-6 shadow-xl">
            <div className="flex items-center justify-between mb-6">
               <h4 className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Global Audit</h4>
-              <button 
-                onClick={handlePurge}
-                disabled={isPurging}
-                className="px-3 py-1 bg-red-500/10 hover:bg-red-500 text-red-500 hover:text-white border border-red-500/20 rounded-lg text-[9px] font-black uppercase transition-all"
-              >
+              <button onClick={handlePurge} disabled={isPurging} className="px-3 py-1 bg-red-500/10 hover:bg-red-500 text-red-500 hover:text-white border border-red-500/20 rounded-lg text-[9px] font-black uppercase transition-all">
                 {isPurging ? 'PURGING...' : 'PURGE UNUSED'}
               </button>
            </div>
@@ -303,14 +317,14 @@ const BlockManager: React.FC = () => {
                  <span className="text-xl font-black text-slate-200 mono">{blocks.length}</span>
               </div>
               <div className="p-4 bg-slate-950 rounded-2xl border border-slate-800 flex flex-col items-center">
-                 <span className="text-[9px] font-bold text-slate-500 uppercase mb-1">Unused</span>
-                 <span className="text-xl font-black text-red-500 mono">{blocks.filter(b => !b.isUsed).length}</span>
+                 <span className="text-[9px] font-bold text-slate-500 uppercase mb-1">Total Qty</span>
+                 <span className="text-xl font-black text-emerald-400 mono">{blocks.reduce((acc, b) => acc + b.count, 0)}</span>
               </div>
            </div>
         </section>
       </div>
 
-      {/* Main Area: Grid View */}
+      {/* Main Area: Grid/Table View */}
       <div className="lg:col-span-3 flex flex-col bg-slate-900 border border-slate-800 rounded-[2.5rem] shadow-2xl overflow-hidden">
         
         {/* Toolbar */}
@@ -326,139 +340,123 @@ const BlockManager: React.FC = () => {
                   className="w-full bg-slate-950 border border-slate-800 rounded-2xl py-3 pl-12 pr-4 text-xs font-bold text-slate-200 outline-none focus:ring-1 focus:ring-emerald-500/50 transition-all"
                 />
               </div>
-              <div className="flex items-center gap-2 px-4 py-3 bg-slate-950 border border-slate-800 rounded-2xl">
-                <Filter size={14} className="text-slate-600" />
-                <select 
-                  value={typeFilter}
-                  onChange={(e) => setTypeFilter(e.target.value)}
-                  className="bg-transparent text-[11px] font-black text-slate-400 outline-none uppercase tracking-widest"
-                >
-                  <option value="All" className="bg-slate-900">All Blocks</option>
-                  <option value="Dynamic" className="bg-slate-900">Dynamic Only</option>
-                  <option value="Static" className="bg-slate-900">Static Only</option>
-                  <option value="XRef" className="bg-slate-900">XRefs Only</option>
-                </select>
+              
+              <div className="flex bg-slate-950 border border-slate-800 rounded-2xl p-1">
+                 <button onClick={() => setViewMode('grid')} className={`p-2 rounded-xl transition-all ${viewMode === 'grid' ? 'bg-emerald-500 text-slate-950 shadow-lg' : 'text-slate-500 hover:text-slate-300'}`}><LayoutGrid size={16} /></button>
+                 <button onClick={() => setViewMode('table')} className={`p-2 rounded-xl transition-all ${viewMode === 'table' ? 'bg-emerald-500 text-slate-950 shadow-lg' : 'text-slate-500 hover:text-slate-300'}`}><List size={16} /></button>
               </div>
            </div>
 
            <div className="flex items-center gap-3">
               <button 
-                onClick={fetchBlocks}
-                disabled={loading}
-                className="px-6 py-3 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-2xl font-black text-[10px] uppercase tracking-widest flex items-center gap-2 transition-all border border-slate-700"
+                onClick={handleProAudit}
+                disabled={isProLoading}
+                className="px-6 py-3 bg-gradient-to-r from-amber-500 to-emerald-500 hover:scale-105 text-slate-950 rounded-2xl font-black text-[10px] uppercase tracking-widest flex items-center gap-2 transition-all shadow-xl shadow-emerald-500/10 active:scale-95"
               >
+                {isProLoading ? <Loader2 size={16} className="animate-spin" /> : <Zap size={16} />}
+                Block PRO!
+              </button>
+              <button onClick={fetchBlocks} disabled={loading} className="p-3 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-2xl border border-slate-700 transition-all">
                 {loading ? <Loader2 size={16} className="animate-spin" /> : <RefreshCw size={16} />}
-                Refresh List
               </button>
            </div>
         </div>
 
-        {/* Asset Grid */}
+        {/* Content Area */}
         <div className="flex-1 overflow-auto p-8 custom-scrollbar">
-          {filteredBlocks.length > 0 ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-6">
-              {filteredBlocks.map((block, i) => {
-                const isSelected = selectedBlockNames.includes(block.name);
-                return (
-                  <div 
-                    key={i} 
-                    onClick={() => toggleSelect(block.name)}
-                    className={`bg-slate-950 border rounded-[2rem] p-6 group transition-all flex flex-col shadow-lg cursor-pointer relative overflow-hidden ${
-                      isSelected ? 'border-emerald-500 bg-emerald-500/[0.05] ring-1 ring-emerald-500/20' : 'border-slate-800 hover:border-emerald-500/30 hover:bg-emerald-500/[0.02]'
-                    }`}
-                  >
-                    {/* Selection Indicator */}
-                    <div className="absolute top-4 left-4 z-10">
-                       {isSelected ? (
-                         <CheckSquare size={18} className="text-emerald-500" />
-                       ) : (
-                         <Square size={18} className="text-slate-700 group-hover:text-slate-500 transition-colors" />
-                       )}
-                    </div>
-
-                    <div className="flex items-start justify-between mb-6 pl-8">
-                      <div className="relative">
-                        <div className={`w-14 h-14 bg-slate-900 rounded-2xl border flex items-center justify-center transition-all shadow-inner ${
-                          isSelected ? 'border-emerald-500 text-emerald-500' : 'border-slate-800 text-slate-600 group-hover:text-emerald-400 group-hover:border-emerald-500/30'
-                        }`}>
-                          <Box size={28} />
-                        </div>
-                        {!block.isUsed && (
-                          <div className="absolute -top-1 -right-1 w-4 h-4 bg-red-500 rounded-full border-2 border-slate-950 flex items-center justify-center" title="Unused definition">
-                            <X size={10} className="text-white" />
-                          </div>
-                        )}
+          {filteredAndSortedBlocks.length > 0 ? (
+            viewMode === 'grid' ? (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-6">
+                {filteredAndSortedBlocks.map((block, i) => {
+                  const isSelected = selectedBlockNames.includes(block.name);
+                  return (
+                    <div 
+                      key={i} 
+                      onClick={() => toggleSelect(block.name)}
+                      className={`bg-slate-950 border rounded-[2rem] p-6 group transition-all flex flex-col shadow-lg cursor-pointer relative overflow-hidden ${
+                        isSelected ? 'border-emerald-500 bg-emerald-500/[0.05] ring-1 ring-emerald-500/20' : 'border-slate-800 hover:border-emerald-500/30 hover:bg-emerald-500/[0.02]'
+                      }`}
+                    >
+                      <div className="absolute top-4 left-4 z-10">
+                         {isSelected ? <CheckSquare size={18} className="text-emerald-500" /> : <Square size={18} className="text-slate-700 transition-colors" />}
                       </div>
-                      
-                      <div className="flex flex-col items-end gap-2">
-                        <div className={`px-2 py-0.5 rounded-md text-[8px] font-black uppercase tracking-tighter ${
-                          block.isXRef ? 'bg-blue-500/10 text-blue-400 border border-blue-500/20' : 
-                          block.type === 'Dynamic' ? 'bg-amber-500/10 text-amber-500 border border-amber-500/20' : 
-                          'bg-slate-800/50 text-slate-500 border border-slate-700'
-                        }`}>
+                      <div className="flex items-start justify-between mb-6 pl-8">
+                        <div className="relative">
+                          <div className={`w-14 h-14 bg-slate-900 rounded-2xl border flex items-center justify-center transition-all shadow-inner ${isSelected ? 'border-emerald-500 text-emerald-500' : 'border-slate-800 text-slate-600 group-hover:text-emerald-400 group-hover:border-emerald-500/30'}`}>
+                            <Box size={28} />
+                          </div>
+                          <div className="absolute -bottom-1 -right-1 px-1.5 py-0.5 bg-slate-800 rounded-md border border-slate-700 text-[9px] font-black text-white mono">{block.count}</div>
+                        </div>
+                        <div className={`px-2 py-0.5 rounded-md text-[8px] font-black uppercase tracking-tighter ${block.isXRef ? 'bg-blue-500/10 text-blue-400 border border-blue-500/20' : block.type === 'Dynamic' ? 'bg-amber-500/10 text-amber-500 border border-amber-500/20' : 'bg-slate-800/50 text-slate-500 border border-slate-700'}`}>
                           {block.isXRef ? 'XRef' : block.type}
                         </div>
                       </div>
-                    </div>
-
-                    <div className="flex-1 mb-6 pl-8">
-                      <h5 className={`text-sm font-black mb-1 truncate transition-colors uppercase tracking-tight ${
-                        isSelected ? 'text-emerald-400' : 'text-slate-100 group-hover:text-emerald-400'
-                      }`}>{block.name}</h5>
-                      <div className="flex items-center gap-2 opacity-50">
-                         <Layers size={10} className="text-slate-500" />
-                         <span className="text-[9px] font-bold text-slate-500 uppercase tracking-widest">Library Element</span>
+                      <div className="flex-1 mb-6 pl-8">
+                        <h5 className={`text-sm font-black mb-1 truncate transition-colors uppercase tracking-tight ${isSelected ? 'text-emerald-400' : 'text-slate-100 group-hover:text-emerald-400'}`}>{block.name}</h5>
+                        <p className="text-[8px] font-mono text-slate-500 truncate">{block.path === 'Internal' ? 'IN-DRAWING' : block.path}</p>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 pt-4 border-t border-slate-800/50">
+                         <button onClick={(e) => { e.stopPropagation(); setRenamingBlock(block); setNewName(block.name); }} className="flex items-center justify-center gap-2 py-2.5 bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white rounded-xl text-[9px] font-black uppercase tracking-widest transition-all"><Edit3 size={14} /> Rename</button>
+                         <button onClick={(e) => { e.stopPropagation(); handleWBlock(block.name); }} className="flex items-center justify-center gap-2 py-2.5 bg-slate-900 hover:bg-emerald-500/20 text-slate-400 hover:text-emerald-400 rounded-xl text-[9px] font-black uppercase tracking-widest transition-all"><FileDown size={14} /> WBlock</button>
                       </div>
                     </div>
-
-                    <div className="grid grid-cols-2 gap-2 pt-4 border-t border-slate-800/50">
-                       <button 
-                        onClick={(e) => { e.stopPropagation(); setRenamingBlock(block); setNewName(block.name); }}
-                        className="flex items-center justify-center gap-2 py-2.5 bg-slate-900 hover:bg-slate-800 text-slate-400 hover:text-white rounded-xl text-[9px] font-black uppercase tracking-widest transition-all"
-                       >
-                          <Edit3 size={14} /> Rename
-                       </button>
-                       <button 
-                        onClick={(e) => { e.stopPropagation(); handleWBlock(block.name); }}
-                        className="flex items-center justify-center gap-2 py-2.5 bg-slate-900 hover:bg-emerald-500/20 text-slate-400 hover:text-emerald-400 rounded-xl text-[9px] font-black uppercase tracking-widest transition-all"
-                       >
-                          <FileDown size={14} /> WBlock
-                       </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="bg-slate-950 border border-slate-800 rounded-3xl overflow-hidden shadow-2xl">
+                <table className="w-full text-left border-separate border-spacing-0">
+                  <thead className="bg-slate-900/50 sticky top-0 z-10 backdrop-blur-lg">
+                    <tr className="text-[10px] font-black text-slate-500 uppercase tracking-widest">
+                      <th className="px-6 py-5 border-b border-slate-800 cursor-pointer group hover:bg-slate-900 transition-colors" onClick={() => toggleSort('name')}><div className="flex items-center gap-2">NOM {getSortIcon('name')}</div></th>
+                      <th className="px-6 py-5 border-b border-slate-800 cursor-pointer group hover:bg-slate-900 transition-colors" onClick={() => toggleSort('type')}><div className="flex items-center gap-2">TYPE {getSortIcon('type')}</div></th>
+                      <th className="px-6 py-5 border-b border-slate-800 cursor-pointer group hover:bg-slate-900 transition-colors text-center" onClick={() => toggleSort('count')}><div className="flex items-center justify-center gap-2">QTÉ {getSortIcon('count')}</div></th>
+                      <th className="px-6 py-5 border-b border-slate-800 cursor-pointer group hover:bg-slate-900 transition-colors" onClick={() => toggleSort('path')}><div className="flex items-center gap-2">CHEMIN (XREF) {getSortIcon('path')}</div></th>
+                      <th className="px-6 py-5 border-b border-slate-800 text-right">ACTIONS</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/30">
+                    {filteredAndSortedBlocks.map((block, i) => (
+                      <tr key={i} className="group hover:bg-emerald-500/[0.03] transition-colors">
+                        <td className="px-6 py-4">
+                          <div className="flex items-center gap-3">
+                            <div className={`p-2 rounded-lg bg-slate-900 border ${block.isXRef ? 'border-blue-500/30 text-blue-400' : 'border-slate-800 text-slate-500'}`}><Box size={14} /></div>
+                            <span className="text-sm font-bold text-slate-200 group-hover:text-emerald-400 transition-colors">{block.name}</span>
+                          </div>
+                        </td>
+                        <td className="px-6 py-4">
+                          <span className={`px-2 py-0.5 rounded text-[8px] font-black uppercase tracking-widest ${block.isXRef ? 'bg-blue-500/10 text-blue-400' : block.type === 'Dynamic' ? 'bg-amber-500/10 text-amber-500' : 'bg-slate-800 text-slate-500'}`}>{block.isXRef ? 'XRef' : block.type}</span>
+                        </td>
+                        <td className="px-6 py-4 text-center">
+                          <span className="text-xs font-black text-emerald-400 mono">{block.count}</span>
+                        </td>
+                        <td className="px-6 py-4">
+                          <div className="flex items-center gap-2 text-slate-500 italic max-w-xs">
+                             {block.isXRef ? <ExternalLink size={12} className="text-blue-500 shrink-0" /> : <CheckCircle2 size={12} className="text-emerald-500 shrink-0" />}
+                             <span className="text-[10px] truncate mono tracking-tighter">{block.path === 'Internal' ? 'Internal Definition' : block.path}</span>
+                          </div>
+                        </td>
+                        <td className="px-6 py-4 text-right">
+                          <div className="flex items-center justify-end gap-2">
+                            <button onClick={() => { setRenamingBlock(block); setNewName(block.name); }} className="px-4 py-2 bg-slate-900 hover:bg-emerald-500 text-slate-400 hover:text-slate-950 rounded-xl text-[9px] font-black uppercase tracking-widest transition-all border border-slate-800">Renommer bloc</button>
+                            <button onClick={() => handleWBlock(block.name)} className="p-2 bg-slate-900 hover:bg-slate-800 text-slate-500 hover:text-emerald-400 rounded-xl border border-slate-800 transition-all"><FileDown size={14} /></button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )
           ) : (
             <div className="h-full flex flex-col items-center justify-center text-slate-700 gap-4">
-              <div className="w-20 h-20 bg-slate-950 rounded-full border border-slate-800 flex items-center justify-center opacity-20">
-                <Package size={40} />
-              </div>
+              <Package size={40} className="opacity-20" />
               <div className="text-center">
                 <p className="text-sm font-black uppercase tracking-widest">No Definitions Found</p>
-                <p className="text-[10px] font-bold mt-1 opacity-50 uppercase tracking-tighter">Adjust search or filters to see results</p>
+                <p className="text-[10px] font-bold mt-1 opacity-50 uppercase">Adjust search or filters</p>
               </div>
             </div>
           )}
-        </div>
-
-        {/* Footer Info */}
-        <div className="p-4 bg-slate-950/50 border-t border-slate-800 flex items-center justify-between px-8">
-           <div className="flex items-center gap-4">
-              <div className="flex items-center gap-2">
-                <div className="w-2 h-2 rounded-full bg-emerald-500" />
-                <span className="text-[9px] font-black text-slate-500 uppercase tracking-widest">Database Synced</span>
-              </div>
-              <div className="h-4 w-[1px] bg-slate-800" />
-              <div className="flex items-center gap-2">
-                <span className="text-[9px] font-black text-slate-500 uppercase tracking-widest">Active File:</span>
-                <span className="text-[9px] font-bold text-slate-300">JK_Docking_Station.dwg</span>
-              </div>
-           </div>
-           
-           <div className="text-[9px] font-black text-slate-600 uppercase tracking-widest">
-              KJL CAD Automation Suite v2.0
-           </div>
         </div>
       </div>
     </div>
