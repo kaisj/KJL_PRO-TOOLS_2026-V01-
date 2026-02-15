@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { CADService } from '../../bridge';
 import CoordinateLabeler from './CoordinateLabeler';
+import BlockCounterTool from './BlockCounterTool';
 
 interface BlockDefinition {
   name: string;
@@ -69,7 +70,6 @@ const BlockManager: React.FC = () => {
   }, []);
 
   const handleProAudit = async () => {
-    // Replicating Python logic: show the floating toolbox
     setShowProToolbox(!showProToolbox);
   };
 
@@ -176,8 +176,9 @@ const BlockManager: React.FC = () => {
   return (
     <div className="grid grid-cols-1 lg:grid-cols-4 gap-6 h-[calc(100vh-160px)] animate-in fade-in slide-in-from-bottom-2 duration-500 relative">
       
-      {/* Coordinate Labeler Tool (PRO View) */}
+      {/* Tools View Overlays */}
       {activeProTool === 'xyxyz' && <CoordinateLabeler onClose={() => setActiveProTool(null)} />}
+      {activeProTool === 'counter' && <BlockCounterTool onClose={() => setActiveProTool(null)} />}
 
       {/* Floating PRO Toolbox (From BlockTab.py logic) */}
       {showProToolbox && (
@@ -187,7 +188,7 @@ const BlockManager: React.FC = () => {
               <Crosshair size={22} />
               <div className="absolute left-[-110px] top-1/2 -translate-y-1/2 px-3 py-1.5 bg-slate-900 border border-slate-800 rounded-lg opacity-0 group-hover:opacity-100 transition-opacity text-[9px] font-black uppercase pointer-events-none tracking-widest text-emerald-400">XY-XYZ Tool</div>
            </button>
-           <button className="w-12 h-12 flex items-center justify-center bg-slate-950 hover:bg-amber-500/20 text-slate-500 hover:text-amber-400 rounded-xl transition-all shadow-lg group relative" title="Block Counter App">
+           <button onClick={() => { setActiveProTool('counter'); setShowProToolbox(false); }} className="w-12 h-12 flex items-center justify-center bg-slate-950 hover:bg-amber-500/20 text-slate-500 hover:text-amber-400 rounded-xl transition-all shadow-lg group relative" title="Block Counter App">
               <Hash size={22} />
               <div className="absolute left-[-110px] top-1/2 -translate-y-1/2 px-3 py-1.5 bg-slate-900 border border-slate-800 rounded-lg opacity-0 group-hover:opacity-100 transition-opacity text-[9px] font-black uppercase pointer-events-none tracking-widest text-amber-400">Block Counter</div>
            </button>

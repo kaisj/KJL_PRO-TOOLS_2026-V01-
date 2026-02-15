@@ -22,75 +22,53 @@ def insert_blocks(config):
     print(f"Inserting blocks: {config}")
     return {"success": True, "count": 3}
 
-# --- NEW: XY-XYZ Coordinate Labeling Logic ---
+# --- COORDINATE LABELER (XY-XYZ) ---
 @eel.expose
 def start_coordinate_labeling(config):
-    """Replicates the KJL_GO Lisp/Python logic from XY-XYZ.py"""
-    print(f"Starting labeling operation: Mode={config['mode']}, Format={config['format']}")
-    # Simulate finding objects and returning their CAD handles
-    handles = ["H1A2B", "H3C4D", "H5E6F"] 
-    return {"success": True, "handles": handles}
+    print(f"Starting labeling: {config['mode']}")
+    return {"success": True, "handles": ["H1", "H2"]}
 
 @eel.expose
 def update_label_live(handles, params):
-    """Receives live slider data and applies it to CAD objects via handles"""
-    # In a real scenario, this would use win32com to update MLeaders in AutoCAD
-    print(f"Live Update: Dist={params['dist']}, Scale={params['scale']}, Rot={params['rotation']}")
+    print(f"Live Update: {params}")
     return {"success": True}
 
 @eel.expose
 def get_mleader_styles():
-    return ["Standard", "KJL_Anno", "Detailed_Leader", "Annotative"]
+    return ["Standard", "KJL_Anno", "Annotative"]
 
+# --- NEW: BLOCK COUNTER PRO LOGIC (from block_counter.py) ---
 @eel.expose
-def insert_texts(config):
-    print(f"Inserting texts: {config}")
-    return {"success": True, "count": 3}
-
-@eel.expose
-def insert_mleaders(config):
-    print(f"Inserting MLeaders: {config}")
-    return {"success": True, "count": 3}
-
-@eel.expose
-def insert_dimensions(config):
-    print(f"Inserting Dims: {config}")
-    return {"success": True, "count": 2}
-
-@eel.expose
-def delete_objects(obj_type):
-    print(f"Deleting: {obj_type}")
-    return True
-
-@eel.expose
-def get_styles(style_type):
-    if style_type == 'dim':
-        return ['Standard', 'ISO-25', 'Annotative']
-    return ['Standard', 'Annotative']
-
-@eel.expose
-def count_blocks():
+def run_block_count_selection():
+    """Simulates picking objects in AutoCAD for counting."""
+    print("CAD: Waiting for selection...")
+    # Simulated response after selection
     return [
-        {"name": "MOB_Bureau", "count": 12, "type": "Static"},
-        {"name": "EQUIP_PC", "count": 45, "type": "Dynamic"},
-        {"name": "CHAISE_Ergo", "count": 15, "type": "Static"},
-        {"name": "LAMP_Table", "count": 8, "type": "Static"},
-        {"name": "PORT_Entree", "count": 4, "type": "Dynamic"},
-        {"name": "FEN_Alu", "count": 10, "type": "Dynamic"}
+        {"name": "MOB_Bureau", "count": 5, "type": "Simple"},
+        {"name": "CHAISE_Ergo", "count": 8, "type": "Simple"}
     ]
 
 @eel.expose
+def create_cad_table(data_json, settings_json):
+    """Replicates create_autocad_table logic: insert a table object in CAD."""
+    data = json.loads(data_json)
+    settings = json.loads(settings_json)
+    print(f"Creating CAD Table: '{settings['title']}' with {len(data)} rows")
+    # This would execute LISP: (vla-AddTable modelspace point numrows numcols...)
+    return {"success": True}
+
+@eel.expose
+def export_counter_excel(data_json, settings_json):
+    """Generates an XLSX report based on block count data."""
+    print("Generating Excel Report...")
+    return {"success": True, "path": "C:/Exports/BlockReport.xlsx"}
+
+@eel.expose
 def get_block_definitions():
-    """Simulates fetching all block definitions from the CAD database with enhanced PRO data."""
     return [
         {"name": "MOB_Table_Reunion", "type": "Static", "count": 4, "isUsed": True, "isXRef": False, "path": "Internal"},
         {"name": "EQUIP_Clim_Ext", "type": "Dynamic", "count": 2, "isUsed": True, "isXRef": False, "path": "Internal"},
         {"name": "ARCHI_Logo_Client", "type": "Static", "count": 1, "isUsed": True, "isXRef": True, "path": "C:/Projects/Ref/Logos.dwg"},
-        {"name": "MOB_Fauteuil_V01", "type": "Static", "count": 12, "isUsed": True, "isXRef": False, "path": "Internal"},
-        {"name": "ELEC_Prise_Double", "type": "Dynamic", "count": 24, "isUsed": True, "isXRef": False, "path": "Internal"},
-        {"name": "EQUIP_PC_Portable", "type": "Static", "count": 0, "isUsed": False, "isXRef": False, "path": "Internal"},
-        {"name": "KJL_Title_Block", "type": "Static", "count": 1, "isUsed": True, "isXRef": False, "path": "Internal"},
-        {"name": "FEN_Alu_Coulissante", "type": "Dynamic", "count": 8, "isUsed": True, "isXRef": False, "path": "Internal"},
     ]
 
 @eel.expose
@@ -105,57 +83,25 @@ def purge_unused_blocks():
 
 @eel.expose
 def export_wblock(block_name, path, settings):
-    print(f"Exporting WBlock: {block_name} to {path} with settings {settings}")
+    print(f"Exporting WBlock: {block_name} to {path}")
     return {"success": True}
 
 @eel.expose
 def batch_export_wblocks(block_names, path, settings):
-    """Handles multiple WBlock exports in a single call."""
-    print(f"Batch Exporting {len(block_names)} blocks to {path}...")
     return {"success": True, "exportedCount": len(block_names)}
 
 @eel.expose
 def run_block_pro_audit():
-    """Simulates a PRO deep audit process."""
-    print("Running Block PRO Deep Audit...")
     return {"success": True, "optimizedCount": 5}
 
 @eel.expose
-def export_to_excel(data_json):
-    try:
-        data = json.loads(data_json)
-        print(f"Exporting {len(data)} blocks to Excel...")
-        return {"success": True, "message": "Report generated successfully"}
-    except Exception as e:
-        return {"success": False, "error": str(e)}
-
-@eel.expose
 def get_layers():
-    return [
-        {"name": "0", "color": "7", "linetype": "Continuous", "lineweight": "Default", "visible": True, "isFrozen": False, "isLocked": False, "isPlottable": True, "description": "Default layer"},
-        {"name": "CLOISON", "color": "1", "linetype": "Continuous", "lineweight": "0.35", "visible": True, "isFrozen": False, "isLocked": False, "isPlottable": True, "description": "Interior walls"},
-        {"name": "KJL_ANNOTATIONS", "color": "3", "linetype": "Continuous", "lineweight": "Default", "visible": True, "isFrozen": False, "isLocked": False, "isPlottable": True, "description": "Project annotations"}
-    ]
+    return [{"name": "0", "color": "7", "linetype": "Continuous", "visible": True}]
 
 @eel.expose
 def apply_layers_to_drawing(layers_json):
-    try:
-        layers = json.loads(layers_json)
-        return {"success": True}
-    except Exception as e:
-        return {"success": False, "error": str(e)}
-
-@eel.expose
-def export_layers_csv(active_file, layers_json):
-    try:
-        return {"success": True, "filename": "export.csv"}
-    except Exception as e:
-        return {"success": False, "error": str(e)}
-
-@eel.expose
-def import_layers_from_file():
-    return [{"name": "IMPORT", "color": "1"}]
+    return {"success": True}
 
 @eel.expose
 def get_linetypes():
-    return ["Continuous", "ByLayer", "ByBlock", "Dashed", "Hidden"]
+    return ["Continuous", "ByLayer", "Dashed"]
