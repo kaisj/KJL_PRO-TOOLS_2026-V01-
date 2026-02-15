@@ -33,10 +33,13 @@ const eelMock = {
     return [
       { name: 'MOB_Bureau', count: 12, type: 'Static' },
       { name: 'EQUIP_PC', count: 45, type: 'Dynamic' },
-      { name: 'STR_Poteau', count: 8, type: 'Static' },
-      { name: 'XREF_Structure', count: 1, type: 'XRef' }
+      { name: 'CHAISE_Ergo', count: 15, type: 'Static' },
+      { name: 'LAMP_Table', count: 8, type: 'Static' },
+      { name: 'PORT_Entree', count: 4, type: 'Dynamic' },
+      { name: 'FEN_Alu', count: 10, type: 'Dynamic' }
     ];
   },
+  export_to_excel: (data: string) => () => Promise.resolve({ success: true }),
   purge_drawing: () => () => Promise.resolve(true),
   get_layers: () => () => Promise.resolve([
     { name: '0', color: '#FFFFFF', linetype: 'Continuous', visible: true, locked: false, plottable: true },
@@ -74,6 +77,15 @@ export const CADService = {
     } catch (err) {
       console.error("Scan Error:", err);
       return [];
+    }
+  },
+
+  async exportToExcel(data: any[]): Promise<any> {
+    try {
+      return await eel.export_to_excel(JSON.stringify(data))();
+    } catch (err) {
+      console.error("Export Error:", err);
+      return { success: false, error: String(err) };
     }
   },
 

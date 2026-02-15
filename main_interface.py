@@ -3,6 +3,7 @@ import eel
 import os
 import sys
 import re
+import json
 
 @eel.expose
 def extract_polyline_coords():
@@ -50,8 +51,27 @@ def get_styles(style_type):
 def count_blocks():
     return [
         {"name": "MOB_Bureau", "count": 12, "type": "Static"},
-        {"name": "EQUIP_PC", "count": 45, "type": "Dynamic"}
+        {"name": "EQUIP_PC", "count": 45, "type": "Dynamic"},
+        {"name": "CHAISE_Ergo", "count": 15, "type": "Static"},
+        {"name": "LAMP_Table", "count": 8, "type": "Static"},
+        {"name": "PORT_Entree", "count": 4, "type": "Dynamic"},
+        {"name": "FEN_Alu", "count": 10, "type": "Dynamic"}
     ]
+
+@eel.expose
+def export_to_excel(data_json):
+    """
+    Simulates exporting block data to an Excel file.
+    In a real scenario, this would use pandas or openpyxl.
+    """
+    try:
+        data = json.loads(data_json)
+        # Logic to save to file would go here
+        # Example: df = pd.DataFrame(data); df.to_excel("Block_Report.xlsx")
+        print(f"Exporting {len(data)} blocks to Excel...")
+        return {"success": True, "message": "Report generated successfully"}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
 
 @eel.expose
 def get_layers():
@@ -63,37 +83,24 @@ def get_linetypes():
     Scans the project root directory for all *.lin files (e.g., acad.lin).
     Extracts linetype names defined with the '*' prefix.
     """
-    # Initialize with default CAD linetypes
     linetypes = {"Continuous", "ByLayer", "ByBlock"}
-    
     try:
-        # Define root directory relative to this script
         root_dir = os.path.dirname(os.path.abspath(__file__))
-        
-        # Scan for .lin files
         for file_name in os.listdir(root_dir):
             if file_name.lower().endswith('.lin'):
                 file_path = os.path.join(root_dir, file_name)
                 try:
-                    # Use errors='ignore' to handle binary or strangely encoded files gracefully
                     with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
                         for line in f:
-                            # AutoCAD linetype definitions start with '*'
-                            # Format: *LINETYPE_NAME, Description
                             line = line.strip()
                             if line.startswith('*'):
-                                # Split by comma to separate name from description
                                 parts = line.split(',')
                                 if parts:
-                                    # Remove the '*' and whitespace
                                     lt_name = parts[0][1:].strip()
                                     if lt_name:
                                         linetypes.add(lt_name)
                 except Exception as file_error:
                     print(f"Error reading linetype file {file_name}: {file_error}")
-                    
     except Exception as e:
         print(f"Global error scanning linetypes: {e}")
-    
-    # Return sorted list for the UI
     return sorted(list(linetypes))
