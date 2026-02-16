@@ -24,6 +24,13 @@ LIBRARY_DATABASE = [
         "attributes": {"Fournisseur": "Steelcase", "Type": "Task", "Couleur": "Noir"},
         "states": ["Haut", "Bas", "Incliné"]
     },
+    {
+        "id": "3", "name": "BUREAU_V2_TMP", "path": "TMP/BUREAU_OLD.dwg", "hash": "geom_hash_a1", "version": "1.0", 
+        "tags": ["temp"], "usage_count": 5, "isFavorite": False,
+        "mapping_layer": "0",
+        "attributes": {"Note": "Copie probable de BUREAU_120x80"},
+        "states": ["Standard"]
+    },
 ]
 
 INSERTION_HISTORY = []
@@ -35,8 +42,6 @@ def get_library_assets():
 
 @eel.expose
 def browse_local_folder():
-    # Dans une application réelle, on utiliserait tkinter.filedialog ou similaire
-    # Ici on simule le choix d'un chemin projet
     simulated_paths = [
         "C:/Projets/KJL_Project_Alpha",
         "D:/Bibliotheque_Standard/2026",
@@ -46,7 +51,6 @@ def browse_local_folder():
 
 @eel.expose
 def get_local_library_content(folder_path):
-    # Simule le scan d'un dossier avec différents formats
     extensions = [
         (".dwg", "CAD"), (".dxf", "CAD"),
         (".xlsx", "Excel"), (".xls", "Excel"),
@@ -56,17 +60,21 @@ def get_local_library_content(folder_path):
     ]
     
     items = []
-    # Simule quelques dossiers
     items.append({"name": "Modeles_Rendu", "isFolder": True, "path": folder_path + "/Modeles_Rendu"})
     items.append({"name": "Notes_Calcul", "isFolder": True, "path": folder_path + "/Notes_Calcul"})
     
-    # Simule des fichiers
+    # On fixe certains hash pour simuler des doublons avec le cloud ou entre eux
+    fixed_hashes = ["geom_hash_a1", "geom_hash_b2", "local_hash_unique_x"]
+
     for i in range(15):
         ext, category = random.choice(extensions)
         name = f"Document_{i+1:02d}{ext}"
         if category == "CAD": name = f"Plan_Etage_{i+1}{ext}"
         if category == "3D": name = f"Mobilier_Fixe_{i+1}{ext}"
         
+        # Simuler un doublon local 1 fois sur 4
+        h = random.choice(fixed_hashes) if i % 4 == 0 else f"hash_unique_{i}"
+
         items.append({
             "id": f"local_{i}",
             "name": name,
@@ -74,12 +82,52 @@ def get_local_library_content(folder_path):
             "extension": ext,
             "category": category,
             "path": folder_path + "/" + name,
+            "hash": h,
             "size": f"{random.randint(1, 50)} MB",
             "modified": datetime.datetime.now().strftime("%d/%m/%Y"),
             "attributes": {"Type": category, "Source": "Local Explorer"}
         })
     
     return items
+
+@eel.expose
+def analyze_all_duplicates(local_items=None):
+    """Analyse les doublons entre la DB cloud et les items locaux fournis"""
+    all_items = []
+    # Ajouter le cloud
+    for a in LIBRARY_DATABASE:
+        all_items.append({**a, "source": "Cloud"})
+    
+    # Ajouter le local si fourni
+    if local_items:
+        for li in local_items:
+            if not li.get("isFolder"):
+                all_items.append({**li, "source": "Local"})
+                
+    # Groupement par hash
+    hash_map = {}
+    for item in all_items:
+        h = item.get("hash")
+        if h:
+            if h not in hash_map: hash_map[h] = []
+            hash_map[h].append(item)
+            
+    # Filtrer uniquement les groupes de plus de 1 item
+    duplicates = []
+    for h, group in hash_map.items():
+        if len(group) > 1:
+            duplicates.append({
+                "hash": h,
+                "items": group
+            })
+            
+    return duplicates
+
+@eel.expose
+def merge_assets(master_id, slave_ids):
+    # Simuler une fusion : on garde le master, on supprime/archive les slaves
+    print(f"Fusion de {len(slave_ids)} assets vers {master_id}")
+    return {"success": True, "message": "Fusion effectuée avec succès"}
 
 @eel.expose
 def log_insertion(asset_name, user="User_A"):
@@ -124,7 +172,6 @@ def get_asset_geometry(asset_id):
     edges = []
     
     if "local" in str(asset_id):
-        # Pour les fichiers locaux on simule une forme plus complexe si 3D
         segments = 8
         points = [{"x": math.cos(i*2*math.pi/segments)*20, "y": math.sin(i*2*math.pi/segments)*20, "z": 0} for i in range(segments)]
         edges = [[i, (i+1)%segments] for i in range(segments)]

@@ -57,11 +57,25 @@ const eelMock = {
   get_local_library_content: (path: string) => async () => {
     const items = [];
     items.push({ name: "Rendus", isFolder: true, path: path + "/Rendus" });
-    items.push({ id: "loc_1", name: "Plan_General.dwg", isFolder: false, extension: ".dwg", category: "CAD", path: path + "/Plan_General.dwg", size: "12MB", modified: "12/05/2026", attributes: {Type: "CAD"} });
-    items.push({ id: "loc_2", name: "Budget_Projet.xlsx", isFolder: false, extension: ".xlsx", category: "Excel", path: path + "/Budget.xlsx", size: "1MB", modified: "11/05/2026", attributes: {Type: "Excel"} });
-    items.push({ id: "loc_3", name: "Fiche_Produit.pdf", isFolder: false, extension: ".pdf", category: "PDF", path: path + "/Fiche.pdf", size: "4MB", modified: "10/05/2026", attributes: {Type: "PDF"} });
+    items.push({ id: "loc_1", name: "Plan_General.dwg", isFolder: false, extension: ".dwg", category: "CAD", path: path + "/Plan_General.dwg", size: "12MB", modified: "12/05/2026", hash: "geom_hash_a1", attributes: {Type: "CAD"} });
+    items.push({ id: "loc_2", name: "Budget_Projet.xlsx", isFolder: false, extension: ".xlsx", category: "Excel", path: path + "/Budget.xlsx", size: "1MB", modified: "11/05/2026", hash: "excel_hash_x", attributes: {Type: "Excel"} });
+    items.push({ id: "loc_3", name: "Fiche_Produit.pdf", isFolder: false, extension: ".pdf", category: "PDF", path: path + "/Fiche.pdf", size: "4MB", modified: "10/05/2026", hash: "pdf_hash_y", attributes: {Type: "PDF"} });
     return items;
   },
+
+  analyze_all_duplicates: (local_items: any[]) => async () => {
+    return [
+      {
+        hash: "geom_hash_a1",
+        items: [
+          { id: "1", name: "BUREAU_120x80", source: "Cloud", path: "MOB/BUREAU_A.dwg" },
+          { id: "loc_1", name: "Plan_General.dwg", source: "Local", path: "C:/Projects/Plan_General.dwg" }
+        ]
+      }
+    ];
+  },
+
+  merge_assets: (masterId: string, slaveIds: string[]) => async () => ({ success: true }),
 
   scan_blocks: () => async () => [
     { name: 'CHAISE_ERG_01', count: 12, type: 'Static' },
@@ -100,8 +114,8 @@ const eelMock = {
 };
 
 const LIBRARY_MOCK = [
-  {id: "1", name: "BUREAU_120x80", path: "MOB/BUREAU_A.dwg", version: "1.2", updateAvailable: true, isFavorite: true, tags: ["mobilier"], usage_count: 45, attributes: {}, states: ["Standard", "Ouvert"]},
-  {id: "2", name: "CHAISE_ERG_01", path: "MOB/CHAISE_A.dwg", version: "1.0", updateAvailable: false, isFavorite: false, tags: ["mobilier"], usage_count: 120, attributes: {}, states: ["Standard", "Incliné"]},
+  {id: "1", name: "BUREAU_120x80", path: "MOB/BUREAU_A.dwg", version: "1.2", updateAvailable: true, isFavorite: true, tags: ["mobilier"], usage_count: 45, attributes: {}, states: ["Standard", "Ouvert"], hash: "geom_hash_a1"},
+  {id: "2", name: "CHAISE_ERG_01", path: "MOB/CHAISE_A.dwg", version: "1.0", updateAvailable: false, isFavorite: false, tags: ["mobilier"], usage_count: 120, attributes: {}, states: ["Standard", "Incliné"], hash: "geom_hash_b2"},
 ];
 
 const eel = (window as any).eel || eelMock;
@@ -119,6 +133,8 @@ export const CADService = {
   async addToCollection(collName: string, assetId: string) { return await eel.add_to_collection(collName, assetId)(); },
   async analyzeDuplicates() { return await eel.analyze_duplicates()(); },
   async getAssetGeometry(assetId: string) { return await eel.get_asset_geometry(assetId)(); },
+  async analyzeAllDuplicates(localItems: any[]) { return await eel.analyze_all_duplicates(localItems)(); },
+  async mergeAssets(masterId: string, slaveIds: string[]) { return await eel.merge_assets(masterId, slaveIds)(); },
   
   // Local Explorer
   async browseLocalFolder() { return await eel.browse_local_folder()(); },

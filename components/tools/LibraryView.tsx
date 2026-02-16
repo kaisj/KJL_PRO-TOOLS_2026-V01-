@@ -8,7 +8,7 @@ import {
   GitMerge, ArrowLeftRight, Sparkles, TrendingUp, ArrowUpCircle,
   FolderPlus, Check, X, FileText, Monitor, Eye, 
   FileSpreadsheet, FileDigit, FileType, FileArchive, FolderOpen,
-  ChevronLeft, HardDriveDownload, Rotate3d as Rotate3D
+  ChevronLeft, HardDriveDownload, Rotate3d as Rotate3D, GitBranch
 } from 'lucide-react';
 import { CADService } from '../../bridge';
 import AssetVisualizer from './AssetVisualizer';
@@ -29,6 +29,12 @@ interface Asset {
   category?: string;
   size?: string;
   modified?: string;
+  source?: string;
+}
+
+interface DuplicateGroup {
+  hash: string;
+  items: Asset[];
 }
 
 interface InsertionLog {
@@ -44,14 +50,13 @@ const LibraryView: React.FC = () => {
   const [suggestions, setSuggestions] = useState<Asset[]>([]);
   const [collections, setCollections] = useState<Record<string, string[]>>({});
   const [history, setHistory] = useState<InsertionLog[]>([]);
-  const [duplicateIds, setDuplicateIds] = useState<string[]>([]);
+  const [duplicateGroups, setDuplicateGroups] = useState<DuplicateGroup[]>([]);
   const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedAsset, setSelectedAsset] = useState<Asset | null>(null);
   const [hoveredAsset, setHoveredAsset] = useState<Asset | null>(null);
-  const [viewMode, setViewMode] = useState<'grid' | 'table' | 'history'>('grid');
+  const [viewMode, setViewMode] = useState<'grid' | 'table' | 'history' | 'duplicates'>('grid');
   const [activeCollection, setActiveCollection] = useState<string | null>(null);
-  const [showOnlyDuplicates, setShowOnlyDuplicates] = useState(false);
   
   // Local Explorer States
   const [explorerPath, setExplorerPath] = useState<string | null>(null);
@@ -111,6 +116,33 @@ const LibraryView: React.FC = () => {
     }
   };
 
+  const handleRunAudit = async () => {
+    setLoading(true);
+    setViewMode('duplicates');
+    try {
+      // Analyse globale Cloud + Local actuel
+      const dups = await CADService.analyzeAllDuplicates(localAssets);
+      setDuplicateGroups(dups);
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleMerge = async (hash: string, masterId: string) => {
+    const group = duplicateGroups.find(g => g.hash === hash);
+    if (!group) return;
+    const slaves = group.items.filter(i => i.id !== masterId).map(i => i.id);
+    setLoading(true);
+    const res = await CADService.mergeAssets(masterId, slaves);
+    if (res.success) {
+      setDuplicateGroups(prev => prev.filter(g => g.hash !== hash));
+      fetchData();
+    }
+    setLoading(false);
+  };
+
   const handleNavigateLocal = (asset: Asset) => {
     if (asset.isFolder) {
       const newPath = asset.path;
@@ -159,7 +191,7 @@ const LibraryView: React.FC = () => {
   const handleInsert = async (asset: Asset) => {
     setLoading(true);
     await CADService.logInsertion(asset.name);
-    if (!asset.id.startsWith('local')) {
+    if (asset.id && !asset.id.startsWith('local')) {
       const newSuggestions = await CADService.getContextualSuggestions(asset.id);
       setSuggestions(newSuggestions);
     }
@@ -172,33 +204,10 @@ const LibraryView: React.FC = () => {
     setLoading(false);
   };
 
-  const handleCreateCollection = async () => {
-    if (!newCollectionName.trim()) return;
-    const res = await CADService.createCollection(newCollectionName.trim());
-    if (res.success) {
-      setCollections(res.collections);
-      setNewCollectionName('');
-      setIsCreatingCollection(false);
-    }
-  };
-
-  const handleAddToCollection = async (collName: string) => {
-    if (!selectedAsset) return;
-    const res = await CADService.addToCollection(collName, selectedAsset.id);
-    if (res.success) {
-      setCollections(prev => ({
-        ...prev,
-        [collName]: [...(prev[collName] || []), selectedAsset.id]
-      }));
-      setIsAddingToColl(false);
-    }
-  };
-
   const currentAssets = explorerPath ? localAssets : assets;
 
   const filteredAssets = useMemo(() => {
     let result: Asset[] = currentAssets;
-    if (showOnlyDuplicates) result = result.filter(a => duplicateIds.includes(a.id || ''));
     if (activeCollection && !explorerPath) {
       const ids = collections[activeCollection] || [];
       result = result.filter(a => ids.includes(a.id || ''));
@@ -212,7 +221,7 @@ const LibraryView: React.FC = () => {
       );
     }
     return result;
-  }, [currentAssets, searchQuery, showOnlyDuplicates, duplicateIds, activeCollection, collections, explorerPath]);
+  }, [currentAssets, searchQuery, activeCollection, collections, explorerPath]);
 
   const favorites = useMemo(() => assets.filter(a => a.isFavorite), [assets]);
 
@@ -246,16 +255,22 @@ const LibraryView: React.FC = () => {
         <div className="flex-1 overflow-auto p-4 space-y-6 custom-scrollbar">
           <div className="space-y-1">
             <button 
-              onClick={() => { setExplorerPath(null); setActiveCollection(null); setShowOnlyDuplicates(false); setViewMode('grid'); }}
-              className={`w-full flex items-center gap-3 p-3 rounded-xl text-xs font-bold transition-all ${!explorerPath && !showOnlyDuplicates && !activeCollection && viewMode !== 'history' ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shadow-lg' : 'text-slate-500 hover:bg-slate-800'}`}
+              onClick={() => { setExplorerPath(null); setActiveCollection(null); setViewMode('grid'); }}
+              className={`w-full flex items-center gap-3 p-3 rounded-xl text-xs font-bold transition-all ${!explorerPath && viewMode === 'grid' ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shadow-lg' : 'text-slate-500 hover:bg-slate-800'}`}
             >
               <Database size={14} /> Cloud Assets
             </button>
             <button 
               onClick={handleAddLocalLibrary}
-              className={`w-full flex items-center gap-3 p-3 rounded-xl text-xs font-bold transition-all ${explorerPath ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20' : 'text-slate-500 hover:bg-slate-800'}`}
+              className={`w-full flex items-center gap-3 p-3 rounded-xl text-xs font-bold transition-all ${explorerPath ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20 shadow-lg' : 'text-slate-500 hover:bg-slate-800'}`}
             >
               <HardDrive size={14} /> Local Library
+            </button>
+            <button 
+              onClick={handleRunAudit}
+              className={`w-full flex items-center gap-3 p-3 rounded-xl text-xs font-bold transition-all ${viewMode === 'duplicates' ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20 shadow-lg' : 'text-slate-500 hover:bg-slate-800'}`}
+            >
+              <Fingerprint size={14} /> Audit Doublons
             </button>
             <button 
               onClick={() => { setViewMode('history'); setActiveCollection(null); setExplorerPath(null); }}
@@ -277,7 +292,7 @@ const LibraryView: React.FC = () => {
                 {Object.keys(collections).map(coll => (
                   <div 
                     key={coll} 
-                    onClick={() => { setActiveCollection(coll); setExplorerPath(null); setShowOnlyDuplicates(false); setViewMode('grid'); }}
+                    onClick={() => { setActiveCollection(coll); setExplorerPath(null); setViewMode('grid'); }}
                     className={`flex items-center justify-between p-2.5 rounded-xl text-[11px] font-medium cursor-pointer group transition-all ${activeCollection === coll ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' : 'text-slate-400 hover:bg-slate-800'}`}
                   >
                     <div className="flex items-center gap-2 truncate">
@@ -294,8 +309,8 @@ const LibraryView: React.FC = () => {
       {/* Zone Centrale */}
       <div className="flex-1 flex flex-col gap-6 overflow-hidden">
         
-        {/* Breadcrumbs / Path bar for Explorer */}
-        {explorerPath && (
+        {/* Breadcrumbs pour Local ou Header Audit */}
+        {explorerPath && viewMode !== 'duplicates' && (
           <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 shadow-xl flex items-center gap-4">
              <button onClick={handleGoBack} className="p-2 hover:bg-slate-800 rounded-xl text-slate-400 hover:text-white transition-all">
                 <ChevronLeft size={20} />
@@ -317,7 +332,7 @@ const LibraryView: React.FC = () => {
               <Search size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-500 group-focus-within:text-emerald-500 transition-colors" />
               <input 
                 type="text" 
-                placeholder={explorerPath ? "Filter files in current folder..." : "Search assets..."}
+                placeholder={viewMode === 'duplicates' ? "Filtrer les doublons..." : "Rechercher des assets..."}
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 className="w-full bg-slate-950 border border-slate-800 rounded-2xl py-3.5 pl-12 pr-4 text-xs font-bold text-slate-200 outline-none focus:ring-1 focus:ring-emerald-500/50 transition-all"
@@ -336,9 +351,81 @@ const LibraryView: React.FC = () => {
           </div>
 
           <div className="flex-1 overflow-auto p-8 custom-scrollbar">
-            {viewMode === 'history' ? (
+            {viewMode === 'duplicates' ? (
+              <div className="space-y-12">
+                 <div className="flex items-center justify-between border-b border-slate-800 pb-6">
+                    <div className="flex items-center gap-4">
+                       <div className="w-12 h-12 bg-amber-500/10 rounded-2xl flex items-center justify-center text-amber-500">
+                          <Fingerprint size={28} />
+                       </div>
+                       <div>
+                          <h3 className="text-lg font-black text-white uppercase tracking-widest">Audit des Doublons</h3>
+                          <p className="text-[10px] text-slate-500 font-bold uppercase">Analyse basée sur le hash géométrique (Cross-Library)</p>
+                       </div>
+                    </div>
+                    <div className="px-5 py-2 bg-slate-950 border border-slate-800 rounded-xl flex items-center gap-3">
+                       <span className="text-[10px] font-black text-slate-500 uppercase">Groupes détectés</span>
+                       <span className="text-lg font-black text-amber-500 mono">{duplicateGroups.length}</span>
+                    </div>
+                 </div>
+
+                 {duplicateGroups.length > 0 ? (
+                   <div className="space-y-10">
+                      {duplicateGroups.map((group, idx) => (
+                        <div key={idx} className="bg-slate-950/40 border border-slate-800 rounded-[2.5rem] overflow-hidden shadow-xl animate-in fade-in slide-in-from-bottom-4 transition-all hover:border-amber-500/30">
+                           <div className="p-6 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
+                              <div className="flex items-center gap-4">
+                                 <div className="px-3 py-1 bg-amber-500 text-slate-950 rounded-full text-[9px] font-black uppercase tracking-tighter shadow-[0_0_10px_rgba(245,158,11,0.3)]">Collision Detected</div>
+                                 <span className="text-[10px] font-mono text-slate-500 uppercase tracking-widest">Hash ID: {group.hash}</span>
+                              </div>
+                              <div className="flex gap-2">
+                                 <button className="px-4 py-1.5 bg-slate-900 border border-slate-800 hover:border-blue-500/50 text-slate-400 hover:text-blue-400 rounded-xl text-[9px] font-black uppercase tracking-widest transition-all">
+                                    <GitBranch size={12} className="inline mr-2" /> Mark as Versions
+                                 </button>
+                              </div>
+                           </div>
+                           
+                           <div className="p-6 grid grid-cols-1 md:grid-cols-2 gap-4">
+                              {group.items.map((item) => (
+                                <div key={item.id} className="p-5 bg-slate-900/50 border border-slate-800 rounded-3xl flex items-center justify-between group/item hover:bg-slate-900 transition-all">
+                                   <div className="flex items-center gap-4">
+                                      <div className="w-12 h-12 bg-slate-950 rounded-xl flex items-center justify-center text-slate-600 group-hover/item:text-emerald-500 transition-all">
+                                         {getFileIcon(item)}
+                                      </div>
+                                      <div>
+                                         <h5 className="text-sm font-black text-slate-200 uppercase tracking-tight">{item.name}</h5>
+                                         <div className="flex items-center gap-2 mt-1">
+                                            <span className={`px-1.5 py-0.5 rounded text-[8px] font-black uppercase ${item.source === 'Cloud' ? 'bg-blue-500/10 text-blue-400' : 'bg-amber-500/10 text-amber-400'}`}>{item.source}</span>
+                                            <span className="text-[9px] text-slate-500 mono truncate max-w-[120px]">{item.path}</span>
+                                         </div>
+                                      </div>
+                                   </div>
+                                   <div className="flex gap-2 opacity-0 group-hover/item:opacity-100 transition-opacity">
+                                      <button 
+                                        onClick={() => handleMerge(group.hash, item.id)}
+                                        className="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-xl text-[9px] font-black uppercase tracking-widest transition-all shadow-lg active:scale-95"
+                                      >
+                                         <GitMerge size={12} className="inline mr-1" /> Keep this
+                                      </button>
+                                      <button className="p-2 bg-slate-800 hover:bg-red-500/20 text-slate-500 hover:text-red-400 rounded-xl transition-all"><Trash2 size={14}/></button>
+                                   </div>
+                                </div>
+                              ))}
+                           </div>
+                        </div>
+                      ))}
+                   </div>
+                 ) : (
+                   <div className="py-32 flex flex-col items-center justify-center text-center opacity-20">
+                      <CheckCircle2 size={64} className="mb-6 text-emerald-500" />
+                      <h4 className="text-xl font-black text-white uppercase tracking-widest">Aucun doublon trouvé</h4>
+                      <p className="text-sm font-bold text-slate-400 mt-2">Votre bibliothèque est parfaitement optimisée.</p>
+                   </div>
+                 )}
+              </div>
+            ) : viewMode === 'history' ? (
               <div className="space-y-4 max-w-3xl mx-auto">
-                  <h3 className="text-sm font-black text-white uppercase tracking-widest mb-6 flex items-center gap-2"><History size={20} className="text-blue-500" /> Insertion History</h3>
+                  <h3 className="text-sm font-black text-white uppercase tracking-widest mb-6 flex items-center gap-2"><History size={20} className="text-blue-500" /> Historique d'Insertion</h3>
                   {history.map((item) => (
                     <div key={item.id} className="p-5 bg-slate-950/40 border border-slate-800 rounded-[1.5rem] flex items-center justify-between group hover:border-blue-500/30 transition-all">
                         <div className="flex items-center gap-4">
@@ -359,9 +446,9 @@ const LibraryView: React.FC = () => {
                 <table className="w-full text-left border-separate border-spacing-0">
                   <thead className="bg-slate-900 sticky top-0 z-10">
                     <tr className="text-[10px] font-black text-slate-500 uppercase tracking-widest">
-                      <th className="px-6 py-4 border-b border-slate-800">Element</th>
-                      <th className="px-6 py-4 border-b border-slate-800">Category</th>
-                      <th className="px-6 py-4 border-b border-slate-800 text-center">Modified</th>
+                      <th className="px-6 py-4 border-b border-slate-800">Élément</th>
+                      <th className="px-6 py-4 border-b border-slate-800">Catégorie</th>
+                      <th className="px-6 py-4 border-b border-slate-800 text-center">Modifié</th>
                       <th className="px-6 py-4 border-b border-slate-800 text-right">Actions</th>
                     </tr>
                   </thead>
@@ -382,7 +469,7 @@ const LibraryView: React.FC = () => {
                         </td>
                         <td className="px-6 py-4">
                           <span className="text-[10px] font-bold text-slate-500 uppercase tracking-tighter">
-                            {asset.isFolder ? 'FOLDER' : asset.category}
+                            {asset.isFolder ? 'DOSSIER' : asset.category}
                           </span>
                         </td>
                         <td className="px-6 py-4 text-center">
@@ -439,7 +526,7 @@ const LibraryView: React.FC = () => {
                       <div className="space-y-1">
                         <h5 className="text-[11px] font-black text-slate-200 truncate uppercase tracking-tight group-hover:text-emerald-400 transition-colors">{asset.name}</h5>
                         <div className="flex items-center justify-between">
-                           <p className="text-[9px] font-bold text-slate-600 uppercase truncate">{asset.isFolder ? 'DIR' : asset.category || 'FILE'}</p>
+                           <p className="text-[9px] font-bold text-slate-600 uppercase truncate">{asset.isFolder ? 'DOSSIER' : asset.category || 'FICHIER'}</p>
                            <span className="text-[8px] font-mono text-slate-500">{asset.size}</span>
                         </div>
                       </div>
@@ -457,17 +544,17 @@ const LibraryView: React.FC = () => {
         {selectedAsset ? (
           <>
             <div className="p-8 border-b border-slate-800 flex items-center justify-between bg-slate-950/20">
-              <h3 className="text-xs font-black text-slate-100 uppercase tracking-widest flex items-center gap-2"><Tag size={14} /> Inspector</h3>
+              <h3 className="text-xs font-black text-slate-100 uppercase tracking-widest flex items-center gap-2"><Tag size={14} /> Inspecteur Smart</h3>
               <button onClick={() => setSelectedAsset(null)} className="text-slate-500 hover:text-white transition-colors"><X size={20} /></button>
             </div>
             
             <div className="flex-1 overflow-auto p-8 space-y-8 custom-scrollbar">
-              {/* Visualizer if Geometry */}
+              {/* Visualizer si Géométrie */}
               {canPreview(selectedAsset) ? (
                 <div className="space-y-4">
                   <div className="flex items-center justify-between">
                       <h4 className="text-[10px] font-black text-slate-500 uppercase tracking-widest flex items-center gap-2">
-                        <Monitor size={12} className="text-emerald-500" /> Geometry Preview
+                        <Monitor size={12} className="text-emerald-500" /> Aperçu Géométrique
                       </h4>
                   </div>
                   <div className="aspect-video">
@@ -483,28 +570,20 @@ const LibraryView: React.FC = () => {
                 </div>
               )}
 
-              {/* Collections for Cloud Assets */}
-              {!selectedAsset.id?.startsWith('local') && (
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between">
-                      <h4 className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Collections</h4>
-                      <button onClick={() => setIsAddingToColl(!isAddingToColl)} className={`p-1.5 rounded-lg transition-all ${isAddingToColl ? 'bg-emerald-500 text-slate-950 shadow-lg' : 'bg-slate-800 text-slate-400 hover:text-emerald-400'}`}>
-                        <FolderPlus size={14} />
-                      </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Properties */}
+              {/* Propriétés */}
               <div className="space-y-4">
                 <div className="flex items-center gap-2 mb-2">
                    <Bookmark size={14} className="text-emerald-500" />
-                   <h4 className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Metadata</h4>
+                   <h4 className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Métadonnées BIM</h4>
                 </div>
                 <div className="grid grid-cols-1 gap-2">
                    <div className="p-3 bg-slate-950 border border-slate-800 rounded-xl flex justify-between items-center group hover:border-emerald-500/30 transition-all">
-                      <span className="text-[10px] font-black text-slate-600 uppercase tracking-tighter">Path</span>
+                      <span className="text-[10px] font-black text-slate-600 uppercase tracking-tighter">Chemin</span>
                       <span className="text-[11px] font-mono text-slate-200 truncate pl-4">{selectedAsset.path}</span>
+                   </div>
+                   <div className="p-3 bg-slate-950 border border-slate-800 rounded-xl flex justify-between items-center group hover:border-emerald-500/30 transition-all">
+                      <span className="text-[10px] font-black text-slate-600 uppercase tracking-tighter">Hash ID</span>
+                      <span className="text-[11px] font-mono text-amber-500 truncate pl-4">{selectedAsset.hash || 'N/A'}</span>
                    </div>
                    {selectedAsset.attributes && Object.entries(selectedAsset.attributes).map(([key, val]) => (
                      <div key={key} className="p-3 bg-slate-950 border border-slate-800 rounded-xl flex justify-between items-center group hover:border-emerald-500/30 transition-all">
@@ -517,21 +596,21 @@ const LibraryView: React.FC = () => {
             </div>
 
             <div className="p-8 bg-slate-950 border-t border-slate-800">
-               {selectedAsset.category === 'CAD' || !selectedAsset.id?.startsWith('local') ? (
+               {selectedAsset.category === 'CAD' || (selectedAsset.id && !selectedAsset.id.startsWith('local')) ? (
                  <button 
                   onClick={() => handleInsert(selectedAsset)}
                   disabled={loading}
                   className="w-full py-4 bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-2xl font-black text-xs uppercase tracking-[0.2em] shadow-xl transition-all flex items-center justify-center gap-2 active:scale-95"
                  >
                     {loading ? <RefreshCw size={16} className="animate-spin" /> : <ArrowRight size={16} />}
-                    INSERT INTO CAD
+                    INSÉRER DANS AutoCAD
                  </button>
                ) : (
                  <button 
                   className="w-full py-4 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-2xl font-black text-xs uppercase tracking-[0.2em] border border-slate-700 transition-all flex items-center justify-center gap-2"
                  >
                     <HardDriveDownload size={16} />
-                    OPEN FILE
+                    OUVRIR FICHIER
                  </button>
                )}
             </div>
@@ -539,7 +618,7 @@ const LibraryView: React.FC = () => {
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center p-12 text-center opacity-20">
              <Sparkles size={40} className="text-slate-500 mb-4" />
-             <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Select an element to view details</p>
+             <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Sélectionnez un élément pour voir les détails</p>
           </div>
         )}
       </div>
@@ -557,7 +636,7 @@ const LibraryView: React.FC = () => {
         >
            <div className="absolute top-0 left-0 w-full p-3 flex items-center justify-between z-10 bg-gradient-to-b from-slate-950 to-transparent">
               <span className="text-[10px] font-black text-emerald-400 uppercase tracking-widest flex items-center gap-2">
-                <Eye size={12} /> Live Preview
+                <Eye size={12} /> Aperçu Live
               </span>
            </div>
            <AssetVisualizer assetId={hoveredAsset.id || 'local'} autoRotateInit={true} />
