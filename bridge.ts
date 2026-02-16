@@ -75,6 +75,20 @@ const eelMock = {
     ];
   },
 
+  run_version_audit: () => async () => {
+    return [
+      {
+        name: "BUREAU_120x80",
+        current_version: "1.0",
+        library_version: "1.2",
+        count: 12,
+        id: "1"
+      }
+    ];
+  },
+
+  update_asset: (name: string) => async () => ({ success: true }),
+
   merge_assets: (masterId: string, slaveIds: string[]) => async () => ({ success: true }),
 
   scan_blocks: () => async () => [
@@ -135,6 +149,8 @@ export const CADService = {
   async getAssetGeometry(assetId: string) { return await eel.get_asset_geometry(assetId)(); },
   async analyzeAllDuplicates(localItems: any[]) { return await eel.analyze_all_duplicates(localItems)(); },
   async mergeAssets(masterId: string, slaveIds: string[]) { return await eel.merge_assets(masterId, slaveIds)(); },
+  async runVersionAudit() { return await eel.run_version_audit()(); },
+  async updateAsset(name: string) { return await eel.update_asset(name)(); },
   
   // Local Explorer
   async browseLocalFolder() { return await eel.browse_local_folder()(); },

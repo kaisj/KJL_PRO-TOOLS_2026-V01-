@@ -124,6 +124,37 @@ def analyze_all_duplicates(local_items=None):
     return duplicates
 
 @eel.expose
+def run_version_audit():
+    """Simule un scan du dessin AutoCAD et compare avec la bibliothèque pour les versions."""
+    # Simulation de blocs présents dans le dessin avec leurs versions actuelles
+    drawing_blocks = [
+        {"name": "BUREAU_120x80", "current_version": "1.0", "count": 12},
+        {"name": "CHAISE_ERG_01", "current_version": "1.0", "count": 24},
+        {"name": "CLOISON_VITREE", "current_version": "2.1", "count": 5}
+    ]
+    
+    outdated = []
+    for db in drawing_blocks:
+        # Chercher dans la library
+        lib_item = next((a for a in LIBRARY_DATABASE if a["name"] == db["name"]), None)
+        if lib_item and lib_item["version"] != db["current_version"]:
+            outdated.append({
+                "name": db["name"],
+                "current_version": db["current_version"],
+                "library_version": lib_item["version"],
+                "count": db["count"],
+                "id": lib_item["id"]
+            })
+            
+    return outdated
+
+@eel.expose
+def update_asset(asset_name):
+    """Simule la mise à jour d'un asset dans AutoCAD."""
+    print(f"DEBUG: Mise à jour du bloc {asset_name} vers la dernière version de la bibliothèque.")
+    return {"success": True}
+
+@eel.expose
 def merge_assets(master_id, slave_ids):
     # Simuler une fusion : on garde le master, on supprime/archive les slaves
     print(f"Fusion de {len(slave_ids)} assets vers {master_id}")

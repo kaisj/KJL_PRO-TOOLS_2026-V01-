@@ -9,7 +9,7 @@ import {
   FolderPlus, Check, X, FileText, Monitor, Eye, 
   FileSpreadsheet, FileDigit, FileType, FileArchive, FolderOpen,
   ChevronLeft, HardDriveDownload, Rotate3d as Rotate3D, GitBranch,
-  Wand2, BrainCircuit
+  Wand2, BrainCircuit, ShieldAlert, Zap
 } from 'lucide-react';
 import { CADService } from '../../bridge';
 import AssetVisualizer from './AssetVisualizer';
@@ -39,6 +39,14 @@ interface DuplicateGroup {
   items: Asset[];
 }
 
+interface OutdatedAsset {
+  name: string;
+  current_version: string;
+  library_version: string;
+  count: number;
+  id: string;
+}
+
 interface InsertionLog {
   id: string;
   assetName: string;
@@ -53,6 +61,7 @@ const LibraryView: React.FC = () => {
   const [collections, setCollections] = useState<Record<string, string[]>>({});
   const [history, setHistory] = useState<InsertionLog[]>([]);
   const [duplicateGroups, setDuplicateGroups] = useState<DuplicateGroup[]>([]);
+  const [outdatedAssets, setOutdatedAssets] = useState<OutdatedAsset[]>([]);
   const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [isSmartSearch, setIsSmartSearch] = useState(false);
@@ -60,7 +69,7 @@ const LibraryView: React.FC = () => {
   
   const [selectedAsset, setSelectedAsset] = useState<Asset | null>(null);
   const [hoveredAsset, setHoveredAsset] = useState<Asset | null>(null);
-  const [viewMode, setViewMode] = useState<'grid' | 'table' | 'history' | 'duplicates'>('grid');
+  const [viewMode, setViewMode] = useState<'grid' | 'table' | 'history' | 'duplicates' | 'versions'>('grid');
   const [activeCollection, setActiveCollection] = useState<string | null>(null);
   
   // Local Explorer States
@@ -175,6 +184,28 @@ const LibraryView: React.FC = () => {
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleVersionAudit = async () => {
+    setLoading(true);
+    setViewMode('versions');
+    try {
+      const data = await CADService.runVersionAudit();
+      setOutdatedAssets(data);
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleUpdateAsset = async (assetName: string) => {
+    setLoading(true);
+    const res = await CADService.updateAsset(assetName);
+    if (res.success) {
+      setOutdatedAssets(prev => prev.filter(a => a.name !== assetName));
+    }
+    setLoading(false);
   };
 
   const handleMerge = async (hash: string, masterId: string) => {
@@ -318,6 +349,12 @@ const LibraryView: React.FC = () => {
               <HardDrive size={14} /> Local Library
             </button>
             <button 
+              onClick={handleVersionAudit}
+              className={`w-full flex items-center gap-3 p-3 rounded-xl text-xs font-bold transition-all ${viewMode === 'versions' ? 'bg-blue-500/10 text-blue-400 border border-blue-500/20 shadow-lg' : 'text-slate-500 hover:bg-slate-800'}`}
+            >
+              <ShieldCheck size={14} /> Version Audit
+            </button>
+            <button 
               onClick={handleRunAudit}
               className={`w-full flex items-center gap-3 p-3 rounded-xl text-xs font-bold transition-all ${viewMode === 'duplicates' ? 'bg-amber-500/10 text-amber-400 border border-amber-500/20 shadow-lg' : 'text-slate-500 hover:bg-slate-800'}`}
             >
@@ -325,7 +362,7 @@ const LibraryView: React.FC = () => {
             </button>
             <button 
               onClick={() => { setViewMode('history'); setActiveCollection(null); setExplorerPath(null); }}
-              className={`w-full flex items-center gap-3 p-3 rounded-xl text-xs font-bold transition-all ${viewMode === 'history' ? 'bg-blue-500/10 text-blue-400 border border-blue-500/20' : 'text-slate-500 hover:bg-slate-800'}`}
+              className={`w-full flex items-center gap-3 p-3 rounded-xl text-xs font-bold transition-all ${viewMode === 'history' ? 'bg-slate-500/10 text-slate-400 border border-slate-500/20' : 'text-slate-500 hover:bg-slate-800'}`}
             >
               <History size={14} /> Insertion History
             </button>
@@ -361,7 +398,7 @@ const LibraryView: React.FC = () => {
       <div className="flex-1 flex flex-col gap-6 overflow-hidden">
         
         {/* Header Section for Context */}
-        {explorerPath && viewMode !== 'duplicates' && (
+        {explorerPath && viewMode !== 'duplicates' && viewMode !== 'versions' && (
           <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 shadow-xl flex items-center gap-4">
              <button onClick={handleGoBack} className="p-2 hover:bg-slate-800 rounded-xl text-slate-400 hover:text-white transition-all">
                 <ChevronLeft size={20} />
@@ -421,7 +458,72 @@ const LibraryView: React.FC = () => {
           </div>
 
           <div className="flex-1 overflow-auto p-8 custom-scrollbar">
-            {viewMode === 'duplicates' ? (
+            {viewMode === 'versions' ? (
+              <div className="space-y-12">
+                 <div className="flex items-center justify-between border-b border-slate-800 pb-6">
+                    <div className="flex items-center gap-4">
+                       <div className="w-12 h-12 bg-blue-500/10 rounded-2xl flex items-center justify-center text-blue-400">
+                          <ShieldCheck size={28} />
+                       </div>
+                       <div>
+                          <h3 className="text-lg font-black text-white uppercase tracking-widest">Version Control Audit</h3>
+                          <p className="text-[10px] text-slate-500 font-bold uppercase tracking-tighter">Comparing active drawing entities with library master versions</p>
+                       </div>
+                    </div>
+                    <div className="flex items-center gap-3">
+                       <div className="px-5 py-2 bg-slate-950 border border-slate-800 rounded-xl flex items-center gap-3">
+                          <span className="text-[10px] font-black text-slate-500 uppercase">Updates Available</span>
+                          <span className="text-lg font-black text-blue-500 mono">{outdatedAssets.length}</span>
+                       </div>
+                       <button 
+                        onClick={async () => {
+                           for(const a of outdatedAssets) await handleUpdateAsset(a.name);
+                        }}
+                        className="px-6 py-2.5 bg-blue-500 hover:bg-blue-400 text-white rounded-xl text-[10px] font-black uppercase tracking-widest transition-all shadow-xl shadow-blue-500/10"
+                       >
+                          Update All
+                       </button>
+                    </div>
+                 </div>
+
+                 {outdatedAssets.length > 0 ? (
+                   <div className="grid grid-cols-1 gap-4">
+                      {outdatedAssets.map((asset, idx) => (
+                        <div key={idx} className="bg-slate-950/40 border border-slate-800 rounded-3xl p-6 flex items-center justify-between group hover:border-blue-500/30 transition-all">
+                           <div className="flex items-center gap-6">
+                              <div className="w-14 h-14 bg-slate-900 rounded-2xl border border-slate-800 flex items-center justify-center text-slate-500 group-hover:text-blue-400 transition-all">
+                                 <Box size={28} />
+                              </div>
+                              <div>
+                                 <h4 className="text-md font-black text-white uppercase tracking-tight mb-1">{asset.name}</h4>
+                                 <div className="flex items-center gap-3">
+                                    <span className="text-[9px] font-black text-slate-500 uppercase">Instances: {asset.count}</span>
+                                    <div className="flex items-center gap-2 px-3 py-1 bg-slate-900 border border-slate-800 rounded-full">
+                                       <span className="text-[9px] font-mono text-slate-400">{asset.current_version}</span>
+                                       <ArrowRight size={10} className="text-blue-500" />
+                                       <span className="text-[9px] font-mono text-blue-400 font-bold">{asset.library_version}</span>
+                                    </div>
+                                 </div>
+                              </div>
+                           </div>
+                           <button 
+                            onClick={() => handleUpdateAsset(asset.name)}
+                            className="px-6 py-2.5 bg-slate-900 hover:bg-blue-500 border border-slate-800 hover:border-blue-400 text-slate-400 hover:text-white rounded-xl text-[10px] font-black uppercase tracking-widest transition-all active:scale-95"
+                           >
+                              Replace with Library v{asset.library_version}
+                           </button>
+                        </div>
+                      ))}
+                   </div>
+                 ) : (
+                   <div className="py-32 flex flex-col items-center justify-center text-center opacity-20">
+                      <CheckCircle2 size={64} className="mb-6 text-emerald-500" />
+                      <h4 className="text-xl font-black text-white uppercase tracking-widest">Drawing Fully Synced</h4>
+                      <p className="text-sm font-bold text-slate-400 mt-2 uppercase tracking-widest">All referenced assets are up to date.</p>
+                   </div>
+                 )}
+              </div>
+            ) : viewMode === 'duplicates' ? (
               <div className="space-y-12">
                  <div className="flex items-center justify-between border-b border-slate-800 pb-6">
                     <div className="flex items-center gap-4">
@@ -599,7 +701,12 @@ const LibraryView: React.FC = () => {
                         )}
                       </div>
                       <div className="space-y-1">
-                        <h5 className="text-[11px] font-black text-slate-200 truncate uppercase tracking-tight group-hover:text-emerald-400 transition-colors">{asset.name}</h5>
+                        <div className="flex items-center justify-between mb-1">
+                           <h5 className="text-[11px] font-black text-slate-200 truncate uppercase tracking-tight group-hover:text-emerald-400 transition-colors">{asset.name}</h5>
+                           {asset.version && (
+                              <span className="text-[8px] font-mono bg-slate-800 text-slate-400 px-1.5 py-0.5 rounded border border-slate-700">v{asset.version}</span>
+                           )}
+                        </div>
                         <div className="flex items-center justify-between">
                            <p className="text-[9px] font-bold text-slate-600 uppercase truncate">{asset.isFolder ? 'DOSSIER' : asset.category || 'FICHIER'}</p>
                            <span className="text-[8px] font-mono text-slate-500">{asset.size}</span>
@@ -659,6 +766,10 @@ const LibraryView: React.FC = () => {
                    <div className="p-3 bg-slate-950 border border-slate-800 rounded-xl flex justify-between items-center group hover:border-emerald-500/30 transition-all">
                       <span className="text-[10px] font-black text-slate-600 uppercase tracking-tighter">Hash ID</span>
                       <span className="text-[11px] font-mono text-amber-500 truncate pl-4">{selectedAsset.hash || 'N/A'}</span>
+                   </div>
+                   <div className="p-3 bg-slate-950 border border-slate-800 rounded-xl flex justify-between items-center group hover:border-emerald-500/30 transition-all">
+                      <span className="text-[10px] font-black text-slate-600 uppercase tracking-tighter">Version</span>
+                      <span className="text-[11px] font-mono text-blue-400 font-bold truncate pl-4">{selectedAsset.version || '1.0'}</span>
                    </div>
                    {selectedAsset.attributes && Object.entries(selectedAsset.attributes).map(([key, val]) => (
                      <div key={key} className="p-3 bg-slate-950 border border-slate-800 rounded-xl flex justify-between items-center group hover:border-emerald-500/30 transition-all">
