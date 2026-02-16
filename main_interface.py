@@ -144,6 +144,11 @@ def check_polyline_modified(current_hash):
     return random.random() < 0.05 
 
 @eel.expose
+def delete_objects(entity_type):
+    print(f"DEBUG: Suppression des entités de type: {entity_type}")
+    return {"success": True}
+
+@eel.expose
 def insert_entities_with_handles(type, config):
     count = len(config.get('coords', []))
     handles = [f"H_{type.upper()}_{random.randint(1000, 9999)}_{i}" for i in range(count)]

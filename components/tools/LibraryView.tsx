@@ -8,10 +8,12 @@ import {
   GitMerge, ArrowLeftRight, Sparkles, TrendingUp, ArrowUpCircle,
   FolderPlus, Check, X, FileText, Monitor, Eye, 
   FileSpreadsheet, FileDigit, FileType, FileArchive, FolderOpen,
-  ChevronLeft, HardDriveDownload, Rotate3d as Rotate3D, GitBranch
+  ChevronLeft, HardDriveDownload, Rotate3d as Rotate3D, GitBranch,
+  Wand2, BrainCircuit
 } from 'lucide-react';
 import { CADService } from '../../bridge';
 import AssetVisualizer from './AssetVisualizer';
+import { GoogleGenAI, Type } from "@google/genai";
 
 interface Asset {
   id: string;
@@ -53,6 +55,9 @@ const LibraryView: React.FC = () => {
   const [duplicateGroups, setDuplicateGroups] = useState<DuplicateGroup[]>([]);
   const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [isSmartSearch, setIsSmartSearch] = useState(false);
+  const [aiResultIds, setAiResultIds] = useState<string[] | null>(null);
+  
   const [selectedAsset, setSelectedAsset] = useState<Asset | null>(null);
   const [hoveredAsset, setHoveredAsset] = useState<Asset | null>(null);
   const [viewMode, setViewMode] = useState<'grid' | 'table' | 'history' | 'duplicates'>('grid');
@@ -94,6 +99,49 @@ const LibraryView: React.FC = () => {
     fetchData();
   }, []);
 
+  // Gemini Smart Search Integration
+  const runSmartSearch = async () => {
+    if (!searchQuery.trim()) {
+      setAiResultIds(null);
+      return;
+    }
+    setLoading(true);
+    try {
+      const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
+      const currentContext = [...assets, ...localAssets].map(a => ({
+        id: a.id,
+        name: a.name,
+        tags: a.tags || [],
+        attributes: a.attributes
+      }));
+
+      const response = await ai.models.generateContent({
+        model: "gemini-3-flash-preview",
+        contents: `Given the user query "${searchQuery}", find the most relevant assets from this library metadata: ${JSON.stringify(currentContext)}. Focus on semantic matching of usage, material, or category even if the name doesn't match exactly.`,
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              relevantIds: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING }
+              }
+            },
+            required: ["relevantIds"]
+          }
+        }
+      });
+
+      const result = JSON.parse(response.text || '{"relevantIds": []}');
+      setAiResultIds(result.relevantIds);
+    } catch (e) {
+      console.error("AI Search Error:", e);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleAddLocalLibrary = async () => {
     const path = await CADService.browseLocalFolder();
     if (path) {
@@ -120,7 +168,6 @@ const LibraryView: React.FC = () => {
     setLoading(true);
     setViewMode('duplicates');
     try {
-      // Analyse globale Cloud + Local actuel
       const dups = await CADService.analyzeAllDuplicates(localAssets);
       setDuplicateGroups(dups);
     } catch (e) {
@@ -207,6 +254,10 @@ const LibraryView: React.FC = () => {
   const currentAssets = explorerPath ? localAssets : assets;
 
   const filteredAssets = useMemo(() => {
+    if (isSmartSearch && aiResultIds) {
+      return [...assets, ...localAssets].filter(a => aiResultIds.includes(a.id));
+    }
+
     let result: Asset[] = currentAssets;
     if (activeCollection && !explorerPath) {
       const ids = collections[activeCollection] || [];
@@ -221,7 +272,7 @@ const LibraryView: React.FC = () => {
       );
     }
     return result;
-  }, [currentAssets, searchQuery, activeCollection, collections, explorerPath]);
+  }, [currentAssets, searchQuery, activeCollection, collections, explorerPath, isSmartSearch, aiResultIds, assets, localAssets]);
 
   const favorites = useMemo(() => assets.filter(a => a.isFavorite), [assets]);
 
@@ -255,7 +306,7 @@ const LibraryView: React.FC = () => {
         <div className="flex-1 overflow-auto p-4 space-y-6 custom-scrollbar">
           <div className="space-y-1">
             <button 
-              onClick={() => { setExplorerPath(null); setActiveCollection(null); setViewMode('grid'); }}
+              onClick={() => { setExplorerPath(null); setActiveCollection(null); setViewMode('grid'); setAiResultIds(null); }}
               className={`w-full flex items-center gap-3 p-3 rounded-xl text-xs font-bold transition-all ${!explorerPath && viewMode === 'grid' ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 shadow-lg' : 'text-slate-500 hover:bg-slate-800'}`}
             >
               <Database size={14} /> Cloud Assets
@@ -309,16 +360,16 @@ const LibraryView: React.FC = () => {
       {/* Zone Centrale */}
       <div className="flex-1 flex flex-col gap-6 overflow-hidden">
         
-        {/* Breadcrumbs pour Local ou Header Audit */}
+        {/* Header Section for Context */}
         {explorerPath && viewMode !== 'duplicates' && (
           <div className="bg-slate-900 border border-slate-800 rounded-3xl p-4 shadow-xl flex items-center gap-4">
              <button onClick={handleGoBack} className="p-2 hover:bg-slate-800 rounded-xl text-slate-400 hover:text-white transition-all">
                 <ChevronLeft size={20} />
              </button>
-             <div className="flex items-center gap-2 overflow-x-auto custom-scrollbar whitespace-nowrap">
+             <div className="flex items-center gap-2 overflow-x-auto custom-scrollbar whitespace-nowrap flex-1">
                 <div className="p-2 bg-slate-950 border border-slate-800 rounded-lg text-slate-500 flex items-center gap-2">
                    <HardDrive size={14} />
-                   <span className="text-[10px] font-bold">ROOT</span>
+                   <span className="text-[10px] font-bold">LOCAL FS</span>
                 </div>
                 <ChevronRight size={14} className="text-slate-700" />
                 <span className="text-[11px] font-mono text-emerald-400 font-bold tracking-tight">{explorerPath}</span>
@@ -328,15 +379,34 @@ const LibraryView: React.FC = () => {
 
         <div className="flex-1 flex flex-col bg-slate-900 border border-slate-800 rounded-[2.5rem] shadow-2xl overflow-hidden relative">
           <div className="p-6 border-b border-slate-800 flex flex-wrap items-center justify-between gap-4 bg-slate-950/20">
-            <div className="relative flex-1 max-w-xl group">
-              <Search size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-500 group-focus-within:text-emerald-500 transition-colors" />
-              <input 
-                type="text" 
-                placeholder={viewMode === 'duplicates' ? "Filtrer les doublons..." : "Rechercher des assets..."}
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full bg-slate-950 border border-slate-800 rounded-2xl py-3.5 pl-12 pr-4 text-xs font-bold text-slate-200 outline-none focus:ring-1 focus:ring-emerald-500/50 transition-all"
-              />
+            <div className="flex items-center gap-2 flex-1 max-w-2xl group">
+              <div className="relative flex-1">
+                <Search size={18} className={`absolute left-4 top-1/2 -translate-y-1/2 transition-colors ${isSmartSearch ? 'text-purple-400' : 'text-slate-500 group-focus-within:text-emerald-500'}`} />
+                <input 
+                  type="text" 
+                  placeholder={isSmartSearch ? "Smart Search: 'Wooden tables for office'..." : "Search by name or attributes..."}
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && isSmartSearch && runSmartSearch()}
+                  className={`w-full bg-slate-950 border rounded-2xl py-3.5 pl-12 pr-12 text-xs font-bold text-slate-200 outline-none transition-all ${isSmartSearch ? 'border-purple-500/50 ring-1 ring-purple-500/20' : 'border-slate-800 focus:ring-1 focus:ring-emerald-500/50'}`}
+                />
+                {isSmartSearch && (
+                   <button 
+                    onClick={runSmartSearch}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 bg-purple-500 text-white rounded-lg hover:bg-purple-400 transition-colors shadow-lg"
+                   >
+                     <BrainCircuit size={14} />
+                   </button>
+                )}
+              </div>
+              <button 
+                onClick={() => { setIsSmartSearch(!isSmartSearch); setAiResultIds(null); }}
+                className={`p-3 rounded-2xl border transition-all flex items-center gap-2 group/smart ${isSmartSearch ? 'bg-purple-500/10 border-purple-500/30 text-purple-400' : 'bg-slate-950 border-slate-800 text-slate-500 hover:border-purple-500/50'}`}
+                title="Semantic AI Search"
+              >
+                <Wand2 size={16} className={isSmartSearch ? 'animate-pulse' : 'group-hover/smart:rotate-12 transition-transform'} />
+                <span className="text-[10px] font-black uppercase hidden xl:block">Smart</span>
+              </button>
             </div>
             
             <div className="flex items-center gap-3">
@@ -360,27 +430,32 @@ const LibraryView: React.FC = () => {
                        </div>
                        <div>
                           <h3 className="text-lg font-black text-white uppercase tracking-widest">Audit des Doublons</h3>
-                          <p className="text-[10px] text-slate-500 font-bold uppercase">Analyse basée sur le hash géométrique (Cross-Library)</p>
+                          <p className="text-[10px] text-slate-500 font-bold uppercase tracking-tighter">Cross-Library Hash Matching (Cloud & Local FS)</p>
                        </div>
                     </div>
-                    <div className="px-5 py-2 bg-slate-950 border border-slate-800 rounded-xl flex items-center gap-3">
-                       <span className="text-[10px] font-black text-slate-500 uppercase">Groupes détectés</span>
-                       <span className="text-lg font-black text-amber-500 mono">{duplicateGroups.length}</span>
+                    <div className="flex items-center gap-3">
+                       <div className="px-5 py-2 bg-slate-950 border border-slate-800 rounded-xl flex items-center gap-3">
+                          <span className="text-[10px] font-black text-slate-500 uppercase">Collisions</span>
+                          <span className="text-lg font-black text-amber-500 mono">{duplicateGroups.length}</span>
+                       </div>
+                       <button className="px-6 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all shadow-xl shadow-emerald-500/10">
+                          Merge All Suggested
+                       </button>
                     </div>
                  </div>
 
                  {duplicateGroups.length > 0 ? (
                    <div className="space-y-10">
                       {duplicateGroups.map((group, idx) => (
-                        <div key={idx} className="bg-slate-950/40 border border-slate-800 rounded-[2.5rem] overflow-hidden shadow-xl animate-in fade-in slide-in-from-bottom-4 transition-all hover:border-amber-500/30">
+                        <div key={idx} className="bg-slate-950/40 border border-slate-800 rounded-[2.5rem] overflow-hidden shadow-xl animate-in fade-in slide-in-from-bottom-4 transition-all hover:border-amber-500/30 group/group">
                            <div className="p-6 bg-slate-950 border-b border-slate-800 flex items-center justify-between">
                               <div className="flex items-center gap-4">
-                                 <div className="px-3 py-1 bg-amber-500 text-slate-950 rounded-full text-[9px] font-black uppercase tracking-tighter shadow-[0_0_10px_rgba(245,158,11,0.3)]">Collision Detected</div>
-                                 <span className="text-[10px] font-mono text-slate-500 uppercase tracking-widest">Hash ID: {group.hash}</span>
+                                 <div className="px-3 py-1 bg-amber-500 text-slate-950 rounded-full text-[9px] font-black uppercase tracking-tighter shadow-lg">Binary Duplicate</div>
+                                 <span className="text-[10px] font-mono text-slate-500 uppercase tracking-widest">Sig: {group.hash}</span>
                               </div>
                               <div className="flex gap-2">
                                  <button className="px-4 py-1.5 bg-slate-900 border border-slate-800 hover:border-blue-500/50 text-slate-400 hover:text-blue-400 rounded-xl text-[9px] font-black uppercase tracking-widest transition-all">
-                                    <GitBranch size={12} className="inline mr-2" /> Mark as Versions
+                                    <GitBranch size={12} className="inline mr-2" /> Track as Fork
                                  </button>
                               </div>
                            </div>
@@ -388,24 +463,24 @@ const LibraryView: React.FC = () => {
                            <div className="p-6 grid grid-cols-1 md:grid-cols-2 gap-4">
                               {group.items.map((item) => (
                                 <div key={item.id} className="p-5 bg-slate-900/50 border border-slate-800 rounded-3xl flex items-center justify-between group/item hover:bg-slate-900 transition-all">
-                                   <div className="flex items-center gap-4">
-                                      <div className="w-12 h-12 bg-slate-950 rounded-xl flex items-center justify-center text-slate-600 group-hover/item:text-emerald-500 transition-all">
+                                   <div className="flex items-center gap-4 overflow-hidden">
+                                      <div className="w-12 h-12 bg-slate-950 rounded-xl flex items-center justify-center text-slate-600 group-hover/item:text-emerald-500 transition-all shrink-0">
                                          {getFileIcon(item)}
                                       </div>
-                                      <div>
-                                         <h5 className="text-sm font-black text-slate-200 uppercase tracking-tight">{item.name}</h5>
+                                      <div className="overflow-hidden">
+                                         <h5 className="text-sm font-black text-slate-200 uppercase tracking-tight truncate">{item.name}</h5>
                                          <div className="flex items-center gap-2 mt-1">
                                             <span className={`px-1.5 py-0.5 rounded text-[8px] font-black uppercase ${item.source === 'Cloud' ? 'bg-blue-500/10 text-blue-400' : 'bg-amber-500/10 text-amber-400'}`}>{item.source}</span>
-                                            <span className="text-[9px] text-slate-500 mono truncate max-w-[120px]">{item.path}</span>
+                                            <span className="text-[9px] text-slate-500 mono truncate">{item.path}</span>
                                          </div>
                                       </div>
                                    </div>
-                                   <div className="flex gap-2 opacity-0 group-hover/item:opacity-100 transition-opacity">
+                                   <div className="flex gap-2 opacity-0 group-hover/item:opacity-100 transition-opacity shrink-0">
                                       <button 
                                         onClick={() => handleMerge(group.hash, item.id)}
                                         className="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-xl text-[9px] font-black uppercase tracking-widest transition-all shadow-lg active:scale-95"
                                       >
-                                         <GitMerge size={12} className="inline mr-1" /> Keep this
+                                         <GitMerge size={12} className="inline mr-1" /> Use this
                                       </button>
                                       <button className="p-2 bg-slate-800 hover:bg-red-500/20 text-slate-500 hover:text-red-400 rounded-xl transition-all"><Trash2 size={14}/></button>
                                    </div>
@@ -418,14 +493,14 @@ const LibraryView: React.FC = () => {
                  ) : (
                    <div className="py-32 flex flex-col items-center justify-center text-center opacity-20">
                       <CheckCircle2 size={64} className="mb-6 text-emerald-500" />
-                      <h4 className="text-xl font-black text-white uppercase tracking-widest">Aucun doublon trouvé</h4>
-                      <p className="text-sm font-bold text-slate-400 mt-2">Votre bibliothèque est parfaitement optimisée.</p>
+                      <h4 className="text-xl font-black text-white uppercase tracking-widest">No Duplicates Found</h4>
+                      <p className="text-sm font-bold text-slate-400 mt-2 uppercase tracking-widest">Library is clean and indexed.</p>
                    </div>
                  )}
               </div>
             ) : viewMode === 'history' ? (
               <div className="space-y-4 max-w-3xl mx-auto">
-                  <h3 className="text-sm font-black text-white uppercase tracking-widest mb-6 flex items-center gap-2"><History size={20} className="text-blue-500" /> Historique d'Insertion</h3>
+                  <h3 className="text-sm font-black text-white uppercase tracking-widest mb-6 flex items-center gap-2"><History size={20} className="text-blue-500" /> Insertion History</h3>
                   {history.map((item) => (
                     <div key={item.id} className="p-5 bg-slate-950/40 border border-slate-800 rounded-[1.5rem] flex items-center justify-between group hover:border-blue-500/30 transition-all">
                         <div className="flex items-center gap-4">

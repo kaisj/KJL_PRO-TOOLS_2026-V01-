@@ -4,7 +4,7 @@ import {
   Target, Layers, FileJson, Maximize, Type, AlignLeft, 
   Ruler, Layout, Box, Hash, Trash, CheckCircle2, ChevronDown,
   RefreshCw, FileSpreadsheet, Info, AlertTriangle, Crosshair,
-  AlertOctagon, Zap, Link, Unlink
+  AlertOctagon, Zap, Link, Unlink, GitMerge, Table
 } from 'lucide-react';
 import { CADService } from '../../bridge';
 
@@ -12,6 +12,7 @@ const PolylineTools: React.FC = () => {
   // Common State
   const [coords, setCoords] = useState<any[]>([]);
   const [isScanning, setIsScanning] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
   const [precision, setPrecision] = useState(3);
   const [syncStatus, setSyncStatus] = useState<'synced' | 'modified' | 'none'>('none');
   const [activeHandles, setActiveHandles] = useState<string[]>([]);
@@ -34,8 +35,6 @@ const PolylineTools: React.FC = () => {
   // MLeader State
   const [mleaderScale, setMleaderScale] = useState(2.5);
   const [mleaderLayer, setMleaderLayer] = useState("KJL_LEADERS");
-  const [mleaderRotation, setMleaderRotation] = useState(0.0);
-  const [mleaderStyles, setMleaderStyles] = useState<string[]>([]);
   const [selectedMleaderStyle, setSelectedMleaderStyle] = useState("Standard");
 
   // Dimension State
@@ -43,27 +42,26 @@ const PolylineTools: React.FC = () => {
   const [selectedDimStyle, setSelectedDimStyle] = useState("Standard");
 
   // --- LIVE REVIEW WATCHER ---
-  // Dès qu'un paramètre change, si on a un lien actif, on met à jour AutoCAD
   useEffect(() => {
     if (activeHandles.length > 0 && activeType) {
       const config = {
         blockName, blockScale, blockRotation, attrTag,
         textHeight, textLayer, textRotation, offsetX, offsetY, textAlignment,
-        mleaderScale, mleaderLayer, mleaderRotation, selectedMleaderStyle,
+        mleaderScale, mleaderLayer, selectedMleaderStyle,
         dimOffset, selectedDimStyle,
         precision
       };
       
       const timer = setTimeout(() => {
         CADService.updateEntitiesLive(activeHandles, config);
-      }, 50); // Petit debounce pour la fluidité
+      }, 50);
       
       return () => clearTimeout(timer);
     }
   }, [
     blockName, blockScale, blockRotation, attrTag,
     textHeight, textLayer, textRotation, offsetX, offsetY, textAlignment,
-    mleaderScale, mleaderLayer, mleaderRotation, selectedMleaderStyle,
+    mleaderScale, mleaderLayer, selectedMleaderStyle,
     dimOffset, selectedDimStyle, precision, activeHandles, activeType
   ]);
 
@@ -98,7 +96,7 @@ const PolylineTools: React.FC = () => {
     const config = {
       coords, blockName, blockScale, blockRotation, attrTag,
       textHeight, textLayer, textRotation, offsetX, offsetY, textAlignment,
-      mleaderScale, mleaderLayer, mleaderRotation, selectedMleaderStyle,
+      mleaderScale, mleaderLayer, selectedMleaderStyle,
       dimOffset, selectedDimStyle
     };
 
@@ -108,6 +106,65 @@ const PolylineTools: React.FC = () => {
         setActiveHandles(res.handles);
         setActiveType(type);
       }
+    } catch (e) { console.error(e); }
+    finally { setIsScanning(false); }
+  };
+
+  const handleDeleteIndividual = async (type: string) => {
+    if (!window.confirm(`Confirmer la suppression de tous les objets de type "${type}" générés ?`)) return;
+    setIsScanning(true);
+    try {
+      await CADService.deleteObjects(type);
+      if (activeType === type) {
+         setActiveHandles([]);
+         setActiveType(null);
+      }
+    } catch (e) { console.error(e); }
+    finally { setIsScanning(false); }
+  };
+
+  const handleClearInterface = () => {
+    setCoords([]);
+    setSyncStatus('none');
+    setActiveHandles([]);
+    setActiveType(null);
+  };
+
+  const handleExportExcel = async () => {
+    if (coords.length === 0) return;
+    setIsExporting(true);
+    try {
+      const formattedData = coords.map((c, i) => ({
+        point: i + 1,
+        x: c.x.toFixed(precision),
+        y: c.y.toFixed(precision),
+        distance: c.dist.toFixed(precision)
+      }));
+      await CADService.exportToExcel(formattedData);
+      alert("Export Excel réussi !");
+    } catch (e) { console.error(e); }
+    finally { setIsExporting(false); }
+  };
+
+  const handleInsertTableInCAD = async () => {
+    if (coords.length === 0) return;
+    setIsScanning(true);
+    try {
+      const settings = {
+        title: "Tableau de Coordonnées Polyligne",
+        headerName: "Point",
+        headerCount: "Distance",
+        headerType: "Coord. X/Y",
+        sortBy: 'name',
+        sortOrder: 'asc'
+      };
+      const formattedData = coords.map((c, i) => ({
+        name: `PT-${i+1}`,
+        count: c.dist.toFixed(precision),
+        type: `X:${c.x.toFixed(precision)} Y:${c.y.toFixed(precision)}`
+      }));
+      await CADService.createCADTable(formattedData, settings);
+      alert("Tableau inséré dans AutoCAD avec succès !");
     } catch (e) { console.error(e); }
     finally { setIsScanning(false); }
   };
@@ -134,7 +191,7 @@ const PolylineTools: React.FC = () => {
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 animate-in fade-in slide-in-from-bottom-4 duration-700">
       
       {/* Colonne Gauche: Configuration */}
-      <div className="lg:col-span-4 space-y-6">
+      <div className="lg:col-span-4 space-y-6 overflow-y-auto max-h-[calc(100vh-200px)] pr-2 custom-scrollbar">
         
         {/* BLOCK CONFIG */}
         <section className={`bg-slate-900 border rounded-3xl p-6 shadow-xl transition-all ${activeType === 'blocks' ? 'border-emerald-500 ring-1 ring-emerald-500/20' : 'border-slate-800'}`}>
@@ -154,14 +211,15 @@ const PolylineTools: React.FC = () => {
               <label className="text-[9px] font-bold text-slate-500 uppercase px-1">Scale</label>
               <input type="number" step="0.1" value={blockScale} onChange={(e) => setBlockScale(parseFloat(e.target.value))} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2 text-xs font-mono text-slate-300 outline-none" />
             </div>
-            <div className="space-y-1">
-              <label className="text-[9px] font-bold text-slate-500 uppercase px-1">Rotation (°)</label>
-              <input type="number" value={blockRotation} onChange={(e) => setBlockRotation(parseFloat(e.target.value))} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2 text-xs font-mono text-slate-300 outline-none" />
-            </div>
           </div>
-          <button onClick={() => handleAction('blocks')} className="w-full py-3 bg-emerald-500/10 hover:bg-emerald-500 hover:text-slate-950 text-emerald-500 text-[10px] font-black rounded-xl transition-all border border-emerald-500/20 uppercase tracking-widest">
-            {activeType === 'blocks' ? 'Update Live Blocks' : 'Insert & Link Blocks'}
-          </button>
+          <div className="flex gap-2">
+            <button onClick={() => handleAction('blocks')} className="flex-1 py-3 bg-emerald-500/10 hover:bg-emerald-500 hover:text-slate-950 text-emerald-500 text-[10px] font-black rounded-xl transition-all border border-emerald-500/20 uppercase tracking-widest">
+              {activeType === 'blocks' ? 'Update Blocks' : 'Insert Blocks'}
+            </button>
+            <button onClick={() => handleDeleteIndividual('blocks')} className="p-3 bg-red-500/10 hover:bg-red-500 text-red-500 hover:text-slate-950 rounded-xl transition-all border border-red-500/20" title="Delete Generated Blocks">
+               <Trash2 size={16} />
+            </button>
+          </div>
         </section>
 
         {/* TEXT & NUMBERING */}
@@ -179,17 +237,50 @@ const PolylineTools: React.FC = () => {
               <input type="number" step="0.1" value={textHeight} onChange={(e) => setTextHeight(parseFloat(e.target.value))} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2 text-xs text-slate-300 outline-none" />
             </div>
             <div className="space-y-1">
-              <label className="text-[9px] font-bold text-slate-500 uppercase px-1">Offset X</label>
-              <input type="number" value={offsetX} onChange={(e) => setOffsetX(parseFloat(e.target.value))} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2 text-xs text-slate-300 outline-none" />
-            </div>
-            <div className="space-y-1">
               <label className="text-[9px] font-bold text-slate-500 uppercase px-1">Offset Y</label>
               <input type="number" value={offsetY} onChange={(e) => setOffsetY(parseFloat(e.target.value))} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2 text-xs text-slate-300 outline-none" />
             </div>
           </div>
-          <button onClick={() => handleAction('texts')} className="w-full py-3 bg-emerald-500/10 hover:bg-emerald-500 hover:text-slate-950 text-emerald-500 text-[10px] font-black rounded-xl transition-all border border-emerald-500/20 uppercase tracking-widest">
-             {activeType === 'texts' ? 'Update Live Texts' : 'Insert & Link Texts'}
-          </button>
+          <div className="flex gap-2">
+            <button onClick={() => handleAction('texts')} className="flex-1 py-3 bg-emerald-500/10 hover:bg-emerald-500 hover:text-slate-950 text-emerald-500 text-[10px] font-black rounded-xl transition-all border border-emerald-500/20 uppercase tracking-widest">
+               {activeType === 'texts' ? 'Update Texts' : 'Insert Texts'}
+            </button>
+            <button onClick={() => handleDeleteIndividual('texts')} className="p-3 bg-red-500/10 hover:bg-red-500 text-red-500 hover:text-slate-950 rounded-xl transition-all border border-red-500/20" title="Delete Generated Texts">
+               <Trash2 size={16} />
+            </button>
+          </div>
+        </section>
+
+        {/* MLEADER CONFIG */}
+        <section className={`bg-slate-900 border rounded-3xl p-6 shadow-xl transition-all ${activeType === 'mleaders' ? 'border-emerald-500 ring-1 ring-emerald-500/20' : 'border-slate-800'}`}>
+          <div className="flex items-center justify-between mb-6">
+            <div className="flex items-center gap-2 text-emerald-400">
+              <AlignLeft size={18} />
+              <h3 className="font-bold text-slate-100 uppercase text-[10px] tracking-widest">MLeader Config</h3>
+            </div>
+            {activeType === 'mleaders' && <LiveBadge type="MLeaders" />}
+          </div>
+          <div className="grid grid-cols-2 gap-4 mb-6">
+             <div className="space-y-1">
+                <label className="text-[9px] font-bold text-slate-500 uppercase px-1">Scale</label>
+                <input type="number" step="0.1" value={mleaderScale} onChange={(e) => setMleaderScale(parseFloat(e.target.value))} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2 text-xs text-slate-300" />
+             </div>
+             <div className="space-y-1">
+                <label className="text-[9px] font-bold text-slate-500 uppercase px-1">Style</label>
+                <select value={selectedMleaderStyle} onChange={(e) => setSelectedMleaderStyle(e.target.value)} className="w-full bg-slate-950 border border-slate-800 rounded-xl px-4 py-2 text-[10px] text-slate-300 outline-none">
+                  <option value="Standard">Standard</option>
+                  <option value="Annotative">Annotative</option>
+                </select>
+             </div>
+          </div>
+          <div className="flex gap-2">
+            <button onClick={() => handleAction('mleaders')} className="flex-1 py-3 bg-emerald-500/10 hover:bg-emerald-500 hover:text-slate-950 text-emerald-500 text-[10px] font-black rounded-xl transition-all border border-emerald-500/20 uppercase tracking-widest">
+               {activeType === 'mleaders' ? 'Update Leaders' : 'Insert Leaders'}
+            </button>
+            <button onClick={() => handleDeleteIndividual('mleaders')} className="p-3 bg-red-500/10 hover:bg-red-500 text-red-500 hover:text-slate-950 rounded-xl transition-all border border-red-500/20" title="Delete Generated Leaders">
+               <Trash2 size={16} />
+            </button>
+          </div>
         </section>
 
         {/* DIMENSION CONFIG */}
@@ -205,18 +296,23 @@ const PolylineTools: React.FC = () => {
              <label className="text-[9px] font-bold text-slate-500 uppercase px-1">Offset</label>
              <input type="range" min="-20" max="20" step="0.5" value={dimOffset} onChange={(e) => setDimOffset(parseFloat(e.target.value))} className="w-full accent-emerald-500" />
           </div>
-          <button onClick={() => handleAction('dims')} className="w-full py-3 bg-emerald-500/10 hover:bg-emerald-500 hover:text-slate-950 text-emerald-500 text-[10px] font-black rounded-xl transition-all border border-emerald-500/20 uppercase tracking-widest">
-            {activeType === 'dims' ? 'Update Live Dimensions' : 'Add Dimensions'}
-          </button>
+          <div className="flex gap-2">
+            <button onClick={() => handleAction('dims')} className="flex-1 py-3 bg-emerald-500/10 hover:bg-emerald-500 hover:text-slate-950 text-emerald-500 text-[10px] font-black rounded-xl transition-all border border-emerald-500/20 uppercase tracking-widest">
+              {activeType === 'dims' ? 'Update Dims' : 'Add Dimensions'}
+            </button>
+            <button onClick={() => handleDeleteIndividual('dims')} className="p-3 bg-red-500/10 hover:bg-red-500 text-red-500 hover:text-slate-950 rounded-xl transition-all border border-red-500/20" title="Delete Generated Dimensions">
+               <Trash2 size={16} />
+            </button>
+          </div>
         </section>
 
         {/* COMMIT ACTIONS */}
         {activeHandles.length > 0 && (
           <button 
             onClick={releaseLink}
-            className="w-full py-4 bg-slate-800 hover:bg-red-500/20 text-red-400 border border-red-500/20 rounded-2xl font-black text-xs uppercase tracking-[0.2em] transition-all flex items-center justify-center gap-2"
+            className="w-full py-4 bg-slate-800 hover:bg-emerald-500/20 text-emerald-400 border border-emerald-500/20 rounded-2xl font-black text-xs uppercase tracking-[0.2em] transition-all flex items-center justify-center gap-2"
           >
-            <Unlink size={16} /> Finish Live Review (Commit)
+            <CheckCircle2 size={16} /> Save & Unlink Objects
           </button>
         )}
       </div>
@@ -262,7 +358,30 @@ const PolylineTools: React.FC = () => {
               <h3 className="font-bold text-slate-100 uppercase text-[10px] tracking-widest">Geometrie Data</h3>
             </div>
             <div className="flex items-center gap-2">
-              <span className="text-[10px] font-mono text-slate-500">PRECISION: {precision}</span>
+              <button 
+                onClick={handleInsertTableInCAD}
+                disabled={coords.length === 0 || isScanning}
+                className="px-3 py-1.5 bg-emerald-500/10 hover:bg-emerald-500 text-emerald-400 hover:text-slate-950 border border-emerald-500/30 rounded-lg text-[10px] font-black uppercase transition-all flex items-center gap-2"
+                title="Insérer tableau dans AutoCAD"
+              >
+                <Table size={14} /> AutoCAD
+              </button>
+              <button 
+                onClick={handleExportExcel}
+                disabled={coords.length === 0 || isExporting}
+                className="px-3 py-1.5 bg-emerald-500/10 hover:bg-emerald-500 text-emerald-400 hover:text-slate-950 border border-emerald-500/30 rounded-lg text-[10px] font-black uppercase transition-all flex items-center gap-2"
+                title="Exporter vers Excel"
+              >
+                {isExporting ? <Loader2 size={14} className="animate-spin" /> : <FileSpreadsheet size={14} />} Excel
+              </button>
+              <button 
+                onClick={handleClearInterface}
+                disabled={coords.length === 0}
+                className="p-1.5 bg-red-500/10 hover:bg-red-500 text-red-500 hover:text-white border border-red-500/30 rounded-lg transition-all"
+                title="Effacer tableau interface"
+              >
+                <Trash size={14} />
+              </button>
             </div>
           </div>
           
@@ -319,10 +438,10 @@ const PolylineTools: React.FC = () => {
            
            <div className="flex gap-2">
               <button 
-                onClick={() => CADService.deleteObjects('all')}
+                onClick={() => handleDeleteIndividual('all')}
                 className="flex-1 py-3 bg-red-500/10 hover:bg-red-500 text-red-500 hover:text-slate-950 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all border border-red-500/20"
               >
-                Clear all linked objects
+                Clear all linked objects in CAD
               </button>
            </div>
         </section>
