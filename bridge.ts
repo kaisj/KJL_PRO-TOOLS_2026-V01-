@@ -21,7 +21,6 @@ const eelMock = {
     { id: 3, x: 100, y: 100, z: 0, dist: 200 }
   ],
   
-  // Mise à jour pour le Live
   insert_entities_with_handles: (type: string, config: any) => async () => {
     const count = config.coords?.length || 1;
     return { 
@@ -35,14 +34,29 @@ const eelMock = {
   check_objects: () => async () => ({ blocks: 0, texts: 0, mleaders: 0, dims: 0 }),
   delete_objects: (t: string) => async () => ({ success: true }),
 
-  // Missing mock methods for BlockCounter.tsx
+  get_asset_geometry: (id: string) => async () => {
+    const size = 30;
+    return {
+      points: [
+        {x: -size, y: -size, z: -size}, {x: size, y: -size, z: -size},
+        {x: size, y: size, z: -size}, {x: -size, y: size, z: -size},
+        {x: -size, y: -size, z: size}, {x: size, y: -size, z: size},
+        {x: size, y: size, z: size}, {x: -size, y: size, z: size},
+      ],
+      edges: [
+        [0,1], [1,2], [2,3], [3,0],
+        [4,5], [5,6], [6,7], [7,4],
+        [0,4], [1,5], [2,6], [3,7]
+      ],
+      states: ["Standard", "Visibility 1", "Visibility 2"]
+    };
+  },
+
   scan_blocks: () => async () => [
     { name: 'CHAISE_ERG_01', count: 12, type: 'Static' },
     { name: 'BUREAU_120x80', count: 8, type: 'Dynamic' }
   ],
   export_to_excel: (data: any) => async () => ({ success: true }),
-
-  // Missing mock methods for LayerManager.tsx
   fetch_layers: () => async () => [
     { name: '0', color: '7', linetype: 'Continuous', lineweight: 'Default', isPlottable: true, isFrozen: false, isLocked: false, visible: true },
     { name: 'KJL_TEXTE', color: '3', linetype: 'Continuous', lineweight: '0.25', isPlottable: true, isFrozen: false, isLocked: false, visible: true }
@@ -51,8 +65,6 @@ const eelMock = {
   apply_layers: (layers: any) => async () => ({ success: true }),
   export_layers_csv: (activeFile: string, layers: any) => async () => ({ success: true, filename: 'layers_export.csv' }),
   import_layers: () => async () => [],
-
-  // Missing mock methods for BlockManager.tsx
   scan_block_definitions: () => async () => [
     { name: 'CHAISE_ERG_01', type: 'Static', count: 12, isUsed: true, isXRef: false, path: 'Internal' },
     { name: 'BUREAU_120x80', type: 'Dynamic', count: 8, isUsed: true, isXRef: false, path: 'Internal' }
@@ -61,21 +73,13 @@ const eelMock = {
   rename_block: (oldName: string, newName: string) => async () => ({ success: true }),
   export_wblock: (blockName: string, path: string, options: any) => async () => ({ success: true }),
   batch_export_wblocks: (names: string[], path: string, options: any) => async () => ({ success: true }),
-
-  // Missing mock methods for LibraryView.tsx
   create_collection: (name: string) => async () => ({ success: true, collections: { [name]: [] } }),
   add_to_collection: (collName: string, assetId: string) => async () => ({ success: true }),
   analyze_duplicates: () => async () => [],
-
-  // Missing mock methods for AdvancedTools.tsx
   run_deep_purge: () => async () => true,
-
-  // Missing mock methods for CoordinateLabeler.tsx
   fetch_mleader_styles: () => async () => ['Standard', 'Annotative', 'KJL_STYLE'],
   start_coordinate_labeling: (config: any) => async () => ({ success: true, handles: ['H_LABEL_1', 'H_LABEL_2'] }),
   update_label_live: (handles: string[], params: any) => async () => ({ success: true }),
-
-  // Missing mock methods for BlockCounterTool.tsx
   run_block_count_selection: () => async () => [
     { name: 'BLOCK_A', count: 5, type: 'Static' },
     { name: 'BLOCK_B', count: 3, type: 'Dynamic' }
@@ -85,8 +89,8 @@ const eelMock = {
 };
 
 const LIBRARY_MOCK = [
-  {id: "1", name: "BUREAU_120x80", path: "MOB/BUREAU_A.dwg", version: "1.2", updateAvailable: true, isFavorite: true, tags: ["mobilier"], usage_count: 45, attributes: {}},
-  {id: "2", name: "CHAISE_ERG_01", path: "MOB/CHAISE_A.dwg", version: "1.0", updateAvailable: false, isFavorite: false, tags: ["mobilier"], usage_count: 120, attributes: {}},
+  {id: "1", name: "BUREAU_120x80", path: "MOB/BUREAU_A.dwg", version: "1.2", updateAvailable: true, isFavorite: true, tags: ["mobilier"], usage_count: 45, attributes: {}, states: ["Standard", "Ouvert"]},
+  {id: "2", name: "CHAISE_ERG_01", path: "MOB/CHAISE_A.dwg", version: "1.0", updateAvailable: false, isFavorite: false, tags: ["mobilier"], usage_count: 120, attributes: {}, states: ["Standard", "Incliné"]},
 ];
 
 const eel = (window as any).eel || eelMock;
@@ -103,6 +107,7 @@ export const CADService = {
   async createCollection(name: string) { return await eel.create_collection(name)(); },
   async addToCollection(collName: string, assetId: string) { return await eel.add_to_collection(collName, assetId)(); },
   async analyzeDuplicates() { return await eel.analyze_duplicates()(); },
+  async getAssetGeometry(assetId: string) { return await eel.get_asset_geometry(assetId)(); },
   
   // CAD Basic Tools
   async getStyles(type: string) { return await eel.get_styles(type)(); },

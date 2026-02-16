@@ -6,9 +6,10 @@ import {
   ArrowRight, Layers, FileCode, RefreshCw, Briefcase,
   History, Plus, User, Clock, CheckCircle2, Bookmark,
   GitMerge, ArrowLeftRight, Sparkles, TrendingUp, ArrowUpCircle,
-  FolderPlus, Check, X, FileText
+  FolderPlus, Check, X, FileText, Monitor
 } from 'lucide-react';
 import { CADService } from '../../bridge';
+import AssetVisualizer from './AssetVisualizer';
 
 interface Asset {
   id: string;
@@ -90,7 +91,6 @@ const LibraryView: React.FC = () => {
     setHistory(hist);
     setFrequentAssets(freq);
     setLoading(false);
-    // Notification visuelle silencieuse ou log
     console.log(`Insertion de ${asset.name} (v${asset.version}) déclenchée.`);
   };
 
@@ -406,8 +406,8 @@ const LibraryView: React.FC = () => {
         </div>
       </div>
 
-      {/* Panneau Inspecteur Smart (Droite) */}
-      <div className={`w-80 bg-slate-900 border border-slate-800 rounded-[2.5rem] flex flex-col shadow-2xl transition-all duration-500 ${selectedAsset ? 'translate-x-0 opacity-100' : 'translate-x-12 opacity-0 pointer-events-none'}`}>
+      {/* Panneau Inspecteur Smart (Droite) avec Visualiseur Interactif */}
+      <div className={`w-96 bg-slate-900 border border-slate-800 rounded-[2.5rem] flex flex-col shadow-2xl transition-all duration-500 ${selectedAsset ? 'translate-x-0 opacity-100' : 'translate-x-12 opacity-0 pointer-events-none'}`}>
         {selectedAsset ? (
           <>
             <div className="p-8 border-b border-slate-800 flex items-center justify-between bg-slate-950/20">
@@ -416,9 +416,15 @@ const LibraryView: React.FC = () => {
             </div>
             
             <div className="flex-1 overflow-auto p-8 space-y-8 custom-scrollbar">
-              <div className="aspect-video bg-slate-950 rounded-2xl border border-slate-800 flex items-center justify-center relative overflow-hidden group">
-                 <Box size={40} className="text-emerald-500/20 group-hover:scale-110 transition-transform" />
-                 <div className="absolute bottom-2 right-2 px-2 py-0.5 bg-slate-900/80 text-[8px] font-black text-slate-500 rounded uppercase">Aperçu DWG</div>
+              {/* Visualiseur Interactif (Mini-CAD) */}
+              <div className="space-y-4">
+                 <div className="flex items-center justify-between">
+                    <h4 className="text-[10px] font-black text-slate-500 uppercase tracking-widest flex items-center gap-2">
+                       <Monitor size={12} className="text-emerald-500" /> Visualiseur Interactif
+                    </h4>
+                    <span className="text-[8px] font-black text-slate-600 uppercase">Interactive Wireframe</span>
+                 </div>
+                 <AssetVisualizer assetId={selectedAsset.id} />
               </div>
 
               {/* ACTION COLLECTION */}
