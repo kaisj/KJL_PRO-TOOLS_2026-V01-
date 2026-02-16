@@ -6,9 +6,7 @@ import json
 import datetime
 import hashlib
 import random
-
-# Cache local pour simuler la détection de changement de forme
-LAST_POLYLINE_HASH = None
+import math
 
 # Simulation d'une base de données de bibliothèque intelligente
 LIBRARY_DATABASE = [
@@ -34,6 +32,54 @@ COLLECTIONS = {"Standard KJL": ["1", "2"]}
 @eel.expose
 def get_library_assets():
     return LIBRARY_DATABASE
+
+@eel.expose
+def browse_local_folder():
+    # Dans une application réelle, on utiliserait tkinter.filedialog ou similaire
+    # Ici on simule le choix d'un chemin projet
+    simulated_paths = [
+        "C:/Projets/KJL_Project_Alpha",
+        "D:/Bibliotheque_Standard/2026",
+        "Z:/Serveur/Assets_Engineering"
+    ]
+    return random.choice(simulated_paths)
+
+@eel.expose
+def get_local_library_content(folder_path):
+    # Simule le scan d'un dossier avec différents formats
+    extensions = [
+        (".dwg", "CAD"), (".dxf", "CAD"),
+        (".xlsx", "Excel"), (".xls", "Excel"),
+        (".docx", "Word"), (".doc", "Word"),
+        (".pdf", "PDF"),
+        (".skp", "SketchUp"), (".obj", "3D"), (".fbx", "3D")
+    ]
+    
+    items = []
+    # Simule quelques dossiers
+    items.append({"name": "Modeles_Rendu", "isFolder": True, "path": folder_path + "/Modeles_Rendu"})
+    items.append({"name": "Notes_Calcul", "isFolder": True, "path": folder_path + "/Notes_Calcul"})
+    
+    # Simule des fichiers
+    for i in range(15):
+        ext, category = random.choice(extensions)
+        name = f"Document_{i+1:02d}{ext}"
+        if category == "CAD": name = f"Plan_Etage_{i+1}{ext}"
+        if category == "3D": name = f"Mobilier_Fixe_{i+1}{ext}"
+        
+        items.append({
+            "id": f"local_{i}",
+            "name": name,
+            "isFolder": False,
+            "extension": ext,
+            "category": category,
+            "path": folder_path + "/" + name,
+            "size": f"{random.randint(1, 50)} MB",
+            "modified": datetime.datetime.now().strftime("%d/%m/%Y"),
+            "attributes": {"Type": category, "Source": "Local Explorer"}
+        })
+    
+    return items
 
 @eel.expose
 def log_insertion(asset_name, user="User_A"):
@@ -74,22 +120,41 @@ def select_polyline():
 
 @eel.expose
 def get_asset_geometry(asset_id):
-    # Simule des points 3D pour un wireframe (cube ou forme complexe)
-    # Dans un vrai cas, on extrairait les entités du DWG via AutoCAD API
     points = []
-    # Création d'un "cube" par défaut pour la démo
-    size = 40
-    points = [
-        {"x": -size, "y": -size, "z": -size}, {"x": size, "y": -size, "z": -size},
-        {"x": size, "y": size, "z": -size}, {"x": -size, "y": size, "z": -size},
-        {"x": -size, "y": -size, "z": size}, {"x": size, "y": -size, "z": size},
-        {"x": size, "y": size, "z": size}, {"x": -size, "y": size, "z": size},
-    ]
-    edges = [
-        [0,1], [1,2], [2,3], [3,0], # Bottom
-        [4,5], [5,6], [6,7], [7,4], # Top
-        [0,4], [1,5], [2,6], [3,7]  # Verticals
-    ]
+    edges = []
+    
+    if "local" in str(asset_id):
+        # Pour les fichiers locaux on simule une forme plus complexe si 3D
+        segments = 8
+        points = [{"x": math.cos(i*2*math.pi/segments)*20, "y": math.sin(i*2*math.pi/segments)*20, "z": 0} for i in range(segments)]
+        edges = [[i, (i+1)%segments] for i in range(segments)]
+    elif asset_id == "2": 
+        segments = 12
+        radius = 20
+        height = 40
+        for i in range(segments):
+            angle = (i / segments) * 2 * math.pi
+            points.append({"x": math.cos(angle) * radius, "y": math.sin(angle) * radius, "z": 0})
+        for i in range(segments):
+            angle = (i / segments) * 2 * math.pi
+            points.append({"x": math.cos(angle) * radius, "y": math.sin(angle) * radius, "z": height})
+        for i in range(segments):
+            edges.append([i, (i + 1) % segments])
+            edges.append([i + segments, ((i + 1) % segments) + segments])
+            edges.append([i, i + segments])
+    else: 
+        w, l, h = 60, 40, 30
+        points = [
+            {"x": -w, "y": -l, "z": 0}, {"x": w, "y": -l, "z": 0},
+            {"x": w, "y": l, "z": 0}, {"x": -w, "y": l, "z": 0},
+            {"x": -w, "y": -l, "z": h}, {"x": w, "y": -l, "z": h},
+            {"x": w, "y": l, "z": h}, {"x": -w, "y": l, "z": h},
+        ]
+        edges = [
+            [0,1], [1,2], [2,3], [3,0],
+            [4,5], [5,6], [6,7], [7,4],
+            [0,4], [1,5], [2,6], [3,7]
+        ]
     
     asset = next((a for a in LIBRARY_DATABASE if a["id"] == asset_id), None)
     states = asset.get("states", ["Standard"]) if asset else ["Standard"]

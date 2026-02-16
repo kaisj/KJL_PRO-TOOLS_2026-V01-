@@ -52,6 +52,17 @@ const eelMock = {
     };
   },
 
+  // Explorer Methods
+  browse_local_folder: () => async () => "C:/Users/KJL/Documents/Projects",
+  get_local_library_content: (path: string) => async () => {
+    const items = [];
+    items.push({ name: "Rendus", isFolder: true, path: path + "/Rendus" });
+    items.push({ id: "loc_1", name: "Plan_General.dwg", isFolder: false, extension: ".dwg", category: "CAD", path: path + "/Plan_General.dwg", size: "12MB", modified: "12/05/2026", attributes: {Type: "CAD"} });
+    items.push({ id: "loc_2", name: "Budget_Projet.xlsx", isFolder: false, extension: ".xlsx", category: "Excel", path: path + "/Budget.xlsx", size: "1MB", modified: "11/05/2026", attributes: {Type: "Excel"} });
+    items.push({ id: "loc_3", name: "Fiche_Produit.pdf", isFolder: false, extension: ".pdf", category: "PDF", path: path + "/Fiche.pdf", size: "4MB", modified: "10/05/2026", attributes: {Type: "PDF"} });
+    return items;
+  },
+
   scan_blocks: () => async () => [
     { name: 'CHAISE_ERG_01', count: 12, type: 'Static' },
     { name: 'BUREAU_120x80', count: 8, type: 'Dynamic' }
@@ -109,6 +120,10 @@ export const CADService = {
   async analyzeDuplicates() { return await eel.analyze_duplicates()(); },
   async getAssetGeometry(assetId: string) { return await eel.get_asset_geometry(assetId)(); },
   
+  // Local Explorer
+  async browseLocalFolder() { return await eel.browse_local_folder()(); },
+  async getLocalLibraryContent(path: string) { return await eel.get_local_library_content(path)(); },
+
   // CAD Basic Tools
   async getStyles(type: string) { return await eel.get_styles(type)(); },
   async selectPolyline() { return await eel.select_polyline()(); },
