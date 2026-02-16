@@ -1,4 +1,3 @@
-
 /**
  * Bridge Service for Eel communication
  */
@@ -48,7 +47,15 @@ const eelMock = {
   export_layers_csv: (f: string, l: any) => async () => ({ success: true, filename: "layers.csv" }),
   import_layers: () => async () => [],
   run_deep_purge: () => async () => true,
-  selectPolyline: () => async () => [],
+  selectPolyline: () => async () => {
+    await delay(1000);
+    return [
+      { id: 1, x: 0, y: 0, z: 0, dist: 0 },
+      { id: 2, x: 100, y: 0, z: 0, dist: 100 },
+      { id: 3, x: 100, y: 100, z: 0, dist: 200 },
+      { id: 4, x: 0, y: 100, z: 0, dist: 300 }
+    ];
+  },
   getStyles: (t: string) => async () => ["Standard"],
   insertBlocks: (c: any) => async () => ({ success: true }),
   insertTexts: (c: any) => async () => ({ success: true }),
@@ -58,6 +65,7 @@ const eelMock = {
   insertTable: (c: any) => async () => ({ success: true }),
   check_objects: () => async () => ({ blocks: 0, texts: 0, mleaders: 0, dims: 0 }),
   delete_objects: (t: string) => async () => ({ success: true }),
+  check_polyline_modified: (h: string) => async () => Math.random() < 0.05,
 };
 
 const eel = (window as any).eel || eelMock;
@@ -105,4 +113,5 @@ export const CADService = {
   async insertTable(c: any) { return await eel.insertTable(c)(); },
   async checkObjects() { return await eel.check_objects()(); },
   async deleteObjects(t: string) { return await eel.delete_objects(t)(); },
+  async checkPolylineModified(hash: string = "") { return await eel.check_polyline_modified(hash)(); },
 };

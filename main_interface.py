@@ -1,4 +1,3 @@
-
 import eel
 import os
 import sys
@@ -6,6 +5,10 @@ import re
 import json
 import datetime
 import hashlib
+import random
+
+# Cache local pour simuler la détection de changement de forme
+LAST_POLYLINE_HASH = None
 
 # Simulation d'une base de données de bibliothèque intelligente
 LIBRARY_DATABASE = [
@@ -135,3 +138,10 @@ def analyze_library_duplicates():
 @eel.expose
 def get_insertion_history():
     return INSERTION_HISTORY
+
+@eel.expose
+def check_polyline_modified(current_hash):
+    # Simulation: 10% de chance que la polyligne soit "modifiée" à chaque appel
+    # Dans un vrai usage, le backend Python interrogerait l'API AutoCAD via COM/Interop
+    is_modified = random.random() < 0.05 
+    return is_modified

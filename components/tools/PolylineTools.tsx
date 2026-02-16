@@ -1,10 +1,10 @@
-
 import React, { useState, useMemo, useEffect } from 'react';
 import { 
   MousePointer2, Plus, Download, Trash2, Settings2, Loader2, 
   Target, Layers, FileJson, Maximize, Type, AlignLeft, 
   Ruler, Layout, Box, Hash, Trash, CheckCircle2, ChevronDown,
-  RefreshCw, FileSpreadsheet, Info, AlertTriangle, Crosshair
+  RefreshCw, FileSpreadsheet, Info, AlertTriangle, Crosshair,
+  AlertOctagon
 } from 'lucide-react';
 import { CADService } from '../../bridge';
 
@@ -59,6 +59,21 @@ const PolylineTools: React.FC = () => {
     refreshStyles('dim');
     refreshStyles('mleader');
   }, []);
+
+  // Surveillance de modification de la polyligne
+  useEffect(() => {
+    // Fix: Using ReturnType<typeof setInterval> instead of NodeJS.Timeout to resolve "Cannot find namespace 'NodeJS'" error in browser environments.
+    let interval: ReturnType<typeof setInterval>;
+    if (syncStatus === 'synced') {
+      interval = setInterval(async () => {
+        const isModified = await CADService.checkPolylineModified();
+        if (isModified) {
+          setSyncStatus('modified');
+        }
+      }, 4000); // Vérification toutes les 4 secondes
+    }
+    return () => { if (interval) clearInterval(interval); };
+  }, [syncStatus]);
 
   const handleSelectPolyline = async () => {
     setIsScanning(true);
@@ -321,12 +336,16 @@ const PolylineTools: React.FC = () => {
             <button 
               onClick={handleSync}
               disabled={coords.length === 0 || isScanning}
-              className={`px-6 py-3.5 rounded-2xl font-bold flex items-center justify-center gap-2 transition-all border ${
-                syncStatus === 'synced' ? 'bg-slate-900 border-slate-800 text-emerald-500' : 'bg-amber-500 border-amber-400 text-slate-950'
+              className={`px-6 py-3.5 rounded-2xl font-bold flex items-center justify-center gap-2 transition-all border shadow-lg ${
+                syncStatus === 'modified' 
+                  ? 'bg-red-600 border-red-500 text-white animate-pulse shadow-[0_0_20px_rgba(220,38,38,0.5)]' 
+                  : syncStatus === 'synced' 
+                    ? 'bg-slate-900 border-slate-800 text-emerald-500' 
+                    : 'bg-amber-500 border-amber-400 text-slate-950'
               } disabled:opacity-50`}
             >
-              {syncStatus === 'synced' ? <CheckCircle2 size={18} /> : <RefreshCw size={18} />}
-              {syncStatus === 'synced' ? 'SYNCED' : 'SYNC'}
+              {syncStatus === 'modified' ? <AlertOctagon size={18} className="text-white" /> : syncStatus === 'synced' ? <CheckCircle2 size={18} /> : <RefreshCw size={18} />}
+              {syncStatus === 'modified' ? 'RE-SYNC REQUIRED' : syncStatus === 'synced' ? 'SYNCED' : 'SYNC'}
             </button>
           </div>
           <div className="flex gap-2">

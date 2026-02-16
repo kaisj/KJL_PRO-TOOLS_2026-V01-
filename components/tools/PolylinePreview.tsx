@@ -5,7 +5,7 @@ import {
   Trash2, RefreshCw, Eye, EyeOff, 
   MousePointer2, Circle, Square, Minus, 
   ChevronRight, GripVertical, AlertCircle, Info,
-  CheckCircle2, Box, Layers
+  CheckCircle2, Box, Layers, AlertOctagon
 } from 'lucide-react';
 import { CADService } from '../../bridge';
 
@@ -23,6 +23,7 @@ const PolylinePreview: React.FC = () => {
   const [showNumbers, setShowNumbers] = useState(true);
   const [measureMode, setMeasureMode] = useState(false);
   const [showToolbar, setShowToolbar] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<'synced' | 'modified' | 'none'>('none');
   
   // Transform State
   const [scale, setScale] = useState(1.0);
@@ -41,19 +42,36 @@ const PolylinePreview: React.FC = () => {
     return coords[coords.length - 1].dist;
   }, [coords]);
 
+  const fetchData = async () => {
+    const data = await CADService.selectPolyline();
+    if (!data.error) {
+      setCoords(data);
+      setSyncStatus('synced');
+    }
+  };
+
   useEffect(() => {
-    const fetchData = async () => {
-      const data = await CADService.selectPolyline();
-      if (!data.error) setCoords(data);
-    };
     fetchData();
   }, []);
+
+  // Surveillance de modification de la polyligne (Polling)
+  useEffect(() => {
+    let interval: ReturnType<typeof setInterval>;
+    if (syncStatus === 'synced' && coords.length > 0) {
+      interval = setInterval(async () => {
+        const isModified = await CADService.checkPolylineModified();
+        if (isModified) {
+          setSyncStatus('modified');
+        }
+      }, 4000);
+    }
+    return () => { if (interval) clearInterval(interval); };
+  }, [syncStatus, coords]);
 
   const worldToScreen = (wx: number, wy: number) => {
     const cw = canvasRef.current?.width || 800;
     const ch = canvasRef.current?.height || 600;
     
-    // Default base scale logic
     if (coords.length === 0) return { x: cw/2, y: ch/2 };
     
     const minX = Math.min(...coords.map(p => p.x));
@@ -109,10 +127,8 @@ const PolylinePreview: React.FC = () => {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    // Reset
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     
-    // Grid
     ctx.strokeStyle = '#1e293b';
     ctx.lineWidth = 1;
     const step = 50 * scale;
@@ -123,19 +139,17 @@ const PolylinePreview: React.FC = () => {
       ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke();
     }
 
-    // UCS Icon
     const ucsX = 60, ucsY = canvas.height - 180;
     ctx.lineWidth = 2;
-    ctx.strokeStyle = '#ef4444'; // X Red
+    ctx.strokeStyle = '#ef4444';
     ctx.beginPath(); ctx.moveTo(ucsX, ucsY); ctx.lineTo(ucsX + 30, ucsY); ctx.stroke();
     ctx.fillStyle = '#ef4444'; ctx.fillText('X', ucsX + 35, ucsY + 5);
-    ctx.strokeStyle = '#22c55e'; // Y Green
+    ctx.strokeStyle = '#22c55e';
     ctx.beginPath(); ctx.moveTo(ucsX, ucsY); ctx.lineTo(ucsX, ucsY - 30); ctx.stroke();
     ctx.fillStyle = '#22c55e'; ctx.fillText('Y', ucsX - 5, ucsY - 40);
 
     if (coords.length < 1) return;
 
-    // Draw Polyline (Neon Style)
     ctx.shadowBlur = 10;
     ctx.shadowColor = '#10b981';
     ctx.strokeStyle = '#10b981';
@@ -152,11 +166,8 @@ const PolylinePreview: React.FC = () => {
     ctx.stroke();
     ctx.shadowBlur = 0;
 
-    // Draw Points
     coords.forEach((p, i) => {
       const s = worldToScreen(p.x, p.y);
-      
-      // Cross
       ctx.strokeStyle = '#fbbf24';
       ctx.lineWidth = 2;
       const r = 5;
@@ -170,9 +181,7 @@ const PolylinePreview: React.FC = () => {
       }
     });
 
-    // Measurement UI
     if (measureMode) {
-      // Snap Marker
       if (snapPoint) {
         const s = worldToScreen(snapPoint.x, snapPoint.y);
         ctx.strokeStyle = '#22c55e';
@@ -187,7 +196,6 @@ const PolylinePreview: React.FC = () => {
         ctx.beginPath(); ctx.moveTo(measureStart.screen.x, measureStart.screen.y); ctx.lineTo(target.x, target.y); ctx.stroke();
         ctx.setLineDash([]);
 
-        // Distance Label
         const worldTarget = snapPoint ? {x: snapPoint.x, y: snapPoint.y} : screenToWorld(mousePos.x, mousePos.y);
         const d = Math.sqrt(Math.pow(worldTarget.x - measureStart.world.x, 2) + Math.pow(worldTarget.y - measureStart.world.y, 2));
         
@@ -256,9 +264,8 @@ const PolylinePreview: React.FC = () => {
       setLastMouse({ x: e.clientX, y: e.clientY });
     }
 
-    // Snapping logic
     let closest: Point | null = null;
-    let minDist = 20; // Snap radius in px
+    let minDist = 20;
     coords.forEach(p => {
       const s = worldToScreen(p.x, p.y);
       const d = Math.sqrt(Math.pow(s.x - x, 2) + Math.pow(s.y - y, 2));
@@ -282,10 +289,13 @@ const PolylinePreview: React.FC = () => {
     setOffset({ x: 0, y: 0 });
   };
 
+  const handleSync = async () => {
+    await fetchData();
+  };
+
   return (
     <div className="relative w-full h-[calc(100vh-160px)] bg-slate-950 overflow-hidden cursor-crosshair group/canvas">
       
-      {/* Floating Toolbar (Top Center) */}
       <div className={`absolute top-6 left-1/2 -translate-x-1/2 flex items-center gap-1 p-1.5 bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-2xl shadow-2xl transition-all duration-500 z-30 ${showToolbar ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-4 pointer-events-none'}`}>
         <div className="px-2 text-slate-500"><GripVertical size={16} /></div>
         <button className="p-2.5 text-slate-400 hover:text-emerald-400 hover:bg-emerald-400/10 rounded-xl transition-all"><Minus size={18} /></button>
@@ -296,7 +306,6 @@ const PolylinePreview: React.FC = () => {
         <button onClick={() => setShowToolbar(false)} className="p-2.5 text-red-400 hover:bg-red-400/10 rounded-xl transition-all"><Trash2 size={18} /></button>
       </div>
 
-      {/* Main Canvas */}
       <canvas 
         ref={canvasRef}
         onMouseDown={handleMouseDown}
@@ -307,7 +316,6 @@ const PolylinePreview: React.FC = () => {
         className="w-full h-full"
       />
 
-      {/* Info Panel (Top Left) */}
       <div className="absolute top-6 left-6 flex items-center gap-3 p-3 pl-4 bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-2xl shadow-2xl z-20">
         <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
         <div className="flex flex-col">
@@ -318,7 +326,6 @@ const PolylinePreview: React.FC = () => {
         </div>
       </div>
 
-      {/* Drawing Toolbar Toggle (Top Middle) */}
       <div className="absolute top-6 left-1/2 -translate-x-1/2 z-20">
         <button 
           onClick={() => setShowToolbar(!showToolbar)}
@@ -328,7 +335,6 @@ const PolylinePreview: React.FC = () => {
         </button>
       </div>
 
-      {/* View Params (Top Right) */}
       <div className="absolute top-6 right-6 w-56 p-5 bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-3xl shadow-2xl z-20 flex flex-col gap-5">
         <div className="flex items-center justify-between border-b border-slate-800/50 pb-3">
            <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest">View Params</span>
@@ -354,7 +360,6 @@ const PolylinePreview: React.FC = () => {
         </button>
       </div>
 
-      {/* Stats Panel (Bottom Left) */}
       <div className="absolute bottom-28 left-6 p-1 bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-2xl shadow-2xl z-20 flex divide-x divide-slate-800">
         <div className="px-5 py-3 flex flex-col items-center">
           <span className="text-[8px] font-black text-slate-500 uppercase mb-1">Elements</span>
@@ -370,14 +375,12 @@ const PolylinePreview: React.FC = () => {
         </div>
       </div>
 
-      {/* Zoom Controls (Bottom Right) */}
       <div className="absolute bottom-28 right-6 flex flex-col gap-2 z-20">
         <button onClick={() => setScale(prev => prev * 1.2)} className="p-3 bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-xl text-slate-400 hover:text-emerald-400 hover:border-emerald-500 transition-all shadow-xl"><ZoomIn size={18} /></button>
         <button onClick={() => setScale(prev => prev * 0.8)} className="p-3 bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-xl text-slate-400 hover:text-emerald-400 hover:border-emerald-500 transition-all shadow-xl"><ZoomOut size={18} /></button>
         <button onClick={resetView} className="p-3 bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-xl text-slate-400 hover:text-emerald-400 hover:border-emerald-500 transition-all shadow-xl"><Maximize2 size={18} /></button>
       </div>
 
-      {/* Global Bottom Actions (Sticky to Tool Layout) */}
       <div className="absolute bottom-0 left-0 w-full p-6 bg-slate-950 border-t border-slate-900 flex items-center justify-between gap-6 z-40">
         <button className="p-4 bg-slate-900 border border-slate-800 rounded-2xl text-slate-500 hover:text-red-400 hover:border-red-500/50 transition-all">
           <Trash2 size={24} />
@@ -387,14 +390,20 @@ const PolylinePreview: React.FC = () => {
           <button className="flex-1 bg-slate-900 border border-slate-800 text-slate-400 rounded-2xl font-black text-xs tracking-widest hover:bg-slate-800 transition-all">
             BATCH APPLY
           </button>
-          <button onClick={resetView} className="flex-[2] bg-emerald-500 text-slate-950 rounded-2xl font-black text-sm tracking-widest hover:bg-emerald-400 transition-all shadow-lg shadow-emerald-500/20 flex items-center justify-center gap-3">
-             <RefreshCw size={18} />
-             SYNC WITH AUTOCAD ▶
+          <button 
+            onClick={handleSync} 
+            className={`flex-[2] rounded-2xl font-black text-sm tracking-widest transition-all shadow-lg flex items-center justify-center gap-3 active:scale-95 border ${
+              syncStatus === 'modified' 
+                ? 'bg-red-600 border-red-500 text-white animate-pulse shadow-[0_0_30px_rgba(220,38,38,0.5)]' 
+                : 'bg-emerald-500 border-emerald-400 text-slate-950 shadow-emerald-500/20 hover:bg-emerald-400'
+            }`}
+          >
+             {syncStatus === 'modified' ? <AlertOctagon size={20} /> : <RefreshCw size={18} className={syncStatus === 'none' ? 'animate-spin' : ''} />}
+             {syncStatus === 'modified' ? 'RE-SYNC REQUIRED (MODIFIED)' : syncStatus === 'synced' ? 'SYNCED WITH AUTOCAD' : 'SYNC WITH AUTOCAD ▶'}
           </button>
         </div>
       </div>
 
-      {/* Snap Marker Label */}
       {snapPoint && (
         <div 
           className="absolute bg-emerald-500 text-slate-950 px-2 py-1 rounded text-[10px] font-black z-50 pointer-events-none shadow-lg"
