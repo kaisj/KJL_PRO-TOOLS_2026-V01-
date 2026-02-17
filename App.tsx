@@ -1,31 +1,28 @@
-
 import React, { useState, useEffect } from 'react';
-import Sidebar from './components/Sidebar';
-import Header from './components/Header';
-import RightSidebar from './components/RightSidebar';
-import LogDrawer, { LogEntry } from './components/LogDrawer';
-import ToolLayout from './components/ToolLayout';
-import Dashboard from './components/tools/Dashboard';
-import PolylineTools from './components/tools/PolylineTools';
-import PolylinePreview from './components/tools/PolylinePreview';
-import BlockCounter from './components/tools/BlockCounter';
-import LayerManager from './components/tools/LayerManager';
-import BlockManager from './components/tools/BlockManager';
-import LibraryView from './components/tools/LibraryView';
-import AdvancedTools from './components/tools/AdvancedTools';
-import Settings from './components/tools/Settings';
-import { ToolType } from './types';
+import Sidebar from './components/Sidebar.tsx';
+import Header from './components/Header.tsx';
+import RightSidebar from './components/RightSidebar.tsx';
+import LogDrawer, { LogEntry } from './components/LogDrawer.tsx';
+import ToolLayout from './components/ToolLayout.tsx';
+import Dashboard from './components/tools/Dashboard.tsx';
+import PolylineTools from './components/tools/PolylineTools.tsx';
+import PolylinePreview from './components/tools/PolylinePreview.tsx';
+import BlockCounter from './components/tools/BlockCounter.tsx';
+import LayerManager from './components/tools/LayerManager.tsx';
+import BlockManager from './components/tools/BlockManager.tsx';
+import LibraryView from './components/tools/LibraryView.tsx';
+import AdvancedTools from './components/tools/AdvancedTools.tsx';
+import Settings from './components/tools/Settings.tsx';
+import { ToolType } from './types.ts';
 
 const App: React.FC = () => {
   const [activeTool, setActiveTool] = useState<ToolType>('dashboard');
   const [isConnected, setIsConnected] = useState(false);
   const [activeFile, setActiveFile] = useState('JK_Docking_Station.dwg');
   
-  // États de l'interface console (droite)
   const [showLogs, setShowLogs] = useState(false);
   const [logs, setLogs] = useState<LogEntry[]>([]);
 
-  // Simulation de la connexion initiale et log d'accueil
   useEffect(() => {
     const timer = setTimeout(() => {
       setIsConnected(true);
@@ -82,7 +79,6 @@ const App: React.FC = () => {
             </ToolLayout>
           </main>
 
-          {/* LogDrawer s'affiche par dessus le contenu principal mais sous la barre de droite */}
           <LogDrawer 
             isOpen={showLogs} 
             onClose={() => setShowLogs(false)} 
@@ -90,7 +86,6 @@ const App: React.FC = () => {
             onClear={() => setLogs([])}
           />
 
-          {/* Barre Latérale Droite (Console) */}
           <RightSidebar 
             onToggleLogs={() => setShowLogs(!showLogs)} 
             onToggleConfig={() => addLog("Ouverture des paramètres rapides...", "info")}
