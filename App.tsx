@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import Sidebar from './components/Sidebar.tsx';
 import Header from './components/Header.tsx';
 import RightSidebar from './components/RightSidebar.tsx';
-import LogDrawer, { LogEntry } from './components/LogDrawer.tsx';
+import LogDrawer from './components/LogDrawer.tsx';
 import ToolLayout from './components/ToolLayout.tsx';
 import Dashboard from './components/tools/Dashboard.tsx';
 import PolylineTools from './components/tools/PolylineTools.tsx';
@@ -13,33 +13,27 @@ import BlockManager from './components/tools/BlockManager.tsx';
 import LibraryView from './components/tools/LibraryView.tsx';
 import AdvancedTools from './components/tools/AdvancedTools.tsx';
 import Settings from './components/tools/Settings.tsx';
+
+// Importation des types
 import { ToolType } from './types.ts';
 
-const App: React.FC = () => {
+function App() {
   const [activeTool, setActiveTool] = useState<ToolType>('dashboard');
   const [isConnected, setIsConnected] = useState(false);
   const [activeFile, setActiveFile] = useState('JK_Docking_Station.dwg');
-  
   const [showLogs, setShowLogs] = useState(false);
-  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [logs, setLogs] = useState<any[]>([]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
       setIsConnected(true);
-      addLog("Initialisation du moteur terminée.", "success");
-      addLog(`Dessin actif détecté : ${activeFile}`, "info");
-    }, 1500);
+      addLog("Système KJL Pro 2026 connecté.", "success");
+    }, 1200);
     return () => clearTimeout(timer);
   }, []);
 
-  const addLog = (message: string, type: LogEntry['type'] = 'info') => {
-    const newLog: LogEntry = {
-      id: Math.random().toString(36).substr(2, 9),
-      timestamp: new Date().toLocaleTimeString(),
-      message,
-      type
-    };
-    setLogs(prev => [...prev, newLog]);
+  const addLog = (message: string, type: any = 'info') => {
+    setLogs(prev => [...prev, { id: Date.now().toString(), timestamp: new Date().toLocaleTimeString(), message, type }]);
   };
 
   const renderTool = () => {
@@ -58,7 +52,7 @@ const App: React.FC = () => {
   };
 
   return (
-    <div className="flex h-screen bg-slate-950 overflow-hidden">
+    <div className="flex h-screen bg-slate-950 text-slate-100 overflow-hidden font-sans">
       <Sidebar activeTool={activeTool} onNavigate={setActiveTool} />
       
       <div className="flex-1 flex flex-col min-w-0">
@@ -66,15 +60,12 @@ const App: React.FC = () => {
           isConnected={isConnected} 
           activeFile={activeFile} 
           onFileChange={setActiveFile}
-          onReconnect={() => {
-            setIsConnected(!isConnected);
-            addLog(isConnected ? "Déconnexion manuelle d'AutoCAD." : "Reconnexion en cours...", isConnected ? "warning" : "info");
-          }}
+          onReconnect={() => setIsConnected(!isConnected)}
         />
         
         <div className="flex-1 flex overflow-hidden relative">
-          <main className="flex-1 overflow-auto p-0 scroll-smooth">
-            <ToolLayout title={activeTool === 'dashboard' ? 'MENU PRINCIPAL' : activeTool.toUpperCase()}>
+          <main className="flex-1 overflow-auto p-8 custom-scrollbar">
+            <ToolLayout title={activeTool.toUpperCase()}>
               {renderTool()}
             </ToolLayout>
           </main>
@@ -88,13 +79,13 @@ const App: React.FC = () => {
 
           <RightSidebar 
             onToggleLogs={() => setShowLogs(!showLogs)} 
-            onToggleConfig={() => addLog("Ouverture des paramètres rapides...", "info")}
+            onToggleConfig={() => addLog("Accès configuration rapide...", "info")}
             logsActive={showLogs}
           />
         </div>
       </div>
     </div>
   );
-};
+}
 
 export default App;

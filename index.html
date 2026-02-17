@@ -5,38 +5,17 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>KJL Pro Tools 2026</title>
     
-    <!-- Eel -->
     <script type="text/javascript" src="/eel.js"></script>
-    
-    <!-- Tailwind -->
+    <link rel="stylesheet" href="index.css">
     <script src="https://cdn.tailwindcss.com"></script>
-    
-    <!-- Babel Standalone -->
     <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
 
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-    
     <style>
         body { font-family: 'Inter', sans-serif; background-color: #020617; color: #f8fafc; margin: 0; overflow: hidden; }
         #root { height: 100vh; width: 100vw; }
-        .loading-spin { border-top-color: #10b981; animation: spin 1s linear infinite; }
+        .spin-kjl { border-top-color: #10b981; animation: spin 1s linear infinite; }
         @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
     </style>
-
-    <script>
-        window.process = { env: { API_KEY: "" } };
-        
-        // Anti-erreur MIME Type : on vérifie si Eel répond bien
-        async function checkEel() {
-            try {
-                if (typeof eel === 'undefined') throw new Error("Eel n'est pas chargé");
-                console.log("Eel Engine: OK");
-            } catch(e) {
-                console.warn("Eel non détecté, attente...");
-            }
-        }
-        checkEel();
-    </script>
 
     <script type="importmap">
 {
@@ -47,8 +26,8 @@
     "lucide-react": "https://esm.sh/lucide-react@0.460.0",
     "recharts": "https://esm.sh/recharts@2.13.3",
     "@google/genai": "https://esm.sh/@google/genai@0.21.0",
-    "react-dom/": "https://esm.sh/react-dom@^19.2.4/",
-    "react/": "https://esm.sh/react@^19.2.4/"
+    "react/": "https://esm.sh/react@^19.2.4/",
+    "react-dom/": "https://esm.sh/react-dom@^19.2.4/"
   }
 }
 </script>
@@ -56,23 +35,14 @@
 <body>
     <div id="root">
         <div class="flex flex-col items-center justify-center h-full gap-5 bg-slate-950">
-            <div class="w-12 h-12 border-4 border-slate-800 rounded-full loading-spin"></div>
-            <div class="text-slate-500 font-mono text-[10px] animate-pulse">
-                INITIALISATION DU MOTEUR GRAPHIQUE...
+            <div class="w-10 h-10 border-4 border-slate-800 rounded-full spin-kjl"></div>
+            <div class="text-slate-500 font-mono text-[10px] animate-pulse uppercase tracking-[0.2em]">
+                Initialisation KJL Engine...
             </div>
         </div>
     </div>
 
-    <!-- 
-        CONFIGURATION BABEL CRITIQUE:
-        - data-presets: Nécessaire pour transformer le JSX et le TypeScript
-        - data-type="module": Nécessaire pour que Babel traite les 'import'
-    -->
-    <script 
-        type="text/babel" 
-        data-presets="react,typescript" 
-        data-type="module" 
-        src="./index.tsx">
-    </script>
+    <!-- On charge index.tsx comme script Babel. Babel va le fetcher et le transformer. -->
+    <script type="text/babel" src="./index.tsx" data-presets="react,typescript" data-type="module"></script>
 </body>
 </html>

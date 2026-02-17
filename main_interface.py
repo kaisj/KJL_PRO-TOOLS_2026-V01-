@@ -1,84 +1,52 @@
 import eel
 import os
 import mimetypes
-import socket
-import sys
 
-# 1. FIX RÉPERTOIRE DE TRAVAIL (Indispensable pour les chemins avec espaces/parenthèses)
+# 1. RÉPERTOIRE DE TRAVAIL
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 os.chdir(BASE_DIR)
 
-# 2. CONFIGURATION MIME (Force Windows à reconnaître le TypeScript/React)
+# 2. CONFIGURATION DES TYPES MIME
+# On ne définit PAS .tsx comme application/javascript pour éviter que le navigateur
+# ne tente de l'exécuter nativement (ce qui cause la SyntaxError).
 mimetypes.init()
-mimetypes.add_type('application/javascript', '.ts')
-mimetypes.add_type('application/javascript', '.tsx')
-mimetypes.add_type('application/javascript', '.js')
-
-# --- UTILITAIRES RÉSEAU ---
-
-def is_port_in_use(port):
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.settimeout(0.1)
-        return s.connect_ex(('localhost', port)) == 0
-
-def find_available_port(start_port=8888):
-    port = start_port
-    while is_port_in_use(port):
-        port += 1
-    return port
+mimetypes.add_type('text/plain', '.ts')
+mimetypes.add_type('text/plain', '.tsx')
+mimetypes.add_type('text/css', '.css')
 
 # --- FONCTIONS EXPOSÉES ---
-
 @eel.expose
 def get_library_assets():
-    return [
-        {"id": "1", "name": "BUREAU_120x80", "path": "MOB/BUREAU_A.dwg", "version": "1.2", "isFavorite": True, "tags": ["mobilier"], "attributes": {}},
-        {"id": "2", "name": "CHAISE_ERG_01", "path": "MOB/CHAISE_A.dwg", "version": "1.0", "isFavorite": False, "tags": ["mobilier"], "attributes": {}}
-    ]
+    return [{"id": "1", "name": "BUREAU_KJL", "path": "MOB/BUREAU.dwg", "isFavorite": True, "tags": ["mobilier"], "attributes": {}}]
 
 @eel.expose
-def get_collections(): return {"Standard KJL": ["1", "2"]}
+def get_collections(): return {"Standard KJL": ["1"]}
 @eel.expose
 def get_insertion_history(): return []
 @eel.expose
 def get_frequent_assets(): return []
 @eel.expose
-def select_polyline(): return []
+def select_polyline(): return [{"id":1, "x":0, "y":0, "dist":0}, {"id":2, "x":100, "y":100, "dist":141.4}]
 @eel.expose
 def check_polyline_modified(): return False
 
 # --- LANCEMENT ---
-
 def start_app():
-    # Diagnostic final avant démarrage
-    print(f"\n" + "="*50)
-    print(f" INITIALISATION KJL PRO TOOLS")
-    print(f" Dossier Actif : {os.getcwd()}")
-    print(f" index.html présent : {'OUI' if os.path.exists('index.html') else 'NON (!!)'}")
-    print(f" index.tsx  présent : {'OUI' if os.path.exists('index.tsx') else 'NON (!!)'}")
-    print("="*50 + "\n")
-
-    # Initialisation sur le point courant (grâce au chdir)
+    print(f"--- KJL PRO TOOLS 2026 ENGINE ---")
     eel.init('.')
     
-    port = find_available_port(8888)
-    
+    # Port 8889 pour éviter les conflits de cache
     try:
-        # Lancement avec options de debug Chrome
         eel.start('index.html', 
                   mode='chrome', 
-                  port=port, 
-                  size=(1600, 1000),
+                  port=8889,
                   cmdline_args=[
-                      '--disable-gpu', 
-                      '--no-sandbox', 
-                      '--disable-cache',
-                      '--remote-debugging-port=9222'
+                      '--disable-cache', 
+                      '--disable-gpu'
                   ])
     except Exception as e:
-        print(f"[ERREUR DE LANCEMENT] : {e}")
-        # Repli sur le navigateur par défaut si Chrome échoue
-        eel.start('index.html', mode='default', port=port)
+        print(f"Erreur de lancement: {e}")
+        eel.start('index.html', port=8889)
 
 if __name__ == '__main__':
     start_app()
