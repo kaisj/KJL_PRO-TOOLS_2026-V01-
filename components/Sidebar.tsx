@@ -1,8 +1,7 @@
-
 import React from 'react';
 import { NAV_ITEMS } from '../constants';
 import { ToolType } from '../types';
-import { LayoutGrid, Home } from 'lucide-react';
+import { LayoutGrid } from 'lucide-react';
 
 interface SidebarProps {
   activeTool: ToolType;
@@ -11,29 +10,29 @@ interface SidebarProps {
 
 const Sidebar: React.FC<SidebarProps> = ({ activeTool, onNavigate }) => {
   return (
-    <aside className="w-20 md:w-64 bg-slate-900 border-r border-slate-800 flex flex-col transition-all duration-300">
+    <aside className="w-20 md:w-64 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col transition-all duration-300">
       <div className="p-6 flex items-center gap-3">
-        <div className="w-10 h-10 bg-emerald-500 rounded-xl flex items-center justify-center text-slate-900 shadow-lg shadow-emerald-500/20">
+        <div className="w-10 h-10 bg-emerald-500 rounded-xl flex items-center justify-center text-white dark:text-slate-900 shadow-lg shadow-emerald-500/20">
           <span className="text-xl font-bold">K</span>
         </div>
         <div className="hidden md:block">
-          <h1 className="text-sm font-bold text-slate-100 tracking-tight">PROCAD TOOLS</h1>
-          <p className="text-[10px] text-slate-400 font-medium">VERSION 2026 V01</p>
+          <h1 className="text-sm font-bold text-slate-900 dark:text-slate-100 tracking-tight">PROCAD TOOLS</h1>
+          <p className="text-[10px] text-slate-500 font-medium">VERSION 2026 V01</p>
         </div>
       </div>
 
-      <nav className="flex-1 px-4 py-4 space-y-2 overflow-y-auto">
+      <nav className="flex-1 px-4 py-4 space-y-1 overflow-y-auto">
         {NAV_ITEMS.map((item) => (
           <button
             key={item.id}
             onClick={() => onNavigate(item.id)}
             className={`w-full flex items-center gap-3 p-3 rounded-xl transition-all group relative ${
               activeTool === item.id 
-              ? 'bg-emerald-500/10 text-emerald-400' 
-              : 'text-slate-400 hover:bg-slate-800 hover:text-slate-200'
+              ? 'bg-emerald-50 dark:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' 
+              : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
-            <span className={activeTool === item.id ? 'text-emerald-400' : 'text-slate-500 group-hover:text-slate-300'}>
+            <span className={activeTool === item.id ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400 dark:text-slate-500 group-hover:text-slate-700 dark:group-hover:text-slate-300'}>
               {item.icon}
             </span>
             <div className="hidden md:block text-left">
@@ -47,21 +46,21 @@ const Sidebar: React.FC<SidebarProps> = ({ activeTool, onNavigate }) => {
         ))}
       </nav>
 
-      <div className="p-4 border-t border-slate-800 space-y-4 bg-slate-900/50">
-        <div className="hidden md:block p-4 bg-slate-950/50 rounded-2xl border border-slate-800">
-          <p className="text-[10px] uppercase font-bold text-slate-500 mb-2 tracking-widest">Workspace Status</p>
+      <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-4 bg-slate-50/50 dark:bg-slate-900/50">
+        <div className="hidden md:block p-4 bg-white dark:bg-slate-950/50 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
+          <p className="text-[10px] uppercase font-bold text-slate-400 dark:text-slate-500 mb-2 tracking-widest">Workspace Status</p>
           <div className="flex items-center gap-2">
             <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            <span className="text-[11px] font-black text-emerald-400 uppercase">READY</span>
+            <span className="text-[11px] font-black text-emerald-600 dark:text-emerald-400 uppercase">READY</span>
           </div>
         </div>
 
         <button 
           onClick={() => onNavigate('dashboard')}
-          className={`w-full flex items-center justify-center gap-3 p-4 rounded-2xl border transition-all group shadow-lg active:scale-95 ${
+          className={`w-full flex items-center justify-center gap-3 p-4 rounded-2xl border transition-all group shadow-md active:scale-95 ${
             activeTool === 'dashboard'
-            ? 'bg-emerald-500 text-slate-950 border-emerald-400'
-            : 'bg-slate-800 hover:bg-emerald-500/10 text-emerald-400 border-slate-700 hover:border-emerald-400'
+            ? 'bg-emerald-500 text-white dark:text-slate-950 border-emerald-400'
+            : 'bg-white dark:bg-slate-800 hover:bg-emerald-50 dark:hover:bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
           }`}
         >
           <LayoutGrid size={18} className="group-hover:rotate-90 transition-transform duration-500" />

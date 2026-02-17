@@ -23,6 +23,7 @@ function App() {
   const [activeFile, setActiveFile] = useState('JK_Docking_Station.dwg');
   const [showLogs, setShowLogs] = useState(false);
   const [logs, setLogs] = useState<any[]>([]);
+  const [isDarkMode, setIsDarkMode] = useState(true);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -52,7 +53,7 @@ function App() {
   };
 
   return (
-    <div className="flex h-screen bg-slate-950 text-slate-100 overflow-hidden font-sans">
+    <div className={`${isDarkMode ? 'dark' : ''} flex h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden font-sans`}>
       <Sidebar activeTool={activeTool} onNavigate={setActiveTool} />
       
       <div className="flex-1 flex flex-col min-w-0">
@@ -61,10 +62,12 @@ function App() {
           activeFile={activeFile} 
           onFileChange={setActiveFile}
           onReconnect={() => setIsConnected(!isConnected)}
+          isDarkMode={isDarkMode}
+          toggleTheme={() => setIsDarkMode(!isDarkMode)}
         />
         
         <div className="flex-1 flex overflow-hidden relative">
-          <main className="flex-1 overflow-auto p-8 custom-scrollbar">
+          <main className="flex-1 overflow-auto p-8 custom-scrollbar bg-slate-50 dark:bg-slate-950">
             <ToolLayout title={activeTool.toUpperCase()}>
               {renderTool()}
             </ToolLayout>
