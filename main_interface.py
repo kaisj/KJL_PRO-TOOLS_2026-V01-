@@ -2,13 +2,19 @@ import eel
 import os
 import mimetypes
 import socket
+import sys
 
-# 1. ENREGISTREMENT DES TYPES MIME (DOIT ÊTRE FAIT AVANT TOUT)
+# 1. FIX RÉPERTOIRE DE TRAVAIL (Indispensable pour les chemins avec espaces/parenthèses)
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+os.chdir(BASE_DIR)
+
+# 2. CONFIGURATION MIME (Force Windows à reconnaître le TypeScript/React)
 mimetypes.init()
 mimetypes.add_type('application/javascript', '.ts')
 mimetypes.add_type('application/javascript', '.tsx')
+mimetypes.add_type('application/javascript', '.js')
 
-# --- UTILITAIRES ---
+# --- UTILITAIRES RÉSEAU ---
 
 def is_port_in_use(port):
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -44,37 +50,35 @@ def check_polyline_modified(): return False
 # --- LANCEMENT ---
 
 def start_app():
-    # Détection du dossier racine
-    root_dir = os.path.dirname(os.path.abspath(__file__))
-    
-    # DIAGNOSTIC : On vérifie si index.tsx est bien là
-    tsx_path = os.path.join(root_dir, "index.tsx")
+    # Diagnostic final avant démarrage
     print(f"\n" + "="*50)
-    print(f" DIAGNOSTIC KJL PRO TOOLS")
-    print(f" Dossier racine : {root_dir}")
-    print(f" Fichier index.tsx trouvé : {'OUI' if os.path.exists(tsx_path) else 'NON (!!) '}")
-    
-    # Liste des fichiers pour debug
-    files = os.listdir(root_dir)
-    print(f" Fichiers détectés : {len(files)}")
+    print(f" INITIALISATION KJL PRO TOOLS")
+    print(f" Dossier Actif : {os.getcwd()}")
+    print(f" index.html présent : {'OUI' if os.path.exists('index.html') else 'NON (!!)'}")
+    print(f" index.tsx  présent : {'OUI' if os.path.exists('index.tsx') else 'NON (!!)'}")
     print("="*50 + "\n")
 
-    # Initialisation
-    eel.init(root_dir)
+    # Initialisation sur le point courant (grâce au chdir)
+    eel.init('.')
     
     port = find_available_port(8888)
     
     try:
-        # Lancement
-        print(f" Lancement sur http://localhost:{port}")
+        # Lancement avec options de debug Chrome
         eel.start('index.html', 
                   mode='chrome', 
                   port=port, 
                   size=(1600, 1000),
-                  cmdline_args=['--disable-gpu', '--no-sandbox', '--disable-cache'])
+                  cmdline_args=[
+                      '--disable-gpu', 
+                      '--no-sandbox', 
+                      '--disable-cache',
+                      '--remote-debugging-port=9222'
+                  ])
     except Exception as e:
-        print(f"[ERREUR] : {e}")
-        eel.start('index.html', port=port)
+        print(f"[ERREUR DE LANCEMENT] : {e}")
+        # Repli sur le navigateur par défaut si Chrome échoue
+        eel.start('index.html', mode='default', port=port)
 
 if __name__ == '__main__':
     start_app()
