@@ -4,45 +4,27 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>KJL Pro Tools 2026</title>
-    
     <script type="text/javascript" src="/eel.js"></script>
-    <link rel="stylesheet" href="index.css">
     <script src="https://cdn.tailwindcss.com"></script>
-    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
-
+    <link rel="stylesheet" href="index.css">
     <style>
-        body { font-family: 'Inter', sans-serif; background-color: #020617; color: #f8fafc; margin: 0; overflow: hidden; }
-        #root { height: 100vh; width: 100vw; }
-        .spin-kjl { border-top-color: #10b981; animation: spin 1s linear infinite; }
-        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+        body { margin: 0; background-color: #020617; color: #f8fafc; font-family: 'Inter', sans-serif; }
+        #root { height: 100vh; }
     </style>
-
-    <script type="importmap">
+<script type="importmap">
 {
   "imports": {
-    "react": "https://esm.sh/react@19.0.0",
-    "react-dom": "https://esm.sh/react-dom@19.0.0",
-    "react-dom/client": "https://esm.sh/react-dom@19.0.0/client",
-    "lucide-react": "https://esm.sh/lucide-react@0.460.0",
-    "recharts": "https://esm.sh/recharts@2.13.3",
-    "@google/genai": "https://esm.sh/@google/genai@0.21.0",
+    "react": "https://esm.sh/react@^19.2.4",
+    "react-dom/": "https://esm.sh/react-dom@^19.2.4/",
     "react/": "https://esm.sh/react@^19.2.4/",
-    "react-dom/": "https://esm.sh/react-dom@^19.2.4/"
+    "recharts": "https://esm.sh/recharts@^3.7.0",
+    "@google/genai": "https://esm.sh/@google/genai@^1.41.0",
+    "lucide-react": "https://esm.sh/lucide-react@^0.574.0"
   }
 }
 </script>
 </head>
 <body>
-    <div id="root">
-        <div class="flex flex-col items-center justify-center h-full gap-5 bg-slate-950">
-            <div class="w-10 h-10 border-4 border-slate-800 rounded-full spin-kjl"></div>
-            <div class="text-slate-500 font-mono text-[10px] animate-pulse uppercase tracking-[0.2em]">
-                Initialisation KJL Engine...
-            </div>
-        </div>
-    </div>
-
-    <!-- On charge index.tsx comme script Babel. Babel va le fetcher et le transformer. -->
-    <script type="text/babel" src="./index.tsx" data-presets="react,typescript" data-type="module"></script>
+    <div id="root"></div>
 </body>
 </html>
