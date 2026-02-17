@@ -1,29 +1,27 @@
 import eel
 import os
-import sys
-import random
+import mimetypes
 import socket
 
-# --- UTILITAIRES RÉSEAU ---
+# 1. ENREGISTREMENT DES TYPES MIME (DOIT ÊTRE FAIT AVANT TOUT)
+mimetypes.init()
+mimetypes.add_type('application/javascript', '.ts')
+mimetypes.add_type('application/javascript', '.tsx')
+
+# --- UTILITAIRES ---
 
 def is_port_in_use(port):
-    """Vérifie si un port est actuellement utilisé sur localhost."""
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.settimeout(0.1)
         return s.connect_ex(('localhost', port)) == 0
 
-def find_available_port(start_port=8888, max_attempts=10):
-    """Cherche le premier port disponible à partir de 8888."""
+def find_available_port(start_port=8888):
     port = start_port
-    while port < start_port + max_attempts:
-        if not is_port_in_use(port):
-            return port
-        print(f"[RESEAU] Port {port} occupé, tentative sur le port {port + 1}...")
+    while is_port_in_use(port):
         port += 1
-    return start_port
+    return port
 
-# --- FONCTIONS EXPOSÉES (MOCK) ---
-# Ces fonctions permettent à l'interface de fonctionner même sans AutoCAD connecté.
+# --- FONCTIONS EXPOSÉES ---
 
 @eel.expose
 def get_library_assets():
@@ -46,28 +44,36 @@ def check_polyline_modified(): return False
 # --- LANCEMENT ---
 
 def start_app():
-    # On force le port 8888
+    # Détection du dossier racine
+    root_dir = os.path.dirname(os.path.abspath(__file__))
+    
+    # DIAGNOSTIC : On vérifie si index.tsx est bien là
+    tsx_path = os.path.join(root_dir, "index.tsx")
+    print(f"\n" + "="*50)
+    print(f" DIAGNOSTIC KJL PRO TOOLS")
+    print(f" Dossier racine : {root_dir}")
+    print(f" Fichier index.tsx trouvé : {'OUI' if os.path.exists(tsx_path) else 'NON (!!) '}")
+    
+    # Liste des fichiers pour debug
+    files = os.listdir(root_dir)
+    print(f" Fichiers détectés : {len(files)}")
+    print("="*50 + "\n")
+
+    # Initialisation
+    eel.init(root_dir)
+    
     port = find_available_port(8888)
     
-    # Résolution du chemin absolu
-    base_path = os.path.dirname(os.path.abspath(__file__))
-    eel.init(base_path)
-    
-    print(f"\n" + "="*50)
-    print(f" KJL PRO TOOLS 2026 - MOTEUR ACTIF")
-    print(f" Interface accessible sur : http://localhost:{port}")
-    print(f" Dossier source : {base_path}")
-    print("="*50 + "\n")
-    
     try:
-        # Lancement en mode chrome (ou par défaut si non trouvé)
+        # Lancement
+        print(f" Lancement sur http://localhost:{port}")
         eel.start('index.html', 
                   mode='chrome', 
                   port=port, 
                   size=(1600, 1000),
-                  cmdline_args=['--disable-gpu', '--no-sandbox'])
+                  cmdline_args=['--disable-gpu', '--no-sandbox', '--disable-cache'])
     except Exception as e:
-        print(f"[ERREUR] Echec Chrome : {e}. Tentative mode par défaut...")
+        print(f"[ERREUR] : {e}")
         eel.start('index.html', port=port)
 
 if __name__ == '__main__':
