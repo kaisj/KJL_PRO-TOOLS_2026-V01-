@@ -5,55 +5,62 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>KJL Pro Tools 2026</title>
     
-    <!-- Script Eel -->
+    <!-- Eel -->
     <script type="text/javascript" src="/eel.js"></script>
     
-    <!-- Tailwind -->
+    <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
     
-    <!-- Babel Standalone -->
+    <!-- Babel Standalone (Compiler TSX/React à la volée) -->
     <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
 
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
     
     <style>
-        body { font-family: 'Inter', sans-serif; background-color: #020617; color: #f8fafc; }
+        body { font-family: 'Inter', sans-serif; background-color: #020617; color: #f8fafc; margin: 0; overflow: hidden; }
         .mono { font-family: 'JetBrains Mono', monospace; }
-        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        #root { height: 100vh; width: 100vw; }
+        
+        /* Personnalisation Scrollbar */
+        ::-webkit-scrollbar { width: 5px; height: 5px; }
         ::-webkit-scrollbar-track { background: #0f172a; }
         ::-webkit-scrollbar-thumb { background: #334155; border-radius: 10px; }
         ::-webkit-scrollbar-thumb:hover { background: #475569; }
-        #root { height: 100vh; width: 100vw; }
     </style>
 
     <script>
-        // Simulation de l'environnement pour le SDK Gemini et les outils de build
-        window.process = { 
-            env: { 
-                API_KEY: "" // Sera injecté par l'environnement
-            } 
-        };
+        // Configuration de l'environnement pour le SDK Gemini
+        window.process = { env: { API_KEY: "" } };
         
-        // Capture des erreurs de chargement pour débugger l'interface
+        // Debugging des erreurs de chargement
         window.onerror = function(msg, url, line, col, error) {
+            console.error("CRITICAL UI ERROR:", msg, "at", url, ":", line);
             const root = document.getElementById('root');
             if (root) {
                 root.innerHTML = `
-                    <div class="p-10 text-red-500 bg-slate-900 h-full flex flex-col items-center justify-center text-center">
-                        <div class="w-16 h-16 bg-red-500/10 rounded-full flex items-center justify-center mb-6">
-                            <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+                    <div class="h-full flex flex-col items-center justify-center bg-slate-950 p-10 text-center font-mono">
+                        <div class="text-red-500 text-4xl mb-6">⚠️</div>
+                        <h1 class="text-red-500 font-black text-xl mb-4">ERREUR DE CHARGEMENT</h1>
+                        <div class="bg-slate-900 border border-red-900/50 p-6 rounded-2xl max-w-2xl text-left">
+                            <p class="text-slate-400 text-xs mb-4">Le moteur n'a pas pu compiler l'interface React.</p>
+                            <code class="text-red-400 text-[10px] break-all">${msg}</code>
+                            <p class="text-slate-600 text-[9px] mt-4">Fichier : ${url}<br/>Ligne : ${line}</p>
                         </div>
-                        <h1 class="text-2xl font-black mb-2 uppercase tracking-widest">Erreur Critique</h1>
-                        <p class="text-slate-400 mb-8 max-w-md">L'interface n'a pas pu démarrer. Vérifiez la console (F12) pour plus de détails.</p>
-                        <div class="bg-slate-950 border border-slate-800 p-4 rounded-xl text-left w-full max-w-2xl font-mono text-xs overflow-auto">
-                            ${msg}<br/><br/>
-                            <span class="text-slate-600">Source: ${url} (Ligne ${line})</span>
-                        </div>
-                        <button onclick="location.reload()" class="mt-8 px-6 py-2 bg-slate-800 hover:bg-slate-700 rounded-lg text-xs font-bold transition-all">RECHARGER</button>
+                        <button onclick="location.reload()" class="mt-8 px-6 py-2 bg-slate-800 hover:bg-slate-700 rounded-xl text-xs font-bold transition-all">RÉESSAYER</button>
                     </div>
                 `;
             }
         };
+
+        // Timer de secours si Babel est trop lent
+        setTimeout(() => {
+            const root = document.getElementById('root');
+            if (root && root.innerHTML.includes('Initialisation')) {
+                console.warn("Démarrage de l'interface long...");
+                const msg = document.getElementById('status-msg');
+                if (msg) msg.innerText = "COMPILATION DES MODULES...";
+            }
+        }, 3000);
     </script>
 
     <script type="importmap">
@@ -73,15 +80,25 @@
 </head>
 <body>
     <div id="root">
-        <div class="flex flex-col items-center justify-center h-full gap-4">
-            <div class="w-12 h-12 border-4 border-emerald-500/20 border-t-emerald-500 rounded-full animate-spin"></div>
-            <div class="text-slate-500 font-bold uppercase tracking-[0.3em] text-[10px] animate-pulse">
-                Initialisation Procad Tools...
+        <div class="flex flex-col items-center justify-center h-full gap-5">
+            <div class="relative">
+                <div class="w-12 h-12 border-2 border-emerald-500/10 border-t-emerald-500 rounded-full animate-spin"></div>
+                <div class="absolute inset-0 flex items-center justify-center">
+                    <div class="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-pulse"></div>
+                </div>
+            </div>
+            <div id="status-msg" class="text-slate-600 font-bold uppercase tracking-[0.5em] text-[8px] animate-pulse">
+                Initialisation Procad Tools
             </div>
         </div>
     </div>
 
-    <!-- Le type "text/babel" est crucial pour que Babel Standalone transforme le TSX -->
+    <!-- 
+        IMPORTANT: Babel transform en local nécessite "data-type=module".
+        Si l'interface ne se lance toujours pas, vérifiez la console (F12) 
+        car une erreur de chemin dans un composant (ex: import Sidebar from './Sidebar')
+        bloquera tout le processus.
+    -->
     <script type="text/babel" data-type="module" src="./index.tsx"></script>
 </body>
 </html>
