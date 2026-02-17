@@ -5,6 +5,24 @@ import random
 import datetime
 import hashlib
 import math
+import socket
+
+# --- UTILITAIRES RÉSEAU ---
+
+def is_port_in_use(port):
+    """Vérifie si un port est actuellement utilisé sur localhost."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        return s.connect_ex(('localhost', port)) == 0
+
+def find_available_port(start_port=8000, max_attempts=100):
+    """Cherche le premier port disponible à partir du port de départ."""
+    port = start_port
+    while port < start_port + max_attempts:
+        if not is_port_in_use(port):
+            return port
+        print(f"Port {port} occupé, tentative sur le port {port + 1}...")
+        port += 1
+    return start_port # Fallback
 
 # --- CONFIGURATION DES FONCTIONS EXPOSÉES ---
 
@@ -48,7 +66,6 @@ def check_polyline_modified():
 
 @eel.expose
 def get_asset_geometry(asset_id):
-    # Géométrie de test simple (cube)
     size = 30
     return {
         "points": [
@@ -68,22 +85,28 @@ def get_asset_geometry(asset_id):
 # --- LANCEMENT ---
 
 def start_app():
+    # Détection du port
+    port = find_available_port(8000)
+    
     # Initialise le dossier courant comme racine des fichiers web
     directory = os.path.dirname(os.path.abspath(__file__))
     eel.init(directory)
     
-    print(f"--- KJL PRO TOOLS ENGINE ---")
-    print(f"Racine du projet : {directory}")
-    print(f"Serveur démarré sur http://localhost:8000")
+    print(f"\n" + "="*40)
+    print(f" KJL PRO TOOLS ENGINE - SESSION ACTIVE")
+    print(f"="*40)
+    print(f" Racine du projet : {directory}")
+    print(f" Interface Web    : http://localhost:{port}")
+    print(f"="*40 + "\n")
     
-    # Tentative de lancement
     try:
-        # mode=None utilise le navigateur par défaut du système (plus fiable que de forcer chrome)
-        eel.start('index.html', mode='chrome', size=(1600, 1000), port=8000)
+        # On tente de lancer en mode chrome
+        eel.start('index.html', mode='chrome', size=(1600, 1000), port=port)
     except Exception as e:
-        print(f"Erreur lors du lancement de Chrome : {e}")
-        print("Tentative avec le navigateur par défaut...")
-        eel.start('index.html', mode='default', size=(1600, 1000))
+        print(f"Note: Mode Chrome non disponible ou erreur : {e}")
+        print("Ouverture avec le navigateur par défaut...")
+        # Fallback sur le navigateur par défaut
+        eel.start('index.html', mode='default', size=(1600, 1000), port=port)
 
 if __name__ == '__main__':
     start_app()
