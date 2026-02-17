@@ -3,13 +3,14 @@ import {
   Search, Grid, List as ListIcon, Star, Filter, Folder, 
   ChevronRight, HardDrive, Box, Info, AlertTriangle, 
   Trash2, ShieldCheck, Tag, Fingerprint, Database,
-  ArrowRight, Layers, FileCode, RefreshCw, Briefcase,
+  ArrowRight, FileCode, RefreshCw, Briefcase,
   History, Plus, User, Clock, CheckCircle2, Bookmark,
   GitMerge, ArrowLeftRight, Sparkles, TrendingUp, ArrowUpCircle,
   FolderPlus, Check, X, FileText, Monitor, Eye, 
   FileSpreadsheet, FileDigit, FileType, FileArchive, FolderOpen,
   ChevronLeft, HardDriveDownload, Rotate3d as Rotate3D, GitBranch,
-  Wand2, BrainCircuit, ShieldAlert, Zap
+  Wand2, BrainCircuit, ShieldAlert, Zap, Sparkle, Brain,
+  Layers
 } from 'lucide-react';
 import { CADService } from '../../bridge';
 import AssetVisualizer from './AssetVisualizer';
@@ -77,10 +78,10 @@ const LibraryView: React.FC = () => {
   const [explorerHistory, setExplorerHistory] = useState<string[]>([]);
   const [localAssets, setLocalAssets] = useState<Asset[]>([]);
 
-  // UI States
+  // AI Tagging State
+  const [isTagging, setIsTagging] = useState(false);
+  // Fix: Added missing state variable for collection creation
   const [isCreatingCollection, setIsCreatingCollection] = useState(false);
-  const [newCollectionName, setNewCollectionName] = useState('');
-  const [isAddingToColl, setIsAddingToColl] = useState(false);
 
   const hoverTimer = useRef<any>(null);
 
@@ -107,6 +108,57 @@ const LibraryView: React.FC = () => {
   useEffect(() => {
     fetchData();
   }, []);
+
+  // Gemini: Analyze Geometry to Generate Tags
+  const handleGenerateAITags = async () => {
+    if (!selectedAsset || isTagging) return;
+    setIsTagging(true);
+    try {
+      // 1. Fetch geometry data
+      const geometry = await CADService.getAssetGeometry(selectedAsset.id || 'local');
+      
+      // 2. Query Gemini
+      const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
+      const response = await ai.models.generateContent({
+        model: "gemini-3-flash-preview",
+        contents: `Analyze this CAD block geometry and name. 
+        Name: ${selectedAsset.name}
+        Vertex Count: ${geometry.points.length}
+        Edge Count: ${geometry.edges.length}
+        Sample Coordinates: ${JSON.stringify(geometry.points.slice(0, 5))}
+        
+        Task: Provide a short descriptive classification and 4-6 relevant tags (material, usage, style).
+        Return as JSON.`,
+        config: {
+          systemInstruction: "You are a specialized CAD analyst tool.",
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              description: { type: Type.STRING },
+              tags: { type: Type.ARRAY, items: { type: Type.STRING } }
+            },
+            required: ["description", "tags"]
+          }
+        }
+      });
+
+      const result = JSON.parse(response.text || '{"description": "", "tags": []}');
+      
+      // 3. Update asset in state
+      const updatedTags = Array.from(new Set([...(selectedAsset.tags || []), ...result.tags]));
+      const updatedAsset = { ...selectedAsset, tags: updatedTags, attributes: { ...selectedAsset.attributes, "AI Description": result.description } };
+      
+      setAssets(prev => prev.map(a => a.id === selectedAsset.id ? updatedAsset : a));
+      setLocalAssets(prev => prev.map(a => a.id === selectedAsset.id ? updatedAsset : a));
+      setSelectedAsset(updatedAsset);
+
+    } catch (e) {
+      console.error("AI Tagging Error:", e);
+    } finally {
+      setIsTagging(false);
+    }
+  };
 
   // Gemini Smart Search Integration
   const runSmartSearch = async () => {
@@ -711,6 +763,15 @@ const LibraryView: React.FC = () => {
                            <p className="text-[9px] font-bold text-slate-600 uppercase truncate">{asset.isFolder ? 'DOSSIER' : asset.category || 'FICHIER'}</p>
                            <span className="text-[8px] font-mono text-slate-500">{asset.size}</span>
                         </div>
+                        
+                        {/* Display AI Tags summary */}
+                        {asset.tags && asset.tags.length > 0 && (
+                          <div className="flex flex-wrap gap-1 mt-2">
+                             {asset.tags.slice(0, 3).map(t => (
+                               <span key={t} className="text-[7px] px-1 py-0.5 bg-emerald-500/10 text-emerald-500 rounded font-bold uppercase tracking-tight truncate max-w-[60px]">{t}</span>
+                             ))}
+                          </div>
+                        )}
                       </div>
                     </div>
                   );
@@ -738,6 +799,14 @@ const LibraryView: React.FC = () => {
                       <h4 className="text-[10px] font-black text-slate-500 uppercase tracking-widest flex items-center gap-2">
                         <Monitor size={12} className="text-emerald-500" /> Aperçu Géométrique
                       </h4>
+                      <button 
+                        onClick={handleGenerateAITags}
+                        disabled={isTagging}
+                        className="flex items-center gap-2 px-3 py-1.5 bg-purple-500/10 hover:bg-purple-500 text-purple-400 hover:text-white border border-purple-500/30 rounded-xl text-[9px] font-black uppercase transition-all shadow-lg active:scale-95 disabled:opacity-50"
+                      >
+                         {isTagging ? <RefreshCw size={10} className="animate-spin" /> : <Sparkles size={10} />}
+                         AI Tagging
+                      </button>
                   </div>
                   <div className="aspect-video">
                     <AssetVisualizer assetId={selectedAsset.id || 'local'} />
@@ -752,10 +821,32 @@ const LibraryView: React.FC = () => {
                 </div>
               )}
 
+              {/* Tags Section */}
+              <div className="space-y-4">
+                <div className="flex items-center justify-between px-1">
+                   <div className="flex items-center gap-2">
+                      <Bookmark size={14} className="text-emerald-500" />
+                      <h4 className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Classification</h4>
+                   </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                   {selectedAsset.tags && selectedAsset.tags.length > 0 ? (
+                      selectedAsset.tags.map(tag => (
+                        <span key={tag} className="px-3 py-1 bg-slate-950 border border-slate-800 rounded-full text-[10px] font-bold text-slate-300 flex items-center gap-2 group hover:border-emerald-500/30 transition-all">
+                           <Tag size={8} className="text-emerald-500" />
+                           {tag}
+                        </span>
+                      ))
+                   ) : (
+                      <p className="text-[10px] text-slate-600 italic px-2">No tags available. Run AI Tagging to classify.</p>
+                   )}
+                </div>
+              </div>
+
               {/* Propriétés */}
               <div className="space-y-4">
                 <div className="flex items-center gap-2 mb-2">
-                   <Bookmark size={14} className="text-emerald-500" />
+                   <Info size={14} className="text-emerald-500" />
                    <h4 className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Métadonnées BIM</h4>
                 </div>
                 <div className="grid grid-cols-1 gap-2">
@@ -772,9 +863,9 @@ const LibraryView: React.FC = () => {
                       <span className="text-[11px] font-mono text-blue-400 font-bold truncate pl-4">{selectedAsset.version || '1.0'}</span>
                    </div>
                    {selectedAsset.attributes && Object.entries(selectedAsset.attributes).map(([key, val]) => (
-                     <div key={key} className="p-3 bg-slate-950 border border-slate-800 rounded-xl flex justify-between items-center group hover:border-emerald-500/30 transition-all">
-                        <span className="text-[10px] font-black text-slate-600 uppercase tracking-tighter">{key}</span>
-                        <span className="text-[11px] font-bold text-slate-200 truncate pl-4">{val}</span>
+                     <div key={key} className="p-4 bg-slate-950 border border-slate-800 rounded-xl flex flex-col gap-1 group hover:border-emerald-500/30 transition-all">
+                        <span className="text-[9px] font-black text-slate-600 uppercase tracking-widest">{key}</span>
+                        <span className="text-[11px] font-bold text-slate-200 leading-tight">{val}</span>
                      </div>
                    ))}
                 </div>
