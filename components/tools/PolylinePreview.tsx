@@ -1,13 +1,8 @@
 
 import React, { useRef, useEffect, useState, useMemo } from 'react';
-import { 
-  Maximize2, ZoomIn, ZoomOut, Target, Ruler, 
-  Trash2, RefreshCw, Eye, EyeOff, 
-  MousePointer2, Circle, Square, Minus, 
-  ChevronRight, GripVertical, AlertCircle, Info,
-  CheckCircle2, Box, Layers, AlertOctagon
-} from 'lucide-react';
+import { Maximize2, ZoomIn, ZoomOut, Ruler, RefreshCw, GripVertical, Layers, AlertOctagon, X } from 'lucide-react';
 import { CADService } from '../../bridge';
+import { useToast } from '../ToastContext';
 
 interface Point {
   x: number;
@@ -17,13 +12,42 @@ interface Point {
   dist: number;
 }
 
-const PolylinePreview: React.FC = () => {
+interface PolylinePreviewProps {
+  activeFile?: string;
+  isActive?: boolean;
+}
+
+const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isActive = false }) => {
+  const { addToast } = useToast();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [coords, setCoords] = useState<Point[]>([]);
+  const [isClosed, setIsClosed] = useState(false);
   const [showNumbers, setShowNumbers] = useState(true);
   const [measureMode, setMeasureMode] = useState(false);
   const [showToolbar, setShowToolbar] = useState(false);
   const [syncStatus, setSyncStatus] = useState<'synced' | 'modified' | 'none'>('none');
+  
+  const cacheKeyPolyline = useMemo(() => `kjl_opt_polyline_${activeFile || 'default'}`, [activeFile]);
+
+  // Real-time synchronization when tab becomes active
+  useEffect(() => {
+    if (isActive) {
+      const saved = localStorage.getItem(cacheKeyPolyline);
+      if (saved) {
+        try {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed.coords)) {
+            setCoords(parsed.coords);
+            setIsClosed(!!parsed.isClosed);
+            setSyncStatus('none');
+            return;
+          }
+        } catch (e) {
+          console.error("Error reading cached polyline in preview on activate:", e);
+        }
+      }
+    }
+  }, [isActive, cacheKeyPolyline]);
   
   // Transform State
   const [scale, setScale] = useState(1.0);
@@ -36,32 +60,123 @@ const PolylinePreview: React.FC = () => {
   const [mousePos, setMousePos] = useState({ x: 0, y: 0 });
   const [snapPoint, setSnapPoint] = useState<Point | null>(null);
 
+  // Toolbar Drag State
+  const [toolbarOffset, setToolbarOffset] = useState({ x: 0, y: 0 });
+  const [isDraggingToolbar, setIsDraggingToolbar] = useState(false);
+  const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
+
+  useEffect(() => {
+    const handleGlobalMouseMove = (e: MouseEvent) => {
+      if (isDraggingToolbar) {
+        setToolbarOffset({
+          x: e.clientX - dragStart.x,
+          y: e.clientY - dragStart.y
+        });
+      }
+    };
+    const handleGlobalMouseUp = () => {
+      setIsDraggingToolbar(false);
+    };
+
+    if (isDraggingToolbar) {
+      window.addEventListener('mousemove', handleGlobalMouseMove);
+      window.addEventListener('mouseup', handleGlobalMouseUp);
+    }
+
+    return () => {
+      window.removeEventListener('mousemove', handleGlobalMouseMove);
+      window.removeEventListener('mouseup', handleGlobalMouseUp);
+    };
+  }, [isDraggingToolbar, dragStart]);
+
+  const handleToolbarMouseDown = (e: React.MouseEvent) => {
+    setIsDraggingToolbar(true);
+    setDragStart({
+      x: e.clientX - toolbarOffset.x,
+      y: e.clientY - toolbarOffset.y
+    });
+    e.stopPropagation();
+  };
+
   // Stats
   const totalLength = useMemo(() => {
     if (coords.length < 2) return 0;
-    return coords[coords.length - 1].dist;
-  }, [coords]);
+    let len = coords[coords.length - 1].dist;
+    if (isClosed && coords.length > 2) {
+      const first = coords[0];
+      const last = coords[coords.length - 1];
+      const dx = first.x - last.x;
+      const dy = first.y - last.y;
+      const dz = (first.z || 0) - (last.z || 0);
+      len += Math.sqrt(dx * dx + dy * dy + dz * dz);
+    }
+    return len;
+  }, [coords, isClosed]);
 
   const fetchData = async () => {
-    const data = await CADService.selectPolyline();
-    if (!data.error) {
-      setCoords(data);
+    try {
+      const data = await CADService.selectPolyline();
+      if (data?.error) {
+        setSyncStatus('none');
+        addToast(`Lecture de la polyligne impossible : ${data.error}`, "error");
+        return;
+      }
+      const coordsList = Array.isArray(data) ? data : (data?.coords || []);
+      if (!Array.isArray(coordsList) || coordsList.length === 0) {
+        setCoords([]);
+        setSyncStatus('none');
+        addToast("Aucune polyligne sélectionnée dans AutoCAD.", "info");
+        return;
+      }
+      const closedStatus = Array.isArray(data) ? false : !!data.isClosed;
+      setCoords(coordsList);
+      setIsClosed(closedStatus);
       setSyncStatus('synced');
+
+      const dataToSave = {
+        coords: coordsList,
+        isClosed: closedStatus,
+        activeHandles: [],
+        activeType: null,
+        syncStatus: 'none'
+      };
+      localStorage.setItem(cacheKeyPolyline, JSON.stringify(dataToSave));
+    } catch (e: any) {
+      setSyncStatus('none');
+      addToast(`Lecture de la polyligne impossible : ${e?.message || String(e)}`, "error");
     }
   };
 
   useEffect(() => {
+    const saved = localStorage.getItem(cacheKeyPolyline);
+    if (saved) {
+      try {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed.coords)) {
+          setCoords(parsed.coords);
+          setIsClosed(!!parsed.isClosed);
+          setSyncStatus('none');
+          return;
+        }
+      } catch (e) {
+        console.error("Error reading cached polyline in preview:", e);
+      }
+    }
     fetchData();
-  }, []);
+  }, [cacheKeyPolyline]);
 
   // Surveillance de modification de la polyligne (Polling)
   useEffect(() => {
     let interval: ReturnType<typeof setInterval>;
     if (syncStatus === 'synced' && coords.length > 0) {
       interval = setInterval(async () => {
-        const isModified = await CADService.checkPolylineModified();
-        if (isModified) {
-          setSyncStatus('modified');
+        try {
+          const isModified = await CADService.checkPolylineModified();
+          if (isModified) {
+            setSyncStatus('modified');
+          }
+        } catch (e) {
+          console.error("Polyline change check failed", e);
         }
       }, 4000);
     }
@@ -129,57 +244,82 @@ const PolylinePreview: React.FC = () => {
 
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     
-    ctx.strokeStyle = '#1e293b';
-    ctx.lineWidth = 1;
-    const step = 50 * scale;
-    for(let x = offset.x % step; x < canvas.width; x += step) {
-      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke();
-    }
-    for(let y = offset.y % step; y < canvas.height; y += step) {
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke();
-    }
+    // Background
+    ctx.fillStyle = '#020202';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-    const ucsX = 60, ucsY = canvas.height - 180;
+    // Minor Grid
+    ctx.strokeStyle = '#0a0a0a';
+    ctx.lineWidth = 1;
+    const minorStep = 10 * scale;
+    ctx.beginPath();
+    for(let x = (offset.x % minorStep) - minorStep; x < canvas.width; x += minorStep) {
+      ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height);
+    }
+    for(let y = (offset.y % minorStep) - minorStep; y < canvas.height; y += minorStep) {
+      ctx.moveTo(0, y); ctx.lineTo(canvas.width, y);
+    }
+    ctx.stroke();
+
+    // Major Grid
+    ctx.strokeStyle = '#141414';
+    ctx.lineWidth = 1;
+    const majorStep = 50 * scale;
+    ctx.beginPath();
+    for(let x = (offset.x % majorStep) - majorStep; x < canvas.width; x += majorStep) {
+      ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height);
+    }
+    for(let y = (offset.y % majorStep) - majorStep; y < canvas.height; y += majorStep) {
+      ctx.moveTo(0, y); ctx.lineTo(canvas.width, y);
+    }
+    ctx.stroke();
+
+    const ucsX = 60, ucsY = canvas.height - 120;
     ctx.lineWidth = 2;
     ctx.strokeStyle = '#ef4444';
     ctx.beginPath(); ctx.moveTo(ucsX, ucsY); ctx.lineTo(ucsX + 30, ucsY); ctx.stroke();
-    ctx.fillStyle = '#ef4444'; ctx.fillText('X', ucsX + 35, ucsY + 5);
+    ctx.fillStyle = '#ef4444'; ctx.font = 'bold 12px sans-serif'; ctx.fillText('X', ucsX + 35, ucsY + 5);
     ctx.strokeStyle = '#22c55e';
     ctx.beginPath(); ctx.moveTo(ucsX, ucsY); ctx.lineTo(ucsX, ucsY - 30); ctx.stroke();
     ctx.fillStyle = '#22c55e'; ctx.fillText('Y', ucsX - 5, ucsY - 40);
+    ctx.strokeStyle = 'white';
+    ctx.strokeRect(ucsX - 3, ucsY - 3, 6, 6);
 
-    if (coords.length < 1) return;
+    if (coords.length > 0) {
+      ctx.shadowBlur = 10;
+      ctx.shadowColor = '#10b981';
+      ctx.strokeStyle = '#10b981';
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
 
-    ctx.shadowBlur = 10;
-    ctx.shadowColor = '#10b981';
-    ctx.strokeStyle = '#10b981';
-    ctx.lineWidth = 3;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-
-    ctx.beginPath();
-    coords.forEach((p, i) => {
-      const s = worldToScreen(p.x, p.y);
-      if (i === 0) ctx.moveTo(s.x, s.y);
-      else ctx.lineTo(s.x, s.y);
-    });
-    ctx.stroke();
-    ctx.shadowBlur = 0;
-
-    coords.forEach((p, i) => {
-      const s = worldToScreen(p.x, p.y);
-      ctx.strokeStyle = '#fbbf24';
-      ctx.lineWidth = 2;
-      const r = 5;
-      ctx.beginPath(); ctx.moveTo(s.x-r, s.y-r); ctx.lineTo(s.x+r, s.y+r); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(s.x-r, s.y+r); ctx.lineTo(s.x+r, s.y-r); ctx.stroke();
-
-      if (showNumbers) {
-        ctx.fillStyle = 'white';
-        ctx.font = 'bold 10px Inter';
-        ctx.fillText(`${i + 1}`, s.x + 10, s.y - 10);
+      ctx.beginPath();
+      coords.forEach((p, i) => {
+        const s = worldToScreen(p.x, p.y);
+        if (i === 0) ctx.moveTo(s.x, s.y);
+        else ctx.lineTo(s.x, s.y);
+      });
+      if (isClosed) {
+        ctx.closePath();
       }
-    });
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+
+      coords.forEach((p, i) => {
+        const s = worldToScreen(p.x, p.y);
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 2;
+        const r = 5;
+        ctx.beginPath(); ctx.moveTo(s.x-r, s.y-r); ctx.lineTo(s.x+r, s.y+r); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(s.x-r, s.y+r); ctx.lineTo(s.x+r, s.y-r); ctx.stroke();
+
+        if (showNumbers) {
+          ctx.fillStyle = 'white';
+          ctx.font = 'bold 10px Inter';
+          ctx.fillText(`${i + 1}`, s.x + 10, s.y - 10);
+        }
+      });
+    }
 
     if (measureMode) {
       if (snapPoint) {
@@ -212,20 +352,51 @@ const PolylinePreview: React.FC = () => {
         ctx.fillText(d.toFixed(3), midX, midY + 4);
       }
     }
+
+    // Crosshairs
+    if (!isPanning && mousePos.x > 0 && mousePos.y > 0) {
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.15)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(mousePos.x, 0);
+      ctx.lineTo(mousePos.x, canvas.height);
+      ctx.moveTo(0, mousePos.y);
+      ctx.lineTo(canvas.width, mousePos.y);
+      ctx.stroke();
+      
+      // Center square (pickbox)
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
+      ctx.strokeRect(mousePos.x - 5, mousePos.y - 5, 10, 10);
+    }
   };
 
   useEffect(() => {
     const handleResize = () => {
-      if (canvasRef.current) {
-        canvasRef.current.width = canvasRef.current.parentElement?.clientWidth || 800;
-        canvasRef.current.height = canvasRef.current.parentElement?.clientHeight || 600;
-        draw();
+      if (canvasRef.current && canvasRef.current.parentElement) {
+        const parent = canvasRef.current.parentElement;
+        const w = parent.clientWidth;
+        const h = parent.clientHeight;
+        if (w > 0 && h > 0) {
+          canvasRef.current.width = w;
+          canvasRef.current.height = h;
+          draw();
+        }
       }
     };
     window.addEventListener('resize', handleResize);
-    handleResize();
+    
+    if (isActive) {
+      const timer = setTimeout(handleResize, 60);
+      return () => {
+        clearTimeout(timer);
+        window.removeEventListener('resize', handleResize);
+      };
+    } else {
+      handleResize();
+    }
+    
     return () => window.removeEventListener('resize', handleResize);
-  }, [coords, scale, offset, showNumbers, measureMode, measureStart, snapPoint, mousePos]);
+  }, [coords, isClosed, scale, offset, showNumbers, measureMode, measureStart, snapPoint, mousePos, isActive]);
 
   const handleMouseDown = (e: React.MouseEvent) => {
     const rect = canvasRef.current?.getBoundingClientRect();
@@ -294,16 +465,23 @@ const PolylinePreview: React.FC = () => {
   };
 
   return (
-    <div className="relative w-full h-[calc(100vh-160px)] bg-slate-950 overflow-hidden cursor-crosshair group/canvas">
+    <div className="relative w-full h-[calc(100vh-64px)] bg-[#020202] overflow-hidden group/canvas">
       
-      <div className={`absolute top-6 left-1/2 -translate-x-1/2 flex items-center gap-1 p-1.5 bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-2xl shadow-2xl transition-all duration-500 z-30 ${showToolbar ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-4 pointer-events-none'}`}>
-        <div className="px-2 text-slate-500"><GripVertical size={16} /></div>
-        <button className="p-2.5 text-slate-400 hover:text-emerald-400 hover:bg-emerald-400/10 rounded-xl transition-all"><Minus size={18} /></button>
-        <button className="p-2.5 text-slate-400 hover:text-emerald-400 hover:bg-emerald-400/10 rounded-xl transition-all"><Circle size={18} /></button>
-        <button className="p-2.5 text-slate-400 hover:text-emerald-400 hover:bg-emerald-400/10 rounded-xl transition-all"><Square size={18} /></button>
-        <button className="p-2.5 text-slate-400 hover:text-emerald-400 hover:bg-emerald-400/10 rounded-xl transition-all"><MousePointer2 size={18} /></button>
-        <div className="w-[1px] h-6 bg-slate-800 mx-1" />
-        <button onClick={() => setShowToolbar(false)} className="p-2.5 text-red-400 hover:bg-red-400/10 rounded-xl transition-all"><Trash2 size={18} /></button>
+      <div 
+        className={`absolute top-6 left-1/2 flex items-center gap-1 p-1.5 bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-2xl shadow-2xl z-30 ${isDraggingToolbar ? '' : 'transition-all duration-500'} ${showToolbar ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
+        style={{ 
+          transform: `translate(calc(-50% + ${toolbarOffset.x}px), ${showToolbar ? toolbarOffset.y : toolbarOffset.y - 16}px)`
+        }}
+      >
+        <div 
+          className="px-2 text-slate-500 cursor-grab active:cursor-grabbing"
+          onMouseDown={handleToolbarMouseDown}
+        >
+          <GripVertical size={16} />
+        </div>
+        <button onClick={() => setShowToolbar(false)} className="p-2 text-slate-400 hover:text-white hover:bg-slate-800 rounded-xl transition-all" title="Close Toolbar">
+          <X size={16} />
+        </button>
       </div>
 
       <canvas 
@@ -313,23 +491,23 @@ const PolylinePreview: React.FC = () => {
         onMouseUp={handleMouseUp}
         onMouseLeave={handleMouseUp}
         onWheel={handleWheel}
-        className="w-full h-full"
+        className="w-full h-full cursor-none"
       />
 
       <div className="absolute top-6 left-6 flex items-center gap-3 p-3 pl-4 bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-2xl shadow-2xl z-20">
-        <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+        <div className={`w-2 h-2 rounded-full ${syncStatus === 'synced' ? 'bg-emerald-500 animate-pulse' : syncStatus === 'modified' ? 'bg-red-500' : 'bg-slate-500'}`} />
         <div className="flex flex-col">
           <span className="text-[10px] font-black text-slate-100 tracking-widest uppercase">Polyline.Engine</span>
-          <span className="text-[9px] font-mono text-emerald-400 uppercase tracking-tighter">
-            {coords.length > 0 ? `Active: ${coords.length} pts | Closed: No` : 'No Data Loaded'}
+          <span className={`text-[9px] font-mono uppercase tracking-tighter ${syncStatus === 'synced' ? 'text-emerald-400' : syncStatus === 'modified' ? 'text-red-400' : 'text-slate-400'}`}>
+            {coords.length > 0 ? `Active: ${coords.length} pts | Closed: ${isClosed ? 'Yes' : 'No'}` : 'No Data Loaded'}
           </span>
         </div>
       </div>
 
-      <div className="absolute top-6 left-1/2 -translate-x-1/2 z-20">
+      <div className="absolute top-6 left-1/2 -translate-x-1/2 z-20 w-[400px]">
         <button 
           onClick={() => setShowToolbar(!showToolbar)}
-          className={`px-6 py-2 rounded-2xl text-[10px] font-black transition-all border shadow-2xl ${showToolbar ? 'bg-emerald-500 text-slate-950 border-emerald-400' : 'bg-slate-900/80 backdrop-blur-xl text-slate-100 border-slate-800 hover:border-emerald-500/50'}`}
+          className={`w-full py-2.5 rounded-2xl text-[10px] font-black transition-all border shadow-2xl tracking-widest ${showToolbar ? 'bg-emerald-500 text-slate-950 border-emerald-400' : 'bg-slate-900/90 backdrop-blur-xl text-slate-100 border-slate-700 hover:border-emerald-500/50'}`}
         >
           {showToolbar ? 'CLOSE TOOLBAR' : 'DRAWING TOOLBAR'}
         </button>
@@ -348,6 +526,30 @@ const PolylinePreview: React.FC = () => {
             className={`w-10 h-5 rounded-full relative transition-all ${showNumbers ? 'bg-emerald-500' : 'bg-slate-800'}`}
           >
             <div className={`absolute top-1 w-3 h-3 bg-white rounded-full transition-all ${showNumbers ? 'right-1' : 'left-1'}`} />
+          </button>
+        </div>
+
+        <div className="flex items-center justify-between group">
+          <span className="text-[11px] font-bold text-slate-400 group-hover:text-slate-200 transition-colors">Polyligne Fermée</span>
+          <button 
+            onClick={() => {
+              const newClosedStatus = !isClosed;
+              setIsClosed(newClosedStatus);
+              // Save to cache as well to sync across tabs
+              const saved = localStorage.getItem(cacheKeyPolyline);
+              if (saved) {
+                try {
+                  const parsed = JSON.parse(saved);
+                  parsed.isClosed = newClosedStatus;
+                  localStorage.setItem(cacheKeyPolyline, JSON.stringify(parsed));
+                } catch (e) {
+                  console.error(e);
+                }
+              }
+            }}
+            className={`w-10 h-5 rounded-full relative transition-all ${isClosed ? 'bg-emerald-500' : 'bg-slate-800'}`}
+          >
+            <div className={`absolute top-1 w-3 h-3 bg-white rounded-full transition-all ${isClosed ? 'right-1' : 'left-1'}`} />
           </button>
         </div>
 
@@ -370,8 +572,10 @@ const PolylinePreview: React.FC = () => {
           <span className="text-sm font-black text-emerald-400 mono">{totalLength.toFixed(2)}</span>
         </div>
         <div className="px-5 py-3 flex flex-col items-center">
-          <span className="text-[8px] font-black text-slate-500 uppercase mb-1">Profile</span>
-          <span className="text-[10px] font-black text-amber-500 tracking-tighter uppercase">DYNAMIC_P01</span>
+          <span className="text-[8px] font-black text-slate-500 uppercase mb-1">Source</span>
+          <span className="text-[10px] font-black text-amber-500 tracking-tighter uppercase">
+            {syncStatus === 'synced' ? 'AUTOCAD' : syncStatus === 'modified' ? 'MODIFIÉ' : 'CACHE LOCAL'}
+          </span>
         </div>
       </div>
 
@@ -381,27 +585,21 @@ const PolylinePreview: React.FC = () => {
         <button onClick={resetView} className="p-3 bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-xl text-slate-400 hover:text-emerald-400 hover:border-emerald-500 transition-all shadow-xl"><Maximize2 size={18} /></button>
       </div>
 
-      <div className="absolute bottom-0 left-0 w-full p-6 bg-slate-950 border-t border-slate-900 flex items-center justify-between gap-6 z-40">
-        <button className="p-4 bg-slate-900 border border-slate-800 rounded-2xl text-slate-500 hover:text-red-400 hover:border-red-500/50 transition-all">
-          <Trash2 size={24} />
+      <div className="absolute bottom-6 left-1/2 -translate-x-1/2 w-[90%] max-w-4xl p-3 bg-slate-900/90 backdrop-blur-xl border border-slate-700 rounded-3xl flex items-center justify-between gap-4 z-40 shadow-2xl">
+        <div className="pl-3 text-[9px] font-mono text-slate-500 truncate">{activeFile || 'Aucun dessin actif'}</div>
+        <button 
+          onClick={handleSync} 
+          className={`rounded-2xl font-black text-[11px] tracking-widest px-6 py-3 transition-all shadow-lg flex items-center gap-2 active:scale-95 border ${
+            syncStatus === 'modified' 
+              ? 'bg-red-600 border-red-500 text-white animate-pulse shadow-[0_0_30px_rgba(220,38,38,0.5)]' 
+              : syncStatus === 'synced'
+                ? 'bg-emerald-500 border-emerald-400 text-slate-950 shadow-emerald-500/20 hover:bg-emerald-400'
+                : 'bg-slate-800 border-slate-700 text-slate-200 hover:border-emerald-500/50'
+          }`}
+        >
+          {syncStatus === 'modified' ? <AlertOctagon size={16} /> : <RefreshCw size={16} className={syncStatus === 'none' ? 'animate-spin' : ''} />}
+          {syncStatus === 'modified' ? 'RE-SYNC REQUIRED (MODIFIED)' : syncStatus === 'synced' ? 'SYNCED WITH AUTOCAD' : 'READ POLYLINE FROM AUTOCAD'}
         </button>
-
-        <div className="flex-1 flex gap-3 h-14">
-          <button className="flex-1 bg-slate-900 border border-slate-800 text-slate-400 rounded-2xl font-black text-xs tracking-widest hover:bg-slate-800 transition-all">
-            BATCH APPLY
-          </button>
-          <button 
-            onClick={handleSync} 
-            className={`flex-[2] rounded-2xl font-black text-sm tracking-widest transition-all shadow-lg flex items-center justify-center gap-3 active:scale-95 border ${
-              syncStatus === 'modified' 
-                ? 'bg-red-600 border-red-500 text-white animate-pulse shadow-[0_0_30px_rgba(220,38,38,0.5)]' 
-                : 'bg-emerald-500 border-emerald-400 text-slate-950 shadow-emerald-500/20 hover:bg-emerald-400'
-            }`}
-          >
-             {syncStatus === 'modified' ? <AlertOctagon size={20} /> : <RefreshCw size={18} className={syncStatus === 'none' ? 'animate-spin' : ''} />}
-             {syncStatus === 'modified' ? 'RE-SYNC REQUIRED (MODIFIED)' : syncStatus === 'synced' ? 'SYNCED WITH AUTOCAD' : 'SYNC WITH AUTOCAD ▶'}
-          </button>
-        </div>
       </div>
 
       {snapPoint && (

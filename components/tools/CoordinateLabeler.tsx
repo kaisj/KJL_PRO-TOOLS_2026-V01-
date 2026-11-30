@@ -1,10 +1,10 @@
-
+﻿
 import React, { useState, useEffect } from 'react';
 import { 
   Target, Crosshair, Ruler, Type, 
   Settings, Loader2, Play, RefreshCw, 
   RotateCcw, Sliders, ChevronRight, X,
-  FileSpreadsheet, Trash2, CheckCircle2,
+  Trash2, CheckCircle2,
   Box, Hash, Info
 } from 'lucide-react';
 import { CADService } from '../../bridge';
@@ -141,10 +141,11 @@ const CoordinateLabeler: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                    <Info size={12} /> Label Preview
                 </div>
                 <div className="space-y-1 mono text-[11px]">
-                   <p className="text-slate-500">{prefix}X= <span className="text-emerald-400 font-bold">124.567</span></p>
-                   <p className="text-slate-500">{prefix}Y= <span className="text-emerald-400 font-bold">452.123</span></p>
-                   {format === 'XYZ' && <p className="text-slate-500">{prefix}Z= <span className="text-emerald-400 font-bold">10.000</span></p>}
+                   <p className="text-slate-500">{prefix}X= <span className="text-emerald-400 font-bold">—</span></p>
+                   <p className="text-slate-500">{prefix}Y= <span className="text-emerald-400 font-bold">—</span></p>
+                   {format === 'XYZ' && <p className="text-slate-500">{prefix}Z= <span className="text-emerald-400 font-bold">—</span></p>}
                 </div>
+                 <p className="mt-3 text-[9px] font-black uppercase tracking-widest text-slate-600">Aucun point sélectionné</p>
              </div>
           </section>
 
@@ -196,9 +197,6 @@ const CoordinateLabeler: React.FC<{ onClose: () => void }> = ({ onClose }) => {
               <div className={`w-2 h-2 rounded-full ${handles.length > 0 ? 'bg-emerald-500 animate-pulse' : 'bg-slate-700'}`} />
               <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest">{handles.length} Objects Live</span>
            </div>
-           <button className="flex items-center gap-2 px-6 py-2 bg-slate-800 hover:bg-emerald-500/10 hover:text-emerald-400 text-slate-400 rounded-xl transition-all border border-slate-700 text-[10px] font-black uppercase tracking-widest">
-              <FileSpreadsheet size={14} /> Export Results
-           </button>
         </div>
       </div>
     </div>

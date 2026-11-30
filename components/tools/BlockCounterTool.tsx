@@ -1,13 +1,14 @@
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { 
   Hash, Search, Settings2, Play, Table, 
-  FileSpreadsheet, FileText, Layout, X, 
+  FileSpreadsheet, Layout, X, 
   Loader2, RefreshCw, Filter, ChevronUp, 
   ChevronDown, ArrowUpDown, CheckCircle2,
   ListFilter, Database, Download
 } from 'lucide-react';
-import { CADService } from '../../bridge';
+import { CADService, CADHeartbeat } from '../../bridge';
+import { useToast } from '../ToastContext';
 
 interface BlockCount {
   name: string;
@@ -25,6 +26,9 @@ interface CounterSettings {
 }
 
 const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+  const { addToast } = useToast();
+  const [heartbeat, setHeartbeat] = useState(CADHeartbeat.getState());
+  useEffect(() => CADHeartbeat.subscribe(setHeartbeat), []);
   const [data, setData] = useState<BlockCount[]>([]);
   const [loading, setLoading] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
@@ -45,8 +49,10 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     try {
       const results = await CADService.runBlockCountSelection();
       setData(results);
+      addToast(`Indexation par sélection terminée : ${results.length} définitions de blocs scannées.`, "success");
     } catch (e) {
       console.error(e);
+      addToast("Échec du scan par sélection.", "error");
     } finally {
       setLoading(false);
     }
@@ -54,24 +60,72 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
 
   const handleCountAll = async () => {
     setLoading(true);
-    // Reusing the same service call for simulation, but could be specific 'count_all'
-    const results = await CADService.runBlockCountSelection();
-    setData(results);
-    setLoading(false);
+    try {
+      const results = await CADService.scanBlocks();
+      setData(results);
+      addToast(`Indexation et synchronisation globale terminées : ${results.length} blocs répertoriés !`, "success");
+    } catch (e) {
+      console.error(e);
+      addToast("Échec de l'indexation globale.", "error");
+    } finally {
+      setLoading(false);
+    }
   };
 
   const createTableInCAD = async () => {
     setLoading(true);
-    const res = await CADService.createCADTable(filteredData, settings);
-    if (res.success) alert("Table successfully created in AutoCAD.");
-    setLoading(false);
+    try {
+      const res = await CADService.createCADTable(filteredData, settings);
+      if (res.success) {
+        addToast("Tableau inséré avec succès dans AutoCAD !", "success");
+      }
+    } catch (e) {
+      console.error(e);
+      addToast("Erreur lors de la création de la table sous AutoCAD.", "error");
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleExportExcel = async () => {
     setIsExporting(true);
-    const res = await CADService.exportCounterExcel(filteredData, settings);
-    if (res.success) alert(`Excel exported to: ${res.path}`);
-    setIsExporting(false);
+    try {
+      const res = await CADService.exportCounterExcel(filteredData, settings);
+      if (res?.success) {
+        addToast(`Fichier Excel exporté avec succès vers : ${res.path}`, "success");
+      } else {
+        addToast(`Erreur lors de l'export Excel : ${res?.error || 'réponse inattendue du serveur'}`, "error");
+      }
+    } catch (e: any) {
+      console.error(e);
+      addToast(`Erreur lors de l'export Excel : ${e?.message || String(e)}`, "error");
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleExportTxt = () => {
+    if (filteredData.length === 0) return;
+    try {
+      const lines = [
+        settings.title,
+        '',
+        `${settings.headerName}\t${settings.headerCount}\t${settings.headerType}`,
+        ...filteredData.map((item) => `${item.name}\t${item.count}\t${item.type}`)
+      ];
+      const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8;' });
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.setAttribute('download', 'block_counts.txt');
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(link.href);
+      addToast(`Export TXT généré (${filteredData.length} lignes).`, "success");
+    } catch (e: any) {
+      console.error(e);
+      addToast(`Erreur lors de l'export TXT : ${e?.message || String(e)}`, "error");
+    }
   };
 
   const filteredData = useMemo(() => {
@@ -108,7 +162,9 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
               <h2 className="text-xl font-black text-white uppercase tracking-widest">Block Counter PRO</h2>
               <p className="text-[10px] text-slate-500 font-bold uppercase tracking-tighter flex items-center gap-2">
                 <RefreshCw size={10} className={loading ? 'animate-spin' : ''} />
-                Synced with active DWG database
+                {heartbeat.connected
+                  ? `Connecté à ${heartbeat.active_document || 'AutoCAD'}`
+                  : `AutoCAD non connecté${heartbeat.error ? ` — ${heartbeat.error}` : ''}`}
               </p>
             </div>
           </div>
@@ -204,9 +260,11 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
              </div>
              <div className="grid grid-cols-3 gap-3">
                 <button 
-                  className="py-3 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl font-black text-[9px] uppercase tracking-widest border border-slate-700 transition-all flex flex-col items-center justify-center gap-2"
+                  onClick={handleExportTxt}
+                  disabled={filteredData.length === 0}
+                  className="py-3 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl font-black text-[9px] uppercase tracking-widest border border-slate-700 transition-all flex flex-col items-center justify-center gap-2 disabled:opacity-50"
                 >
-                  <FileText size={16} />
+                  <Download size={16} />
                   <span>Export TXT</span>
                 </button>
                 <button 
@@ -293,8 +351,10 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
         {/* Footer */}
         <div className="p-6 bg-slate-950/50 border-t border-slate-800 flex items-center justify-between px-10">
            <div className="flex items-center gap-3">
-              <div className={`w-2 h-2 rounded-full ${data.length > 0 ? 'bg-amber-500 animate-pulse' : 'bg-slate-700'}`} />
-              <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest">Session PRO Active</span>
+              <div className={`w-2 h-2 rounded-full ${heartbeat.connected ? 'bg-amber-500 animate-pulse' : 'bg-slate-700'}`} />
+              <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest">
+                {heartbeat.connected ? `Session CAD: ${heartbeat.active_document || 'connectée'}` : 'Session CAD: non connectée'}
+              </span>
            </div>
            <div className="text-[9px] font-black text-slate-600 uppercase tracking-widest">KJL Block Intelligence Engine v1.2</div>
         </div>

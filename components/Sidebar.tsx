@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { NAV_ITEMS } from '../constants';
 import { ToolType } from '../types';
 import { LayoutGrid } from 'lucide-react';
+import { CADHeartbeat, HeartbeatState } from '../bridge';
 
 interface SidebarProps {
   activeTool: ToolType;
@@ -9,6 +10,18 @@ interface SidebarProps {
 }
 
 const Sidebar: React.FC<SidebarProps> = ({ activeTool, onNavigate }) => {
+  const [heartbeat, setHeartbeat] = useState<HeartbeatState>(CADHeartbeat.getState());
+
+  useEffect(() => CADHeartbeat.subscribe(setHeartbeat), []);
+
+  const status = heartbeat.connected
+    ? { label: 'CONNECTÉ', dot: 'bg-emerald-500', text: 'text-emerald-600 dark:text-emerald-400', pulse: false }
+    : heartbeat.status === 'reconnecting'
+      ? { label: 'RECONNEXION', dot: 'bg-amber-500', text: 'text-amber-600 dark:text-amber-400', pulse: true }
+      : heartbeat.status === 'error'
+        ? { label: 'ERREUR', dot: 'bg-red-500', text: 'text-red-500', pulse: false }
+        : { label: 'DÉCONNECTÉ', dot: 'bg-red-500', text: 'text-red-500', pulse: false };
+
   return (
     <aside className="w-20 md:w-64 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col transition-all duration-300">
       <div className="p-6 flex items-center gap-3">
@@ -50,9 +63,14 @@ const Sidebar: React.FC<SidebarProps> = ({ activeTool, onNavigate }) => {
         <div className="hidden md:block p-4 bg-white dark:bg-slate-950/50 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm">
           <p className="text-[10px] uppercase font-bold text-slate-400 dark:text-slate-500 mb-2 tracking-widest">Workspace Status</p>
           <div className="flex items-center gap-2">
-            <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            <span className="text-[11px] font-black text-emerald-600 dark:text-emerald-400 uppercase">READY</span>
+            <div className={`w-2 h-2 rounded-full ${status.dot} ${status.pulse ? 'animate-pulse' : ''}`} />
+            <span className={`text-[11px] font-black uppercase ${status.text}`}>{status.label}</span>
           </div>
+          {!heartbeat.connected && (
+            <p className="mt-2 text-[10px] leading-snug text-slate-500 dark:text-slate-400 break-words" title={heartbeat.error ?? undefined}>
+              {heartbeat.error || 'Aucune information du watchdog.'}
+            </p>
+          )}
         </div>
 
         <button 

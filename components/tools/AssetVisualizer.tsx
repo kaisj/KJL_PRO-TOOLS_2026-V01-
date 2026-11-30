@@ -88,7 +88,7 @@ const AssetVisualizer: React.FC<AssetVisualizerProps> = ({ assetId, autoRotateIn
 
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     
-    // Grid simulate
+    // Reference grid
     ctx.strokeStyle = '#0f172a';
     ctx.lineWidth = 0.5;
     const gridSize = 120;
@@ -116,15 +116,7 @@ const AssetVisualizer: React.FC<AssetVisualizerProps> = ({ assetId, autoRotateIn
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
-    const pts = geometry.points.map(p => {
-        if (selectedState !== 'Standard') {
-            // Simulated state change: scaling/warping
-            const idx = geometry.states.indexOf(selectedState);
-            const factor = 1 + (idx * 0.2);
-            return { x: p.x * factor, y: p.y, z: p.z };
-        }
-        return p;
-    });
+    const pts = geometry.points;
 
     geometry.edges.forEach(edge => {
       const p1 = project(pts[edge[0]], canvas.width, canvas.height);
