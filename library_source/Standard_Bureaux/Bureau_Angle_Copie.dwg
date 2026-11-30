@@ -1,0 +1,6 @@
+# KJL CAD Systems - AutoCAD Block Definition
+BLOCK_NAME: Bureau_Angle
+GEOMETRY TYPE: Polyface Mesh
+UNITS: Millimeters
+DECORATIVE ACCENTS: None
+VERSION: 2026.1

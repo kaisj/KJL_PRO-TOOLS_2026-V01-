@@ -1,19 +1,60 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Sparkles, Activity, Eraser, Ruler, Layers2, Loader2, CheckCircle } from 'lucide-react';
 import { CADService } from '../../bridge';
+import { useToast } from '../ToastContext';
+
+interface DrawingStats {
+  drawing: string;
+  entities: number;
+  blocks: number;
+  xrefs: Array<{ name: string; path: string }>;
+}
 
 const AdvancedTools: React.FC = () => {
+  const { addToast } = useToast();
   const [isPurging, setIsPurging] = useState(false);
   const [purgeSuccess, setPurgeSuccess] = useState(false);
+  const [stats, setStats] = useState<DrawingStats | null>(null);
+  const [statsError, setStatsError] = useState('');
+
+  useEffect(() => {
+    let alive = true;
+    CADService.getDrawingStats()
+      .then((data: any) => {
+        if (!alive) return;
+        if (data?.error) {
+          setStatsError(String(data.error));
+          return;
+        }
+        setStats({
+          drawing: typeof data?.drawing === 'string' ? data.drawing : '',
+          entities: typeof data?.entities === 'number' ? data.entities : 0,
+          blocks: typeof data?.blocks === 'number' ? data.blocks : 0,
+          xrefs: Array.isArray(data?.xrefs) ? data.xrefs : []
+        });
+      })
+      .catch((err: any) => {
+        if (alive) setStatsError(err?.message || String(err));
+      });
+    return () => { alive = false; };
+  }, []);
 
   const handlePurge = async () => {
     setIsPurging(true);
-    const success = await CADService.runDeepPurge();
-    if (success) {
-      setPurgeSuccess(true);
-      setTimeout(() => setPurgeSuccess(false), 3000);
+    setPurgeSuccess(false);
+    try {
+      const result = await CADService.runDeepPurge();
+      if (result?.success === true) {
+        setPurgeSuccess(true);
+        setTimeout(() => setPurgeSuccess(false), 3000);
+      } else {
+        addToast(`Purge impossible : ${result?.error || 'réponse inattendue'}`, "error");
+      }
+    } catch (err: any) {
+      addToast(`Purge impossible : ${err?.message || String(err)}`, "error");
+    } finally {
+      setIsPurging(false);
     }
-    setIsPurging(false);
   };
 
   const sectionClass = "bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-8 shadow-xl relative overflow-hidden transition-all";
@@ -31,7 +72,7 @@ const AdvancedTools: React.FC = () => {
             </div>
             <h3 className="text-xl font-bold text-slate-900 dark:text-white mb-2">Drawing Clean-Up</h3>
             <p className="text-sm text-slate-500 dark:text-slate-400 mb-8 max-w-xs">Audit de base de données et réduction de taille de fichier intelligente.</p>
-            <button 
+            <button
               onClick={handlePurge}
               disabled={isPurging}
               className={`px-6 py-3 rounded-2xl text-xs font-black transition-all flex items-center gap-2 ${
@@ -45,18 +86,31 @@ const AdvancedTools: React.FC = () => {
         </section>
 
         <section className={sectionClass}>
-           <div className="flex items-center gap-4 mb-8">
-             <div className="w-10 h-10 bg-blue-500/10 rounded-xl flex items-center justify-center text-blue-600 dark:text-blue-500">
-               <Layers2 size={20} />
-             </div>
-             <h3 className="text-lg font-bold text-slate-900 dark:text-white">XRef Status</h3>
-           </div>
-           <div className="space-y-3">
-             <div className="flex items-center justify-between p-4 bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800 rounded-2xl">
-               <span className="text-xs font-bold text-slate-700 dark:text-slate-300">Foundation_Plan_R1.dwg</span>
-               <span className="text-[10px] font-black text-emerald-600 dark:text-emerald-500 uppercase">LOADED</span>
-             </div>
-           </div>
+          <div className="flex items-center gap-4 mb-8">
+            <div className="w-10 h-10 bg-blue-500/10 rounded-xl flex items-center justify-center text-blue-600 dark:text-blue-500">
+              <Layers2 size={20} />
+            </div>
+            <h3 className="text-lg font-bold text-slate-900 dark:text-white">XRef Status</h3>
+          </div>
+          <div className="space-y-3">
+            {statsError ? (
+              <div className="text-[10px] font-bold text-rose-600 break-words">Lecture impossible : {statsError}</div>
+            ) : stats?.xrefs?.length ? (
+              stats.xrefs.map((xref) => (
+                <div key={xref.name} className="flex items-center justify-between p-4 bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-800 rounded-2xl gap-3">
+                  <div className="min-w-0">
+                    <span className="text-xs font-bold text-slate-700 dark:text-slate-300 block truncate">{xref.name}</span>
+                    {xref.path && <span className="text-[9px] font-mono text-slate-400 block truncate">{xref.path}</span>}
+                  </div>
+                  <span className="text-[10px] font-black text-emerald-600 dark:text-emerald-500 uppercase shrink-0">LOADED</span>
+                </div>
+              ))
+            ) : (
+              <div className="text-[10px] font-bold text-slate-400">
+                {stats ? 'Aucune référence externe dans le dessin actif.' : 'Lecture des références externes...'}
+              </div>
+            )}
+          </div>
         </section>
       </div>
 
@@ -68,10 +122,8 @@ const AdvancedTools: React.FC = () => {
             </div>
             <h3 className="text-lg font-bold text-slate-900 dark:text-white">Auto-Dimension</h3>
           </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mb-6">Génération automatique des cotes annotatives selon la polyligne active.</p>
-          <button className="w-full bg-emerald-500 hover:bg-emerald-600 dark:hover:bg-emerald-400 text-white dark:text-slate-950 py-4 rounded-2xl font-black text-xs transition-all uppercase tracking-widest">
-            LAUNCH AI DIMMING
-          </button>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mb-4">Génération des cotes annotatives à partir d'une polyligne réellement sélectionnée dans AutoCAD.</p>
+          <p className="text-[10px] font-bold text-slate-500 dark:text-slate-400">Utilisez l'outil « Polylignes » pour sélectionner la géométrie et insérer les cotes dans le dessin actif.</p>
         </section>
 
         <section className={sectionClass}>
@@ -81,16 +133,18 @@ const AdvancedTools: React.FC = () => {
             </div>
             <h3 className="text-lg font-bold text-slate-900 dark:text-white">Drawing Statistics</h3>
           </div>
+          {statsError && <div className="mb-4 text-[10px] font-bold text-rose-600 break-words">{statsError}</div>}
           <div className="grid grid-cols-2 gap-4">
-             <div className="p-4 bg-slate-50 dark:bg-slate-950 rounded-2xl border border-slate-100 dark:border-slate-800 text-center">
-                <span className="text-[9px] font-bold text-slate-400 dark:text-slate-500 uppercase block mb-1">Entities</span>
-                <span className="text-xl font-black text-emerald-600 dark:text-emerald-400 mono">14.2k</span>
-             </div>
-             <div className="p-4 bg-slate-50 dark:bg-slate-950 rounded-2xl border border-slate-100 dark:border-slate-800 text-center">
-                <span className="text-[9px] font-bold text-slate-400 dark:text-slate-500 uppercase block mb-1">Db Handles</span>
-                <span className="text-xl font-black text-emerald-600 dark:text-emerald-400 mono">8.1k</span>
-             </div>
+            <div className="p-4 bg-slate-50 dark:bg-slate-950 rounded-2xl border border-slate-100 dark:border-slate-800 text-center">
+              <span className="text-[9px] font-bold text-slate-400 dark:text-slate-500 uppercase block mb-1">Entities</span>
+              <span className="text-xl font-black text-emerald-600 dark:text-emerald-400 mono">{stats?.entities ?? '—'}</span>
+            </div>
+            <div className="p-4 bg-slate-50 dark:bg-slate-950 rounded-2xl border border-slate-100 dark:border-slate-800 text-center">
+              <span className="text-[9px] font-bold text-slate-400 dark:text-slate-500 uppercase block mb-1">Block definitions</span>
+              <span className="text-xl font-black text-emerald-600 dark:text-emerald-400 mono">{stats?.blocks ?? '—'}</span>
+            </div>
           </div>
+          {stats?.drawing && <div className="mt-4 text-[9px] font-mono text-slate-400 truncate">Dessin : {stats.drawing}</div>}
         </section>
       </div>
     </div>

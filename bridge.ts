@@ -1,202 +1,437 @@
 /**
- * Bridge Service for Eel communication
+ * Bridge Service for Flask communication.
+ *
+ * There is deliberately no browser-side mock/fallback here: every call goes to
+ * the local Flask/AutoCAD bridge and failures are surfaced to the caller.
  */
 
-const delay = (ms: number) => new Promise(res => setTimeout(res, ms));
+const FLASK_HOST = typeof window !== 'undefined'
+  ? (window.location.port === "3000"
+      ? "" // Vite dev: relative /api calls are proxied to Flask on port 5000
+      : window.location.origin) // Production: same origin as the Flask server
+  : "";
 
-const eelMock = {
-  get_library_assets: () => async () => LIBRARY_MOCK,
-  get_frequent_assets: () => async () => [],
-  get_contextual_suggestions: (id: string) => async () => [],
-  log_insertion: (name: string) => async () => ({ success: true }),
-  toggle_favorite: (id: string) => async () => true,
-  get_collections: () => async () => ({ "Standard KJL": ["1", "2"] }),
-  get_insertion_history: () => async () => [],
-  
-  // CAD Services
-  get_styles: (t: string) => async () => ["Standard", "KJL_STYLE"],
-  select_polyline: () => async () => [
-    { id: 1, x: 0, y: 0, z: 0, dist: 0 },
-    { id: 2, x: 100, y: 0, z: 0, dist: 100 },
-    { id: 3, x: 100, y: 100, z: 0, dist: 200 }
-  ],
-  
-  insert_entities_with_handles: (type: string, config: any) => async () => {
-    const count = config.coords?.length || 1;
-    return { 
-      success: true, 
-      handles: Array.from({length: count}, (_, i) => `H_${type.toUpperCase()}_${i}`) 
+function describeNetworkError(err: unknown): string {
+  if (err instanceof DOMException && err.name === 'AbortError') {
+    return 'délai de réponse dépassé';
+  }
+  if (err instanceof Error) return err.message;
+  return String(err);
+}
+
+/**
+ * Issues an API request to the real Flask/AutoCAD bridge.
+ * Never fabricates a response: a missing backend is an explicit error.
+ */
+async function requestAPI(endpoint: string, payload: any = {}): Promise<any> {
+  const url = `${FLASK_HOST}/api/${endpoint}`;
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+  } catch (err) {
+    throw new Error(
+      `Serveur AutoCAD local introuvable (${FLASK_HOST || 'origine locale'}) : ${describeNetworkError(err)}`
+    );
+  }
+
+  if (!response.ok) {
+    let detail = '';
+    try {
+      detail = (await response.text()).slice(0, 400);
+    } catch {
+      // Keep the HTTP status even if the body cannot be read.
+    }
+    throw new Error(`API '${endpoint}' : HTTP ${response.status}${detail ? ` — ${detail}` : ''}`);
+  }
+
+  try {
+    return await response.json();
+  } catch {
+    throw new Error(`API '${endpoint}' : réponse JSON invalide`);
+  }
+}
+
+export interface HeartbeatState {
+  connected: boolean;
+  status: 'connected' | 'disconnected' | 'reconnecting' | 'error';
+  active_document: string;
+  document_path: string;
+  active_layer: string;
+  selection_count: number;
+  error: string | null;
+  lastSuccess: Date | null;
+  retryCount: number;
+}
+
+export type HeartbeatCallback = (state: HeartbeatState) => void;
+
+class CADHeartbeatClass {
+  private state: HeartbeatState = {
+    connected: false,
+    status: 'disconnected',
+    active_document: '',
+    document_path: '',
+    active_layer: '',
+    selection_count: 0,
+    error: null,
+    lastSuccess: null,
+    retryCount: 0
+  };
+
+  private subscribers: Set<HeartbeatCallback> = new Set();
+  private intervalId: any = null;
+  private isRunning: boolean = false;
+  private pollInterval: number = 3000;
+  private maxRetries: number = 2;
+
+  public subscribe(cb: HeartbeatCallback): () => void {
+    this.subscribers.add(cb);
+    cb({ ...this.state });
+    return () => {
+      this.subscribers.delete(cb);
     };
-  },
-  update_entities_live: (handles: string[], params: any) => async () => ({ success: true }),
-  
-  check_polyline_modified: () => async () => Math.random() < 0.05,
-  check_objects: () => async () => ({ blocks: 0, texts: 0, mleaders: 0, dims: 0 }),
-  delete_objects: (t: string) => async () => ({ success: true }),
+  }
 
-  get_asset_geometry: (id: string) => async () => {
-    const size = 30;
-    return {
-      points: [
-        {x: -size, y: -size, z: -size}, {x: size, y: -size, z: -size},
-        {x: size, y: size, z: -size}, {x: -size, y: size, z: -size},
-        {x: -size, y: -size, z: size}, {x: size, y: -size, z: size},
-        {x: size, y: size, z: size}, {x: -size, y: size, z: size},
-      ],
-      edges: [
-        [0,1], [1,2], [2,3], [3,0],
-        [4,5], [5,6], [6,7], [7,4],
-        [0,4], [1,5], [2,6], [3,7]
-      ],
-      states: ["Standard", "Visibility 1", "Visibility 2"]
+  private emit() {
+    const currentState = { ...this.state };
+    this.subscribers.forEach(cb => cb(currentState));
+  }
+
+  public async checkOnce(): Promise<HeartbeatState> {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 2000);
+      let res: Response;
+      try {
+        res = await fetch(`${FLASK_HOST}/api/watchdog`, {
+          method: "GET",
+          signal: controller.signal
+        });
+      } finally {
+        clearTimeout(timeoutId);
+      }
+
+      if (!res.ok) throw new Error(`Erreur HTTP ${res.status}`);
+      const data = await res.json();
+
+      const connected = data.connected === true;
+      const activeDocument = typeof data.active_document === 'string' ? data.active_document.trim() : '';
+      const documentPath = typeof data.document_path === 'string' ? data.document_path.trim() : '';
+      const backendError = typeof data.error_log === 'string' && data.error_log.trim()
+        ? data.error_log.trim()
+        : null;
+
+      this.state = {
+        connected,
+        status: connected ? 'connected' : 'error',
+        active_document: connected ? activeDocument : '',
+        document_path: connected ? documentPath : '',
+        active_layer: connected ? (data.active_layer || '0') : '',
+        selection_count: connected && typeof data.selection_count === 'number' ? data.selection_count : 0,
+        error: connected ? null : (backendError || 'AutoCAD n’est pas joignable.'),
+        lastSuccess: connected ? new Date() : this.state.lastSuccess,
+        retryCount: connected ? 0 : this.state.retryCount + 1
+      };
+    } catch (err: any) {
+      this.handleFailure(err);
+    }
+
+    this.emit();
+    return this.state;
+  }
+
+  private handleFailure(err: any) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    this.state = {
+      connected: false,
+      status: this.state.retryCount + 1 >= this.maxRetries ? 'error' : 'reconnecting',
+      active_document: '',
+      document_path: '',
+      active_layer: '',
+      selection_count: 0,
+      error: `Serveur AutoCAD indisponible : ${errorMsg}`,
+      lastSuccess: this.state.lastSuccess,
+      retryCount: this.state.retryCount + 1
     };
-  },
+  }
 
-  // Explorer Methods
-  browse_local_folder: () => async () => "C:/Users/KJL/Documents/Projects",
-  get_local_library_content: (path: string) => async () => {
-    const items = [];
-    items.push({ name: "Rendus", isFolder: true, path: path + "/Rendus" });
-    items.push({ id: "loc_1", name: "Plan_General.dwg", isFolder: false, extension: ".dwg", category: "CAD", path: path + "/Plan_General.dwg", size: "12MB", modified: "12/05/2026", hash: "geom_hash_a1", attributes: {Type: "CAD"} });
-    items.push({ id: "loc_2", name: "Budget_Projet.xlsx", isFolder: false, extension: ".xlsx", category: "Excel", path: path + "/Budget.xlsx", size: "1MB", modified: "11/05/2026", hash: "excel_hash_x", attributes: {Type: "Excel"} });
-    items.push({ id: "loc_3", name: "Fiche_Produit.pdf", isFolder: false, extension: ".pdf", category: "PDF", path: path + "/Fiche.pdf", size: "4MB", modified: "10/05/2026", hash: "pdf_hash_y", attributes: {Type: "PDF"} });
-    return items;
-  },
+  public start(intervalMs: number = 3000) {
+    if (this.isRunning) return;
+    this.pollInterval = intervalMs;
+    this.isRunning = true;
 
-  analyze_all_duplicates: (local_items: any[]) => async () => {
-    return [
-      {
-        hash: "geom_hash_a1",
-        items: [
-          { id: "1", name: "BUREAU_120x80", source: "Cloud", path: "MOB/BUREAU_A.dwg" },
-          { id: "loc_1", name: "Plan_General.dwg", source: "Local", path: "C:/Projects/Plan_General.dwg" }
-        ]
-      }
-    ];
-  },
+    this.checkOnce();
 
-  run_version_audit: () => async () => {
-    return [
-      {
-        name: "BUREAU_120x80",
-        current_version: "1.0",
-        library_version: "1.2",
-        count: 12,
-        id: "1"
-      }
-    ];
-  },
+    this.intervalId = setInterval(() => {
+      this.checkOnce();
+    }, this.pollInterval);
+  }
 
-  update_asset: (name: string) => async () => ({ success: true }),
+  public stop() {
+    if (this.intervalId) {
+      clearInterval(this.intervalId);
+      this.intervalId = null;
+    }
+    this.isRunning = false;
+  }
 
-  merge_assets: (masterId: string, slaveIds: string[]) => async () => ({ success: true }),
+  public async forceReconnect(): Promise<HeartbeatState> {
+    this.state.retryCount = 0;
+    this.state.status = 'reconnecting';
+    this.emit();
+    return await this.checkOnce();
+  }
 
-  scan_blocks: () => async () => [
-    { name: 'CHAISE_ERG_01', count: 12, type: 'Static' },
-    { name: 'BUREAU_120x80', count: 8, type: 'Dynamic' }
-  ],
-  export_to_excel: (data: any) => async () => ({ success: true }),
-  fetch_layers: () => async () => [
-    { name: '0', color: '7', linetype: 'Continuous', lineweight: 'Default', isPlottable: true, isFrozen: false, isLocked: false, visible: true },
-    { name: 'KJL_TEXTE', color: '3', linetype: 'Continuous', lineweight: '0.25', isPlottable: true, isFrozen: false, isLocked: false, visible: true }
-  ],
-  get_linetypes: () => async () => ['Continuous', 'Dashed', 'Hidden', 'Center'],
-  apply_layers: (layers: any) => async () => ({ success: true }),
-  export_layers_csv: (activeFile: string, layers: any) => async () => ({ success: true, filename: 'layers_export.csv' }),
-  import_layers: () => async () => [],
-  scan_block_definitions: () => async () => [
-    { name: 'CHAISE_ERG_01', type: 'Static', count: 12, isUsed: true, isXRef: false, path: 'Internal' },
-    { name: 'BUREAU_120x80', type: 'Dynamic', count: 8, isUsed: true, isXRef: false, path: 'Internal' }
-  ],
-  purge_unused_blocks: () => async () => ({ success: true, purgedCount: 5 }),
-  rename_block: (oldName: string, newName: string) => async () => ({ success: true }),
-  export_wblock: (blockName: string, path: string, options: any) => async () => ({ success: true }),
-  batch_export_wblocks: (names: string[], path: string, options: any) => async () => ({ success: true }),
-  create_collection: (name: string) => async () => ({ success: true, collections: { [name]: [] } }),
-  add_to_collection: (collName: string, assetId: string) => async () => ({ success: true }),
-  analyze_duplicates: () => async () => [],
-  run_deep_purge: () => async () => true,
-  fetch_mleader_styles: () => async () => ['Standard', 'Annotative', 'KJL_STYLE'],
-  start_coordinate_labeling: (config: any) => async () => ({ success: true, handles: ['H_LABEL_1', 'H_LABEL_2'] }),
-  update_label_live: (handles: string[], params: any) => async () => ({ success: true }),
-  run_block_count_selection: () => async () => [
-    { name: 'BLOCK_A', count: 5, type: 'Static' },
-    { name: 'BLOCK_B', count: 3, type: 'Dynamic' }
-  ],
-  create_cad_table: (data: any, settings: any) => async () => ({ success: true }),
-  export_counter_excel: (data: any, settings: any) => async () => ({ success: true, path: 'C:/exports/counts.xlsx' }),
-};
+  public forceDisconnect() {
+    this.state = {
+      connected: false,
+      status: 'disconnected',
+      active_document: '',
+      document_path: '',
+      active_layer: '',
+      selection_count: 0,
+      error: 'Déconnexion manuelle.',
+      lastSuccess: null,
+      retryCount: 0
+    };
+    this.emit();
+  }
 
-const LIBRARY_MOCK = [
-  {id: "1", name: "BUREAU_120x80", path: "MOB/BUREAU_A.dwg", version: "1.2", updateAvailable: true, isFavorite: true, tags: ["mobilier"], usage_count: 45, attributes: {}, states: ["Standard", "Ouvert"], hash: "geom_hash_a1"},
-  {id: "2", name: "CHAISE_ERG_01", path: "MOB/CHAISE_A.dwg", version: "1.0", updateAvailable: false, isFavorite: false, tags: ["mobilier"], usage_count: 120, attributes: {}, states: ["Standard", "Incliné"], hash: "geom_hash_b2"},
-];
+  public getState(): HeartbeatState {
+    return { ...this.state };
+  }
+}
 
-const eel = (window as any).eel || eelMock;
+export const CADHeartbeat = new CADHeartbeatClass();
+
+export function getDocumentDownloadUrl(filePath: string): string {
+  return `${FLASK_HOST}/api/download_document?path=${encodeURIComponent(filePath)}`;
+}
 
 export const CADService = {
+  // Watchdog Query Hook
+  async getWatchdogStatus() {
+    return CADHeartbeat.getState();
+  },
+
   // Library & Assets
-  async getLibraryAssets() { return await eel.get_library_assets()(); },
-  async getFrequentAssets() { return await eel.get_frequent_assets()(); },
-  async getContextualSuggestions(id: string) { return await eel.get_contextual_suggestions(id)(); },
-  async getCollections() { return await eel.get_collections()(); },
-  async getInsertionHistory() { return await eel.get_insertion_history()(); },
-  async logInsertion(name: string) { return await eel.log_insertion(name)(); },
-  async toggleFavorite(id: string) { return await eel.toggle_favorite(id)(); },
-  async createCollection(name: string) { return await eel.create_collection(name)(); },
-  async addToCollection(collName: string, assetId: string) { return await eel.add_to_collection(collName, assetId)(); },
-  async analyzeDuplicates() { return await eel.analyze_duplicates()(); },
-  async getAssetGeometry(assetId: string) { return await eel.get_asset_geometry(assetId)(); },
-  async analyzeAllDuplicates(localItems: any[]) { return await eel.analyze_all_duplicates(localItems)(); },
-  async mergeAssets(masterId: string, slaveIds: string[]) { return await eel.merge_assets(masterId, slaveIds)(); },
-  async runVersionAudit() { return await eel.run_version_audit()(); },
-  async updateAsset(name: string) { return await eel.update_asset(name)(); },
-  
+  async getLibraryAssets() {
+    return requestAPI("get_library_assets", {});
+  },
+  async getFrequentAssets() {
+    return requestAPI("get_frequent_assets", {});
+  },
+  async getContextualSuggestions(id: string) {
+    return requestAPI("get_contextual_suggestions", { id });
+  },
+  async getCollections() {
+    return requestAPI("get_collections", {});
+  },
+  async getInsertionHistory() {
+    return requestAPI("get_insertion_history", {});
+  },
+  async logInsertion(name: string) {
+    return requestAPI("log_insertion", { name });
+  },
+  async toggleFavorite(id: string) {
+    return requestAPI("toggle_favorite", { id });
+  },
+  async createCollection(name: string) {
+    return requestAPI("create_collection", { name });
+  },
+  async addToCollection(collName: string, assetId: string) {
+    return requestAPI("add_to_collection", { collName, assetId });
+  },
+  async analyzeDuplicates() {
+    return requestAPI("analyze_duplicates", {});
+  },
+  async getAssetGeometry(assetId: string) {
+    return requestAPI("get_asset_geometry", { assetId });
+  },
+  async analyzeAllDuplicates(_localItems?: any[]) {
+    return requestAPI("get_all_duplicates", { rootPath: "", algorithm: "sha256" });
+  },
+  async mergeAssets(masterId: string, slaveIds: string[]) {
+    return requestAPI("merge_assets", { masterId, slaveIds });
+  },
+  async runVersionAudit() {
+    return requestAPI("run_version_audit", {});
+  },
+  async updateAsset(name: string) {
+    return requestAPI("update_asset", { name });
+  },
+  async readDocument(filePath: string) {
+    return requestAPI("read_document", { filePath });
+  },
+
   // Local Explorer
-  async browseLocalFolder() { return await eel.browse_local_folder()(); },
-  async getLocalLibraryContent(path: string) { return await eel.get_local_library_content(path)(); },
+  async browseLocalFolder() {
+    return requestAPI("browse_local_folder", {});
+  },
+  async getLocalLibraryContent(path: string, recursive: boolean = true) {
+    return requestAPI("get_local_library_content", { path, recursive });
+  },
+  async openFileDefault(filepath: string) {
+    return requestAPI("open_file_default", { filepath });
+  },
+  async insertCADBlock(filepath: string) {
+    return requestAPI("insert_cad_block", { filepath });
+  },
+
+  // Smart Operations
+  async getAllDuplicates(rootPath: string = "", algorithm: string = "sha256") {
+    return requestAPI("get_all_duplicates", { rootPath, algorithm });
+  },
+  async batchAddTags(paths: string[], tags: string[]) {
+    return requestAPI("batch_add_tags", { paths, tags });
+  },
+  async batchSetTags(paths: string[], tags: string[]) {
+    return requestAPI("batch_set_tags", { paths, tags });
+  },
+  async moveToTrash(filepaths: string[]) {
+    return requestAPI("move_to_trash", { filepaths });
+  },
+  async getTrashItems() {
+    return requestAPI("get_trash_items", {});
+  },
+  async restoreFromTrash(trashFilenames: string[]) {
+    return requestAPI("restore_from_trash", { trashFilenames });
+  },
+  async emptyTrash() {
+    return requestAPI("empty_trash", {});
+  },
+  async getVirtualCollections() {
+    return requestAPI("get_virtual_collections", {});
+  },
+  async createVirtualCollection(name: string) {
+    return requestAPI("create_virtual_collection", { name });
+  },
+  async addToVirtualCollection(collName: string, filepaths: string[]) {
+    return requestAPI("add_to_virtual_collection", { collName, filepaths });
+  },
+  async removeFromVirtualCollection(collName: string, filepaths: string[]) {
+    return requestAPI("remove_from_virtual_collection", { collName, filepaths });
+  },
+  async deleteVirtualCollection(name: string) {
+    return requestAPI("delete_virtual_collection", { name });
+  },
 
   // CAD Basic Tools
-  async getStyles(type: string) { return await eel.get_styles(type)(); },
-  async selectPolyline() { return await eel.select_polyline()(); },
-  async checkPolylineModified() { return await eel.check_polyline_modified()(); },
-  async checkObjects() { return await eel.check_objects()(); },
-  async deleteObjects(type: string) { return await eel.delete_objects(type)(); },
+  async getStyles(type: string) {
+    return requestAPI("get_styles", { type });
+  },
+  async selectPolyline() {
+    return requestAPI("select_polyline", {});
+  },
+  async checkPolylineModified() {
+    return requestAPI("check_polyline_modified", {});
+  },
+  async checkObjects() {
+    return requestAPI("check_objects", {});
+  },
+  async deleteObjects(type: string) {
+    return requestAPI("delete_objects", { type });
+  },
 
   // Polyline & Live Review Logic
   async insertWithLiveLink(type: 'blocks' | 'texts' | 'mleaders' | 'dims', config: any) {
-    return await eel.insert_entities_with_handles(type, config)();
+    return requestAPI("insert_entities_with_handles", { type, config });
   },
   async updateEntitiesLive(handles: string[], params: any) {
-    return await eel.update_entities_live(handles, params)();
+    return requestAPI("update_entities_live", { handles, params });
   },
 
   // Block Counting
-  async scanBlocks() { return await eel.scan_blocks()(); },
-  async exportToExcel(data: any) { return await eel.export_to_excel(data)(); },
-  async runBlockCountSelection() { return await eel.run_block_count_selection()(); },
-  async createCADTable(data: any, settings: any) { return await eel.create_cad_table(data, settings)(); },
-  async exportCounterExcel(data: any, settings: any) { return await eel.export_counter_excel(data, settings)(); },
+  async scanBlocks() {
+    return requestAPI("scan_blocks", {});
+  },
+  async exportToExcel(data: any) {
+    return requestAPI("export_to_excel", { data });
+  },
+  async runBlockCountSelection() {
+    return requestAPI("run_block_count_selection", {});
+  },
+  async createCADTable(data: any, settings: any) {
+    return requestAPI("create_cad_table", { data, settings });
+  },
+  async exportCounterExcel(data: any, settings: any) {
+    return requestAPI("export_counter_excel", { data, settings });
+  },
 
   // Layer Management
-  async fetchLayers() { return await eel.fetch_layers()(); },
-  async getLinetypes() { return await eel.get_linetypes()(); },
-  async applyLayers(layers: any) { return await eel.apply_layers(layers)(); },
-  async exportLayersCSV(activeFile: string, layers: any) { return await eel.export_layers_csv(activeFile, layers)(); },
-  async importLayers() { return await eel.import_layers()(); },
+  async fetchLayers() {
+    return requestAPI("fetch_layers", {});
+  },
+  async getLinetypes() {
+    return requestAPI("get_linetypes", {});
+  },
+  async applyLayers(layers: any) {
+    return requestAPI("apply_layers", { layers });
+  },
+  async exportLayersCSV(activeFile: string, layers: any) {
+    return requestAPI("export_layers_csv", { activeFile, layers });
+  },
+  async importLayers() {
+    return requestAPI("import_layers", {});
+  },
 
   // Block Management
-  async scanBlockDefinitions() { return await eel.scan_block_definitions()(); },
-  async purgeUnusedBlocks() { return await eel.purge_unused_blocks()(); },
-  async renameBlock(oldName: string, newName: string) { return await eel.rename_block(oldName, newName)(); },
-  async exportWBlock(blockName: string, path: string, options: any) { return await eel.export_wblock(blockName, path, options)(); },
-  async batchExportWBlocks(names: string[], path: string, options: any) { return await eel.batch_export_wblocks(names, path, options)(); },
+  async scanBlockDefinitions() {
+    return requestAPI("scan_block_definitions", {});
+  },
+  async getBlockInsertionPoints() {
+    return requestAPI("get_block_insertion_points", {});
+  },
+  async purgeUnusedBlocks() {
+    return requestAPI("purge_unused_blocks", {});
+  },
+  async renameBlock(oldName: string, newName: string) {
+    return requestAPI("rename_block", { oldName, newName });
+  },
+  async exportWBlock(blockName: string, path: string, options: any) {
+    return requestAPI("export_wblock", { blockName, path, options });
+  },
+  async batchExportWBlocks(names: string[], path: string, options: any) {
+    return requestAPI("batch_export_wblocks", { names, path, options });
+  },
 
   // Advanced Tools
-  async runDeepPurge() { return await eel.run_deep_purge()(); },
+  async runDeepPurge() {
+    return requestAPI("run_deep_purge", {});
+  },
+  async getDrawingStats() {
+    return requestAPI("get_drawing_stats", {});
+  },
+  async getOpenDocuments() {
+    return requestAPI("get_open_documents", {});
+  },
+  async activateDocument(file: string) {
+    return requestAPI("activate_document", { file });
+  },
 
   // Coordinate Labeler
-  async fetchMLeaderStyles() { return await eel.fetch_mleader_styles()(); },
-  async startCoordinateLabeling(config: any) { return await eel.start_coordinate_labeling(config)(); },
-  async updateLabelLive(handles: string[], params: any) { return await eel.update_label_live(handles, params)(); }
+  async fetchMLeaderStyles() {
+    return requestAPI("fetch_mleader_styles", {});
+  },
+  async startCoordinateLabeling(config: any) {
+    return requestAPI("start_coordinate_labeling", { config });
+  },
+  async updateLabelLive(handles: string[], params: any) {
+    return requestAPI("update_label_live", { handles, params });
+  },
+
+  // Diagnostic & CAD Logging API
+  async getCADLogs(limit: number = 100) {
+    return requestAPI("get_cad_logs", { limit });
+  },
+  async clearCADLogs() {
+    return requestAPI("clear_cad_logs", {});
+  },
+  async runConnectionTest() {
+    return requestAPI("run_connection_test", {});
+  }
 };

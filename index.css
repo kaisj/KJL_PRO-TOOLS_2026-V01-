@@ -59,3 +59,42 @@ body {
 * {
   transition: background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
 }
+
+/* Animated Neon & Glow utilities */
+@keyframes neon-pulse-red {
+  0%, 100% {
+    text-shadow: 0 0 3px rgba(239, 68, 68, 0.4), 0 0 10px rgba(239, 68, 68, 0.6);
+    opacity: 0.85;
+  }
+  50% {
+    text-shadow: 0 0 7px rgba(239, 68, 68, 0.8), 0 0 18px rgba(239, 68, 68, 1);
+    opacity: 1;
+  }
+}
+
+@keyframes border-pulse-red {
+  0%, 100% {
+    box-shadow: 0 0 3px rgba(239, 68, 68, 0.15);
+    border-color: rgba(239, 68, 68, 0.35);
+  }
+  50% {
+    box-shadow: 0 0 10px rgba(239, 68, 68, 0.5);
+    border-color: rgba(239, 68, 68, 0.8);
+  }
+}
+
+.animate-neon-pulse-red {
+  animation: neon-pulse-red 2s infinite ease-in-out;
+}
+
+.animate-border-pulse-red {
+  animation: border-pulse-red 2s infinite ease-in-out;
+}
+
+.glow-neon-orange {
+  text-shadow: 0 0 5px rgba(249, 115, 22, 0.6), 0 0 12px rgba(249, 115, 22, 0.85);
+}
+
+.glow-neon-green {
+  text-shadow: 0 0 5px rgba(16, 185, 129, 0.6), 0 0 12px rgba(16, 185, 129, 0.85);
+}

@@ -1,16 +1,39 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { 
   Zap, ArrowRight,
   Target, RefreshCw, Cpu, Layers
 } from 'lucide-react';
 import { ToolType } from '../../types';
 import { NAV_ITEMS } from '../../constants';
+import { CADHeartbeat, CADService, HeartbeatState } from '../../bridge';
 
 interface DashboardProps {
   onNavigate: (tool: ToolType) => void;
 }
 
 const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
+  const [heartbeat, setHeartbeat] = useState<HeartbeatState>(CADHeartbeat.getState());
+  const [layerCount, setLayerCount] = useState<number | null>(null);
+
+  useEffect(() => CADHeartbeat.subscribe(setHeartbeat), []);
+
+  useEffect(() => {
+    let alive = true;
+    CADService.fetchLayers()
+      .then((layers: any) => {
+        if (alive && Array.isArray(layers)) setLayerCount(layers.length);
+      })
+      .catch(() => { if (alive) setLayerCount(null); });
+    return () => { alive = false; };
+  }, []);
+
+  const engineLabel = heartbeat.connected
+    ? 'CONNECTÉ'
+    : heartbeat.status === 'reconnecting'
+      ? 'RECONNEXION'
+      : 'DÉCONNECTÉ';
+  const engineClass = heartbeat.connected ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-500';
+
   return (
     <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-1000">
       
@@ -33,9 +56,7 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
             >
               Start New Extraction <ArrowRight size={16} />
             </button>
-            <button className="bg-white/80 dark:bg-slate-950/50 hover:bg-white dark:hover:bg-slate-950 text-slate-700 dark:text-slate-200 px-8 py-4 rounded-2xl font-black text-xs uppercase tracking-widest border border-slate-200 dark:border-slate-800 transition-all shadow-sm">
-              Documentation
-            </button>
+
           </div>
         </div>
 
@@ -43,8 +64,8 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-[2rem] p-6 shadow-md dark:shadow-xl flex items-center justify-between">
             <div className="flex flex-col">
               <span className="text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase mb-1">Engine Status</span>
-              <span className="text-lg font-black text-emerald-600 dark:text-emerald-400 flex items-center gap-2">
-                <Cpu size={18} /> ONLINE
+              <span className={`text-lg font-black flex items-center gap-2 ${engineClass}`}>
+                <Cpu size={18} /> {engineLabel}
               </span>
             </div>
             <div className="w-12 h-12 bg-emerald-50 dark:bg-emerald-500/10 rounded-xl flex items-center justify-center text-emerald-500">
@@ -53,8 +74,8 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
           </div>
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-[2rem] p-6 shadow-md dark:shadow-xl flex items-center justify-between">
             <div className="flex flex-col">
-              <span className="text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase mb-1">Precision Settings</span>
-              <span className="text-lg font-black text-slate-800 dark:text-slate-200">0.000 (mm)</span>
+              <span className="text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase mb-1">Default Precision</span>
+              <span className="text-lg font-black text-slate-800 dark:text-slate-200">0.000 (mm) — défaut</span>
             </div>
             <div className="w-12 h-12 bg-slate-100 dark:bg-slate-800 rounded-xl flex items-center justify-center text-slate-400 dark:text-slate-500">
               <Target size={24} />
@@ -63,7 +84,7 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-[2rem] p-6 shadow-md dark:shadow-xl flex items-center justify-between">
             <div className="flex flex-col">
               <span className="text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase mb-1">Active Layers</span>
-              <span className="text-lg font-black text-slate-800 dark:text-slate-200">12 Layers</span>
+              <span className="text-lg font-black text-slate-800 dark:text-slate-200">{layerCount === null ? '—' : `${layerCount} calques`}</span>
             </div>
             <div className="w-12 h-12 bg-slate-100 dark:bg-slate-800 rounded-xl flex items-center justify-center text-slate-400 dark:text-slate-500">
               <Layers size={24} />
@@ -78,7 +99,7 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
           <h3 className="text-sm font-black text-slate-800 dark:text-slate-100 uppercase tracking-widest flex items-center gap-3">
             <Zap size={16} className="text-emerald-500" /> AVAILABLE TOOLSET
           </h3>
-          <span className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase">8 Advanced Modules Installed</span>
+          <span className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase">{NAV_ITEMS.length} modules disponibles</span>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
