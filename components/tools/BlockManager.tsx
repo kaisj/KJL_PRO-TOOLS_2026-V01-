@@ -8,6 +8,7 @@ import {
 import { CADService, CADHeartbeat } from '../../bridge';
 import { Tooltip } from '../Tooltip';
 import { useToast } from '../ToastContext';
+import { readCachedJSON, writeCachedJSON, pruneOversizedCache } from '../../utils/localCache';
 
 interface BlockDefinition {
   name: string;
@@ -170,9 +171,18 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
   const [renameCase, setRenameCase] = useState<'keep' | 'upper' | 'lower'>('keep');
 
   // Inspector and Coordinates persistence state
+  type Point = { x: number; y: number; z: number };
   const [activeBlockName, setActiveBlockName] = useState<string | null>(null);
-  const [insertionPoints, setInsertionPoints] = useState<Record<string, { x: number; y: number; z: number }>>({});
+  // Live coordinates come from AutoCAD; only user-edited values are persisted.
+  const [insertionPoints, setInsertionPoints] = useState<Record<string, Point>>({});
+  const [localInsertionOverrides, setLocalInsertionOverrides] = useState<Record<string, Point>>({});
+  const cacheWarningShown = useRef(false);
   const [stepSize, setStepSize] = useState<number>(1.0);
+
+  const updateInsertionPoint = (name: string, point: Point) => {
+    setInsertionPoints(prev => ({ ...prev, [name]: point }));
+    setLocalInsertionOverrides(prev => ({ ...prev, [name]: point }));
+  };
 
   const cacheKeyDefs = useMemo(() => `kjl_opt_block_defs_${activeFile || 'default'}`, [activeFile]);
   const cacheKeyInsertions = useMemo(() => `kjl_opt_block_insertions_${activeFile || 'default'}`, [activeFile]);
@@ -180,17 +190,12 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
   const fetchBlocks = async (forceFresh = false) => {
     setLoading(true);
     if (!forceFresh) {
-      const cached = localStorage.getItem(cacheKeyDefs);
-      if (cached) {
-        try {
-          const parsed = JSON.parse(cached);
-          setBlocks(parsed);
-          setLoading(false);
-          addToast(`Base de définitions de [${activeFile || 'default'}] chargée !`, "info");
-          return;
-        } catch (e) {
-          console.error("Cache read error", e);
-        }
+      const cached = readCachedJSON<BlockDefinition[]>(cacheKeyDefs);
+      if (Array.isArray(cached) && cached.length > 0) {
+        setBlocks(cached);
+        setLoading(false);
+        addToast(`Base de définitions de [${activeFile || 'default'}] chargée !`, "info");
+        return;
       }
     }
 
@@ -198,7 +203,10 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
       const data = await CADService.scanBlockDefinitions();
       if (Array.isArray(data)) {
         setBlocks(data);
-        localStorage.setItem(cacheKeyDefs, JSON.stringify(data));
+        const write = writeCachedJSON(cacheKeyDefs, data);
+        if (!write.ok) {
+          addToast(`Cache des définitions non enregistré : ${write.error}`, "error");
+        }
         if (forceFresh) {
           addToast(`[${activeFile || 'Dessin'}] Base de définitions CAO rafraîchie : ${data.length} blocs trouvés.`, "success");
         }
@@ -222,16 +230,17 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
   // Read real insertion points from AutoCAD; only locally edited values override them.
   useEffect(() => {
     let alive = true;
+    // Free space from legacy caches that stored the whole CAD insertion set.
+    for (const key of pruneOversizedCache()) {
+      console.warn(`[BlockManager] ancien cache volumineux supprimé : ${key}`);
+    }
+    const savedOverrides = readCachedJSON<Record<string, Point>>(cacheKeyInsertions) || {};
+    setLocalInsertionOverrides(savedOverrides);
+
     CADService.getBlockInsertionPoints()
       .then((points: any) => {
         if (!alive || !points || points.error || typeof points !== 'object') return;
-        let saved: Record<string, { x: number; y: number; z: number }> = {};
-        try {
-          saved = JSON.parse(localStorage.getItem(cacheKeyInsertions) || '{}') || {};
-        } catch {
-          saved = {};
-        }
-        setInsertionPoints({ ...points, ...saved });
+        setInsertionPoints({ ...points, ...savedOverrides });
       })
       .catch((err: any) => {
         console.error(err);
@@ -242,12 +251,15 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     return () => { alive = false; };
   }, [blocks, cacheKeyInsertions]);
 
-  // Automatically save insertion points whenever they change
+  // Persist ONLY local edits — never the full AutoCAD insertion dataset.
   useEffect(() => {
-    if (Object.keys(insertionPoints).length > 0) {
-      localStorage.setItem(cacheKeyInsertions, JSON.stringify(insertionPoints));
+    if (Object.keys(localInsertionOverrides).length === 0) return;
+    const write = writeCachedJSON(cacheKeyInsertions, localInsertionOverrides);
+    if (!write.ok && !cacheWarningShown.current) {
+      cacheWarningShown.current = true;
+      addToast(`Coordonnées locales non sauvegardées : ${write.error}`, "error");
     }
-  }, [insertionPoints, cacheKeyInsertions]);
+  }, [localInsertionOverrides, cacheKeyInsertions, addToast]);
 
   const filteredBlocks = useMemo(() => {
     return (blocks || []).filter(b => b.name.toLowerCase().includes(searchQuery.toLowerCase()));
@@ -364,13 +376,10 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
   // Modify Insertion point state dynamically
   const handleCoordChange = (axis: 'x' | 'y' | 'z', value: number) => {
     if (!activeBlockName) return;
-    setInsertionPoints(prev => ({
-      ...prev,
-      [activeBlockName]: {
-        ...(prev[activeBlockName] || { x: 0, y: 0, z: 0 }),
-        [axis]: parseFloat(value.toFixed(2)) || 0
-      }
-    }));
+    updateInsertionPoint(activeBlockName, {
+      ...(insertionPoints[activeBlockName] || { x: 0, y: 0, z: 0 }),
+      [axis]: parseFloat(value.toFixed(2)) || 0
+    });
   };
 
   // Increment/Decrement via DPAD controller buttons
@@ -389,10 +398,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     else if (preset === 'right') target = { x: 8.00, y: 0.00, z: 0.00 };
     else if (preset === 'offset') target = { x: 5.00, y: 5.00, z: 0.00 };
     
-    setInsertionPoints(prev => ({
-      ...prev,
-      [activeBlockName]: target
-    }));
+    updateInsertionPoint(activeBlockName, target);
   };
 
   return (
@@ -576,10 +582,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                       <button 
                         onClick={() => {
                           if (activeBlockName) {
-                            setInsertionPoints(prev => ({
-                              ...prev,
-                              [activeBlockName]: { x: 0, y: 0, z: 0 }
-                            }));
+                            updateInsertionPoint(activeBlockName, { x: 0, y: 0, z: 0 });
                           }
                         }}
                         className="w-5.5 h-5.5 bg-white dark:bg-slate-850 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-full flex items-center justify-center text-slate-500 hover:text-cyan-500 transition-all text-[7px] font-black border border-slate-200 dark:border-slate-700 shadow"

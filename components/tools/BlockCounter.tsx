@@ -17,6 +17,7 @@ import {
 import { BarChart, Bar, XAxis, YAxis, ResponsiveContainer, Cell } from 'recharts';
 import { CADService, CADHeartbeat } from '../../bridge';
 import { useToast } from '../ToastContext';
+import { readCachedJSON, writeCachedJSON } from '../../utils/localCache';
 
 type SortKey = 'name' | 'count' | 'type';
 type SortOrder = 'asc' | 'desc' | null;
@@ -50,15 +51,8 @@ function normalizeRows(value: unknown): BlockRow[] {
 }
 
 function readCachedBlocks(cacheKey: string): BlockRow[] | null {
-  try {
-    const raw = localStorage.getItem(cacheKey);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? normalizeRows(parsed) : null;
-  } catch (err) {
-    console.error("Block cache reading error", err);
-    return null;
-  }
+  const parsed = readCachedJSON<unknown>(cacheKey);
+  return Array.isArray(parsed) ? normalizeRows(parsed) : null;
 }
 
 const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
@@ -106,7 +100,10 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
         throw new Error("réponse inattendue du serveur AutoCAD");
       }
       setData(rows);
-      localStorage.setItem(cacheKey, JSON.stringify(rows));
+      const write = writeCachedJSON(cacheKey, rows);
+      if (!write.ok) {
+        addToast(`Scan terminé mais cache local non enregistré : ${write.error}`, "error");
+      }
       setLastScanType('fresh');
       const duration = Math.round(performance.now() - start);
       setScanTimeMs(duration);

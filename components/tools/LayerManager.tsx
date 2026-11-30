@@ -9,6 +9,7 @@ import { CADService } from '../../bridge';
 import { LayerData } from '../../types';
 import { Tooltip } from '../Tooltip';
 import { useToast } from '../ToastContext';
+import { readCachedJSON, writeCachedJSON } from '../../utils/localCache';
 
 // Generate the standard AutoCAD ACI palette (255 colors)
 const generateACI = () => {
@@ -112,17 +113,12 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
   const fetchLayers = async (forceFresh = false) => {
     setLoading(true);
     if (!forceFresh) {
-      const cached = localStorage.getItem(cacheKeyLayers);
-      if (cached) {
-        try {
-          const parsed = JSON.parse(cached);
-          setLayers(parsed);
-          setLoading(false);
-          addToast(`Calques de [${activeFile || 'default'}] chargés du cache local !`, "info");
-          return;
-        } catch (e) {
-          console.error("Layer cache reading error", e);
-        }
+      const cached = readCachedJSON<LayerData[]>(cacheKeyLayers);
+      if (Array.isArray(cached) && cached.length > 0) {
+        setLayers(cached);
+        setLoading(false);
+        addToast(`Calques de [${activeFile || 'default'}] chargés du cache local !`, "info");
+        return;
       }
     }
 
@@ -130,7 +126,6 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
       const data = await CADService.fetchLayers();
       if (Array.isArray(data)) {
         setLayers(data);
-        localStorage.setItem(cacheKeyLayers, JSON.stringify(data));
       } else if (data?.error) {
         addToast(`Lecture des calques impossible : ${data.error}`, "error");
       }
@@ -166,12 +161,15 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
     return () => { cancelled = true; };
   }, [activeFile]);
 
-  // Persist layers whenever they change
+  // Persist layers whenever they change (safe against quota errors)
   useEffect(() => {
     if (layers.length > 0) {
-      localStorage.setItem(cacheKeyLayers, JSON.stringify(layers));
+      const write = writeCachedJSON(cacheKeyLayers, layers);
+      if (!write.ok) {
+        addToast(`Cache des calques non enregistré : ${write.error}`, "error");
+      }
     }
-  }, [layers, cacheKeyLayers]);
+  }, [layers, cacheKeyLayers, addToast]);
 
   const filteredAndSortedLayers = useMemo(() => {
     let result = layers.filter(l => l.name.toLowerCase().includes(searchQuery.toLowerCase()));

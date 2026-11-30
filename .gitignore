@@ -18,6 +18,9 @@ __pycache__/
 flask.log
 bridge.log
 
+# Local runtime library state
+library_source/.kjl_collections.json
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

@@ -3,6 +3,7 @@ import React, { useRef, useEffect, useState, useMemo } from 'react';
 import { Maximize2, ZoomIn, ZoomOut, Ruler, RefreshCw, GripVertical, Layers, AlertOctagon, X } from 'lucide-react';
 import { CADService } from '../../bridge';
 import { useToast } from '../ToastContext';
+import { readCachedJSON, writeCachedJSON } from '../../utils/localCache';
 
 interface Point {
   x: number;
@@ -32,19 +33,12 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
   // Real-time synchronization when tab becomes active
   useEffect(() => {
     if (isActive) {
-      const saved = localStorage.getItem(cacheKeyPolyline);
-      if (saved) {
-        try {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed.coords)) {
-            setCoords(parsed.coords);
-            setIsClosed(!!parsed.isClosed);
-            setSyncStatus('none');
-            return;
-          }
-        } catch (e) {
-          console.error("Error reading cached polyline in preview on activate:", e);
-        }
+      const parsed = readCachedJSON<any>(cacheKeyPolyline);
+      if (parsed && Array.isArray(parsed.coords)) {
+        setCoords(parsed.coords);
+        setIsClosed(!!parsed.isClosed);
+        setSyncStatus('none');
+        return;
       }
     }
   }, [isActive, cacheKeyPolyline]);
@@ -140,7 +134,10 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
         activeType: null,
         syncStatus: 'none'
       };
-      localStorage.setItem(cacheKeyPolyline, JSON.stringify(dataToSave));
+      const write = writeCachedJSON(cacheKeyPolyline, dataToSave);
+      if (!write.ok) {
+        addToast(`Cache polyligne non enregistré : ${write.error}`, "error");
+      }
     } catch (e: any) {
       setSyncStatus('none');
       addToast(`Lecture de la polyligne impossible : ${e?.message || String(e)}`, "error");
@@ -148,19 +145,12 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
   };
 
   useEffect(() => {
-    const saved = localStorage.getItem(cacheKeyPolyline);
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed.coords)) {
-          setCoords(parsed.coords);
-          setIsClosed(!!parsed.isClosed);
-          setSyncStatus('none');
-          return;
-        }
-      } catch (e) {
-        console.error("Error reading cached polyline in preview:", e);
-      }
+    const parsed = readCachedJSON<any>(cacheKeyPolyline);
+    if (parsed && Array.isArray(parsed.coords)) {
+      setCoords(parsed.coords);
+      setIsClosed(!!parsed.isClosed);
+      setSyncStatus('none');
+      return;
     }
     fetchData();
   }, [cacheKeyPolyline]);
@@ -536,15 +526,9 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
               const newClosedStatus = !isClosed;
               setIsClosed(newClosedStatus);
               // Save to cache as well to sync across tabs
-              const saved = localStorage.getItem(cacheKeyPolyline);
-              if (saved) {
-                try {
-                  const parsed = JSON.parse(saved);
-                  parsed.isClosed = newClosedStatus;
-                  localStorage.setItem(cacheKeyPolyline, JSON.stringify(parsed));
-                } catch (e) {
-                  console.error(e);
-                }
+              const parsed = readCachedJSON<any>(cacheKeyPolyline);
+              if (parsed) {
+                writeCachedJSON(cacheKeyPolyline, { ...parsed, isClosed: newClosedStatus });
               }
             }}
             className={`w-10 h-5 rounded-full relative transition-all ${isClosed ? 'bg-emerald-500' : 'bg-slate-800'}`}

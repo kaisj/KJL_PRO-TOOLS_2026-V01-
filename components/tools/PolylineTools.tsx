@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { CADService } from '../../bridge';
 import { useToast } from '../ToastContext';
+import { readCachedJSON, writeCachedJSON } from '../../utils/localCache';
 
 interface PolylineToolsProps {
   activeFile?: string;
@@ -87,18 +88,13 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
   // Real-time synchronization when tab becomes active
   useEffect(() => {
     if (isActive) {
-      const saved = localStorage.getItem(cacheKeyPolyline);
-      if (saved) {
-        try {
-          const parsed = JSON.parse(saved);
-          setCoords(Array.isArray(parsed.coords) ? parsed.coords : []);
-          setIsClosed(!!parsed.isClosed);
-          setActiveHandles(Array.isArray(parsed.activeHandles) ? parsed.activeHandles : []);
-          setActiveType(parsed.activeType || null);
-          setSyncStatus(parsed.syncStatus || 'none');
-        } catch (e) {
-          console.error("Polyline cache parse error on activate", e);
-        }
+      const parsed = readCachedJSON<any>(cacheKeyPolyline);
+      if (parsed) {
+        setCoords(Array.isArray(parsed.coords) ? parsed.coords : []);
+        setIsClosed(!!parsed.isClosed);
+        setActiveHandles(Array.isArray(parsed.activeHandles) ? parsed.activeHandles : []);
+        setActiveType(parsed.activeType || null);
+        setSyncStatus(parsed.syncStatus || 'none');
       }
     }
   }, [isActive, cacheKeyPolyline]);
@@ -149,18 +145,13 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
   }, [intersections]);
 
   useEffect(() => {
-    const saved = localStorage.getItem(cacheKeyPolyline);
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        setCoords(Array.isArray(parsed.coords) ? parsed.coords : []);
-        setIsClosed(!!parsed.isClosed);
-        setActiveHandles(Array.isArray(parsed.activeHandles) ? parsed.activeHandles : []);
-        setActiveType(parsed.activeType || null);
-        setSyncStatus(parsed.syncStatus || 'none');
-      } catch (e) {
-        console.error("Polyline cache parse error", e);
-      }
+    const parsed = readCachedJSON<any>(cacheKeyPolyline);
+    if (parsed) {
+      setCoords(Array.isArray(parsed.coords) ? parsed.coords : []);
+      setIsClosed(!!parsed.isClosed);
+      setActiveHandles(Array.isArray(parsed.activeHandles) ? parsed.activeHandles : []);
+      setActiveType(parsed.activeType || null);
+      setSyncStatus(parsed.syncStatus || 'none');
     } else {
       // No cached geometry: start empty. Real coordinates come from AutoCAD
       // (select polyline) or from explicit user input.
@@ -181,8 +172,11 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
       activeType,
       syncStatus
     };
-    localStorage.setItem(cacheKeyPolyline, JSON.stringify(dataToSave));
-  }, [coords, isClosed, activeHandles, activeType, syncStatus, cacheKeyPolyline]);
+    const write = writeCachedJSON(cacheKeyPolyline, dataToSave);
+    if (!write.ok) {
+      addToast(`Cache polyligne non enregistré : ${write.error}`, "error");
+    }
+  }, [coords, isClosed, activeHandles, activeType, syncStatus, cacheKeyPolyline, addToast]);
 
   const [blockName, setBlockName] = useState("PT");
   const [scannedBlocks, setScannedBlocks] = useState<string[]>([]);
