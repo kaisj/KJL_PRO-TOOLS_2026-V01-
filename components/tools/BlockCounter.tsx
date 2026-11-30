@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Search,
   BarChart3,
@@ -68,9 +68,13 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
   });
   const [scanStep, setScanStep] = useState<string>('');
   const [scanTimeMs, setScanTimeMs] = useState<number>(0);
+  const [scanProgress, setScanProgress] = useState<{ processed: number; total: number }>({ processed: 0, total: 0 });
   const [scanError, setScanError] = useState<string | null>(null);
   const [lastScanType, setLastScanType] = useState<ScanSource>('none');
   const [connected, setConnected] = useState(CADHeartbeat.getState().connected);
+  const progressTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const scanStartedAt = useRef<number>(0);
+  const [liveElapsedMs, setLiveElapsedMs] = useState<number>(0);
 
   const cacheKey = useMemo(
     () => `kjl_opt_block_list_${activeFile || 'default'}`,
@@ -82,16 +86,48 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
     [cacheKey, data]
   );
 
-  useEffect(
-    () => CADHeartbeat.subscribe((state) => setConnected(state.connected)),
-    []
-  );
+  useEffect(() => {
+    const unsubscribe = CADHeartbeat.subscribe((state) => setConnected(state.connected));
+    return () => {
+      unsubscribe();
+      if (progressTimer.current) {
+        clearInterval(progressTimer.current);
+        progressTimer.current = null;
+      }
+    };
+  }, []);
+
+  const stopProgressPolling = () => {
+    if (progressTimer.current) {
+      clearInterval(progressTimer.current);
+      progressTimer.current = null;
+    }
+  };
 
   const handleScan = async () => {
+    stopProgressPolling();
     setIsScanning(true);
     setScanError(null);
+    setScanProgress({ processed: 0, total: 0 });
+    setLiveElapsedMs(0);
+    scanStartedAt.current = performance.now();
     setScanStep("Lecture des insertions réelles depuis AutoCAD...");
     const start = performance.now();
+
+    // /api/scan_status is served without COM access, so it stays responsive
+    // while the scan occupies the AutoCAD worker.
+    progressTimer.current = setInterval(() => {
+      setLiveElapsedMs(Math.round(performance.now() - scanStartedAt.current));
+      CADService.getScanStatus()
+        .then((status: any) => {
+          if (status && typeof status.processed === 'number') {
+            setScanProgress({ processed: status.processed, total: status.total || 0 });
+          }
+        })
+        .catch(() => {
+          // Progress is best-effort; the scan result itself carries errors.
+        });
+    }, 1000);
 
     try {
       const result = await CADService.scanBlocks();
@@ -113,12 +149,13 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
       );
     } catch (e: any) {
       const message = e?.message || String(e);
-      setData([]);
+      // Keep the last real results on screen; never replace them with mocks.
       setScanError(message);
       setLastScanType('none');
       setScanTimeMs(0);
       addToast(`Scan impossible : ${message}`, "error");
     } finally {
+      stopProgressPolling();
       setIsScanning(false);
       setScanStep('');
     }
@@ -252,6 +289,25 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
                   <span>En attente d'AutoCAD</span>
                 )}
               </h4>
+              {isScanning && (
+                <div className="mt-2 max-w-md">
+                  <p className="text-[10px] font-black uppercase tracking-wider text-slate-950/70">
+                    {scanProgress.total > 0
+                      ? `${scanProgress.processed} / ${scanProgress.total} insertions (${Math.round(scanProgress.processed / scanProgress.total * 100)} %) · ${(liveElapsedMs / 1000).toFixed(0)} s`
+                      : `Connexion à AutoCAD... ${(liveElapsedMs / 1000).toFixed(0)} s`}
+                  </p>
+                  <div className="h-1.5 mt-1.5 w-full bg-slate-950/10 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-slate-950/70 transition-all duration-500"
+                      style={{
+                        width: scanProgress.total > 0
+                          ? `${Math.min(100, scanProgress.processed / scanProgress.total * 100)}%`
+                          : '8%'
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             <button
@@ -294,8 +350,8 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
         <div className="flex items-start gap-3 bg-red-500/10 border border-red-500/30 text-red-600 dark:text-red-400 rounded-2xl px-5 py-4 text-xs font-bold">
           <AlertCircle size={16} className="shrink-0 mt-0.5" />
           <span>
-            Scan impossible : {scanError}. Aucune donnée récente n'est affichée ; le cache local
-            reste disponible via « Charger le cache ».
+            Scan impossible : {scanError}. Les dernières données réelles restent affichées ; le
+            cache local reste disponible via « Charger le cache ».
           </span>
         </div>
       )}

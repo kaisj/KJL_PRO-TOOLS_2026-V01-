@@ -315,6 +315,17 @@ def api_error(message, status=503):
     return jsonify({"success": False, "error": str(message)}), status
 
 
+@app.errorhandler(Exception)
+def api_unexpected_error(err):
+    """ Always return JSON so the frontend can show a real error instead of a bare HTTP 500. """
+    from werkzeug.exceptions import HTTPException
+
+    if isinstance(err, HTTPException):
+        return jsonify({"success": False, "error": err.description}), err.code
+    traceback.print_exc()
+    return api_error(f"Erreur interne du bridge AutoCAD : {err}", 500)
+
+
 def as_block_reference(entity):
     """
     Early-bound AutoCAD typelibs return a generic IAcadEntity from selection
@@ -344,6 +355,29 @@ WATCHDOG_STATE = {
 }
 
 STATE_LOCK = threading.Lock()
+
+# One scan at a time. With 30k+ block definitions a full COM scan can take
+# minutes; without coalescing, overlapping scans saturate the WSGI thread pool
+# and the frontend never receives a response.
+SCAN_LOCK = threading.Lock()
+SCAN_STATE = {
+    "running": False,
+    "processed": 0,
+    "total": 0,
+    "started_at": 0.0,
+    "last_result": None,
+    "last_error": None,
+}
+
+
+def scan_status_payload():
+    with STATE_LOCK:
+        state = dict(SCAN_STATE)
+    state["elapsed_ms"] = (
+        int((time.time() - state["started_at"]) * 1000) if state["started_at"] else 0
+    )
+    state.pop("last_result", None)
+    return state
 
 
 def read_autocad_state():
@@ -1802,16 +1836,43 @@ def api_update_asset():
 def api_merge_assets():
     return api_error("La fusion d'assets n'est pas implémentée dans ce bridge.", 501)
 
+@app.route('/api/scan_status', methods=['GET', 'POST'])
+def api_scan_status():
+    """ Progress of the running block scan (no COM access, always responsive). """
+    return jsonify(scan_status_payload())
+
+
 @app.route('/api/scan_blocks', methods=['GET', 'POST'])
 def api_scan_blocks():
-    """ Counts real INSERT references using AutoCAD's native selection filter. """
-    blocks = []
+    """
+    Counts real INSERT references using AutoCAD's native selection filter.
+
+    Concurrent scans are rejected explicitly (409) instead of starting another
+    very slow COM traversal or returning stale data as if it were fresh.
+    Progress is published on /api/scan_status while the scan runs.
+    """
+    if not SCAN_LOCK.acquire(blocking=False):
+        return api_error(
+            "Un scan de blocs est déjà en cours dans AutoCAD. Réessayez dans quelques instants.",
+            409,
+        )
+
     try:
         import pythoncom
         import win32com.client
 
+        with STATE_LOCK:
+            SCAN_STATE.update({
+                "running": True,
+                "processed": 0,
+                "total": 0,
+                "started_at": time.time(),
+                "last_error": None,
+            })
+
         with autocad_document() as doc:
             ref_counts = {}
+            block_types = {}
             ss_name = "KJL_BlockScan"
             try:
                 doc.SelectionSets.Item(ss_name).Delete()
@@ -1826,40 +1887,52 @@ def api_scan_blocks():
                     pythoncom.VT_ARRAY | pythoncom.VT_VARIANT, ["INSERT"]
                 )
                 selection.Select(5, None, None, filter_type, filter_data)
-                for i in range(int(selection.Count)):
+                total = int(selection.Count)
+                with STATE_LOCK:
+                    SCAN_STATE["total"] = total
+
+                for i in range(total):
                     entity = as_block_reference(selection.Item(i))
+                    raw_name = str(getattr(entity, "Name", "") or "")
                     name = str(
-                        getattr(entity, "EffectiveName", "") or getattr(entity, "Name", "")
+                        getattr(entity, "EffectiveName", "") or raw_name
                     )
-                    if not name or name.startswith('*'):
-                        continue
-                    ref_counts[name] = ref_counts.get(name, 0) + 1
+                    if name and not name.startswith('*'):
+                        ref_counts[name] = ref_counts.get(name, 0) + 1
+                        # Anonymous *Uxxxxx references are dynamic blocks.
+                        dynamic = raw_name.startswith("*U")
+                        if dynamic or name not in block_types:
+                            block_types[name] = dynamic
+                    if (i + 1) % 100 == 0 or i + 1 == total:
+                        with STATE_LOCK:
+                            SCAN_STATE["processed"] = i + 1
             finally:
                 try:
                     selection.Delete()
                 except Exception:
                     pass
 
-            definitions = {}
-            for block_def in doc.Blocks:
-                name = str(block_def.Name)
-                if name.startswith('*'):
-                    continue
-                definitions[name] = bool(getattr(block_def, "IsDynamicBlock", False))
-            blocks = [
-                {
-                    "name": name,
-                    "count": count,
-                    "type": "Dynamic" if definitions.get(name, False) else "Static",
-                }
-                for name, count in sorted(ref_counts.items())
-                if name in definitions
-            ]
+        blocks = [
+            {
+                "name": name,
+                "count": count,
+                "type": "Dynamic" if block_types.get(name, False) else "Static",
+            }
+            for name, count in sorted(ref_counts.items())
+        ]
+        with STATE_LOCK:
+            SCAN_STATE["last_result"] = blocks
+            WATCHDOG_STATE["last_scanned_blocks"] = list(blocks)
+        return jsonify(blocks)
     except Exception as err:
-        return api_error(f"Comptage des blocs impossible : {err}")
-    with STATE_LOCK:
-        WATCHDOG_STATE["last_scanned_blocks"] = list(blocks)
-    return jsonify(blocks)
+        message = f"Comptage des blocs impossible : {err}"
+        with STATE_LOCK:
+            SCAN_STATE["last_error"] = message
+        return api_error(message)
+    finally:
+        with STATE_LOCK:
+            SCAN_STATE["running"] = False
+        SCAN_LOCK.release()
 
 @app.route('/api/export_to_excel', methods=['GET', 'POST'])
 def api_export_to_excel():
@@ -2468,7 +2541,9 @@ def main():
         
     if has_waitress:
         print(" [*] Launching via production-ready Waitress WSGI Server (reloader-free)...")
-        serve(app, host="0.0.0.0", port=5000, threads=6)
+        # Extra threads keep /api/watchdog and /api/scan_status responsive
+        # while a long COM scan occupies one worker.
+        serve(app, host="0.0.0.0", port=5000, threads=16)
     else:
         print(" [!] Waitress package is missing. Falling back to default Flask dev runner.")
         # Run server locally on standard port 5000

@@ -23,25 +23,41 @@ function describeNetworkError(err: unknown): string {
  * Issues an API request to the real Flask/AutoCAD bridge.
  * Never fabricates a response: a missing backend is an explicit error.
  */
-async function requestAPI(endpoint: string, payload: any = {}): Promise<any> {
+async function requestAPI(
+  endpoint: string,
+  payload: any = {},
+  timeoutMs: number = 120000
+): Promise<any> {
   const url = `${FLASK_HOST}/api/${endpoint}`;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   let response: Response;
   try {
     response = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(payload),
+      signal: controller.signal
     });
   } catch (err) {
     throw new Error(
       `Serveur AutoCAD local introuvable (${FLASK_HOST || 'origine locale'}) : ${describeNetworkError(err)}`
     );
+  } finally {
+    clearTimeout(timeoutId);
   }
 
   if (!response.ok) {
     let detail = '';
     try {
-      detail = (await response.text()).slice(0, 400);
+      const raw = await response.text();
+      try {
+        const parsed = JSON.parse(raw);
+        detail = parsed?.error || parsed?.message || raw;
+      } catch {
+        detail = raw;
+      }
+      detail = String(detail).slice(0, 400);
     } catch {
       // Keep the HTTP status even if the body cannot be read.
     }
@@ -347,7 +363,11 @@ export const CADService = {
 
   // Block Counting
   async scanBlocks() {
-    return requestAPI("scan_blocks", {});
+    // A full AutoCAD scan can take several minutes on dense drawings.
+    return requestAPI("scan_blocks", {}, 300000);
+  },
+  async getScanStatus() {
+    return requestAPI("scan_status", {}, 5000);
   },
   async exportToExcel(data: any) {
     return requestAPI("export_to_excel", { data });
