@@ -40,7 +40,7 @@ def print_banner():
     print(f" [*] Operating System : {platform.system()} ({platform.release()})")
     print(f" [*] Python Executable: {sys.executable}")
     print(f" [*] Workspace Root  : {os.getcwd()}")
-    print(" [*] Watchdog Status  : ACTIVATED & SECURED (3s Poll Rate)")
+    print(" [*] Watchdog Status  : ACTIVATED & SECURED (250ms Active Poll, 20s Grace)")
     print("=" * 70 + "\n")
 
 # =========================================================================
@@ -397,6 +397,7 @@ WATCHDOG_STATE = {
     "document_path": "",
     "active_layer": "",
     "selection_count": 0,
+    "open_documents": [],
     "last_healthy_heartbeat": "",
     "error_log": "AutoCAD non encore vérifié.",
     "last_scanned_blocks": [],
@@ -405,6 +406,10 @@ WATCHDOG_STATE = {
 }
 
 STATE_LOCK = threading.Lock()
+WATCHDOG_POLL_INTERVAL_SECONDS = 0.25
+WATCHDOG_FULL_REFRESH_INTERVAL_SECONDS = 2.0
+WATCHDOG_FAILURE_GRACE_SECONDS = 20.0
+WATCHDOG_STOP_EVENT = threading.Event()
 
 # One scan at a time. With 30k+ block definitions a full COM scan can take
 # minutes; without coalescing, overlapping scans saturate the WSGI thread pool
@@ -452,8 +457,78 @@ def definition_scan_status_payload():
     return state
 
 
+def read_open_autocad_documents(acad, active_doc):
+    """Returns the open drawings from the same AutoCAD instance and flags its active drawing."""
+    documents = acad.Documents
+    count = int(documents.Count)
+    start_index = 0
+    if count:
+        try:
+            documents.Item(0)
+        except Exception:
+            documents.Item(1)
+            start_index = 1
+
+    active_name = str(active_doc.Name)
+    active_path = str(getattr(active_doc, "FullName", "") or "")
+    active_path_key = os.path.normcase(os.path.normpath(active_path)) if active_path else ""
+    open_documents = []
+    for index in range(count):
+        item = documents.Item(index + start_index)
+        name = str(item.Name)
+        path = str(getattr(item, "FullName", "") or "")
+        path_key = os.path.normcase(os.path.normpath(path)) if path else ""
+        is_active = path_key == active_path_key if active_path_key else name == active_name
+        open_documents.append({
+            "name": name,
+            "path": path,
+            "is_active": is_active,
+        })
+
+    if not any(item["is_active"] for item in open_documents):
+        open_documents.append({
+            "name": active_name,
+            "path": active_path,
+            "is_active": True,
+        })
+    return open_documents
+
+
+def read_active_autocad_identity():
+    """Reads only the current AutoCAD document identity for fast tab synchronization."""
+    if platform.system() != "Windows":
+        raise RuntimeError("win32com n'est disponible que sous Windows.")
+
+    import gc
+    import pythoncom
+    import win32com.client
+
+    pythoncom.CoInitialize()
+    acad = None
+    active_doc = None
+    try:
+        with CAD_COM_LOCK:
+            acad = win32com.client.GetActiveObject("AutoCAD.Application")
+            try:
+                active_doc = acad.ActiveDocument
+            except Exception as err:
+                raise RuntimeError(
+                    "Aucun dessin AutoCAD actif (ou AutoCAD momentanément occupé)."
+                ) from err
+            return {
+                "connected": True,
+                "active_document": str(active_doc.Name),
+                "document_path": str(getattr(active_doc, "FullName", "") or ""),
+            }
+    finally:
+        active_doc = None
+        acad = None
+        gc.collect()
+        pythoncom.CoUninitialize()
+
+
 def read_autocad_state():
-    """ Reads the real active AutoCAD document through COM, or raises. """
+    """ Reads the real active AutoCAD document and open drawings through COM. """
     if platform.system() != "Windows":
         raise RuntimeError("win32com n'est disponible que sous Windows.")
 
@@ -481,12 +556,16 @@ def read_autocad_state():
                 selection_count = int(active_doc.ActiveSelectionSet.Count)
             except Exception:
                 selection_count = 0
+            active_name = str(active_doc.Name)
+            active_path = str(getattr(active_doc, "FullName", "") or "")
+            open_documents = read_open_autocad_documents(acad, active_doc)
             return {
                 "connected": True,
-                "active_document": str(active_doc.Name),
-                "document_path": str(active_doc.FullName),
+                "active_document": active_name,
+                "document_path": active_path,
                 "active_layer": str(active_layer),
                 "selection_count": selection_count,
+                "open_documents": open_documents,
             }
     finally:
         active_doc = None
@@ -498,28 +577,61 @@ def read_autocad_state():
 def win32_autocad_monitor_thread():
     """ Polls real AutoCAD state; never emulates a connected CAD session. """
     global WATCHDOG_STATE
-    while True:
+    last_healthy_at = None
+    last_full_refresh_at = 0.0
+    while not WATCHDOG_STOP_EVENT.is_set():
         timestamp = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
         try:
-            state = read_autocad_state()
+            identity = read_active_autocad_identity()
+            now = time.monotonic()
+            with STATE_LOCK:
+                active_document_changed = (
+                    not WATCHDOG_STATE.get("connected")
+                    or identity["active_document"] != WATCHDOG_STATE.get("active_document")
+                    or identity["document_path"] != WATCHDOG_STATE.get("document_path")
+                )
+            if (
+                active_document_changed
+                or now - last_full_refresh_at >= WATCHDOG_FULL_REFRESH_INTERVAL_SECONDS
+            ):
+                state = read_autocad_state()
+                last_full_refresh_at = time.monotonic()
+            else:
+                state = identity
+
+            last_healthy_at = time.monotonic()
             state.update({
                 "last_healthy_heartbeat": timestamp,
                 "error_log": "",
             })
         except Exception as err:
-            state = {
-                "connected": False,
-                "active_document": "",
-                "document_path": "",
-                "active_layer": "",
-                "selection_count": 0,
-                "last_healthy_heartbeat": "",
-                "error_log": com_error_hint(f"AutoCAD injoignable : {err}"),
-            }
-
-        with STATE_LOCK:
-            WATCHDOG_STATE.update(state)
-        time.sleep(3.0)
+            error_message = com_error_hint(f"AutoCAD injoignable : {err}")
+            with STATE_LOCK:
+                grace_elapsed = (
+                    last_healthy_at is None
+                    or time.monotonic() - last_healthy_at >= WATCHDOG_FAILURE_GRACE_SECONDS
+                )
+                if grace_elapsed:
+                    was_connected = WATCHDOG_STATE.get("connected") is True
+                    previous_error = WATCHDOG_STATE.get("error_log", "")
+                    keep_previous_error = (
+                        not was_connected
+                        and previous_error
+                        and previous_error != "AutoCAD non encore vérifié."
+                    )
+                    WATCHDOG_STATE.update({
+                        "connected": False,
+                        "active_document": "",
+                        "document_path": "",
+                        "active_layer": "",
+                        "selection_count": 0,
+                        "open_documents": [],
+                        "error_log": previous_error if keep_previous_error else error_message,
+                    })
+        else:
+            with STATE_LOCK:
+                WATCHDOG_STATE.update(state)
+        WATCHDOG_STOP_EVENT.wait(WATCHDOG_POLL_INTERVAL_SECONDS)
 
 # Spawn watchdog thread immediately as a daemon
 watchdog_daemon = threading.Thread(target=win32_autocad_monitor_thread, daemon=True)
@@ -546,7 +658,7 @@ def health_endpoint():
 def watchdog_endpoint():
     """ Watchdog live stats endpoint """
     with STATE_LOCK:
-        return jsonify(WATCHDOG_STATE)
+        return jsonify(dict(WATCHDOG_STATE))
 
 @app.route('/api/get_library_assets', methods=['GET', 'POST'])
 def api_get_library_assets():
@@ -2662,20 +2774,9 @@ def api_get_block_insertion_points():
 
 @app.route('/api/get_open_documents', methods=['GET', 'POST'])
 def api_get_open_documents():
-    """ Lists the documents really open in the running AutoCAD session. """
-    try:
-        with autocad_document() as doc:
-            acad = doc.Application
-            documents = []
-            for i in range(int(acad.Documents.Count)):
-                item = acad.Documents.Item(i)
-                documents.append({
-                    "name": str(item.Name),
-                    "path": str(getattr(item, "FullName", "") or "")
-                })
-            return jsonify(documents)
-    except Exception as err:
-        return api_error(f"Liste des dessins ouverts impossible : {err}")
+    """ Returns the document list captured with the watchdog's active-document state. """
+    with STATE_LOCK:
+        return jsonify(list(WATCHDOG_STATE.get("open_documents") or []))
 
 
 @app.route('/api/activate_document', methods=['GET', 'POST'])
@@ -2687,11 +2788,74 @@ def api_activate_document():
     try:
         with autocad_document() as doc:
             acad = doc.Application
-            for i in range(int(acad.Documents.Count)):
-                item = acad.Documents.Item(i)
-                if target in (str(item.Name), str(getattr(item, "FullName", "") or "")):
-                    item.Activate()
-                    return jsonify({"success": True, "active_document": str(item.Name)})
+            documents = acad.Documents
+            count = int(documents.Count)
+            start_index = 0
+            if count:
+                try:
+                    documents.Item(0)
+                except Exception:
+                    documents.Item(1)
+                    start_index = 1
+            for i in range(count):
+                item = documents.Item(i + start_index)
+                item_name = str(item.Name)
+                item_path = str(getattr(item, "FullName", "") or "")
+                target_matches = target == item_name or (
+                    bool(item_path)
+                    and os.path.normcase(os.path.normpath(target))
+                    == os.path.normcase(os.path.normpath(item_path))
+                )
+                if not target_matches:
+                    continue
+
+                item.Activate()
+                active_doc = acad.ActiveDocument
+                target_is_active = False
+                for _ in range(10):
+                    active_name = str(active_doc.Name)
+                    active_path = str(getattr(active_doc, "FullName", "") or "")
+                    target_is_active = (
+                        os.path.normcase(os.path.normpath(active_path))
+                        == os.path.normcase(os.path.normpath(item_path))
+                        if item_path
+                        else active_name.casefold() == item_name.casefold()
+                    )
+                    if target_is_active:
+                        break
+                    time.sleep(0.1)
+                    active_doc = acad.ActiveDocument
+                if not target_is_active:
+                    return api_error(
+                        f"AutoCAD n'a pas confirmé l'activation de « {item_name} ».",
+                        409,
+                    )
+
+                try:
+                    active_layer = str(active_doc.ActiveLayer.Name)
+                except Exception:
+                    active_layer = ""
+                try:
+                    selection_count = int(active_doc.ActiveSelectionSet.Count)
+                except Exception:
+                    selection_count = 0
+                open_documents = read_open_autocad_documents(acad, active_doc)
+                with STATE_LOCK:
+                    WATCHDOG_STATE.update({
+                        "connected": True,
+                        "active_document": active_name,
+                        "document_path": active_path,
+                        "active_layer": active_layer,
+                        "selection_count": selection_count,
+                        "open_documents": open_documents,
+                        "last_healthy_heartbeat": datetime.now().strftime("%d/%m/%Y %H:%M:%S"),
+                        "error_log": "",
+                    })
+                return jsonify({
+                    "success": True,
+                    "active_document": active_name,
+                    "document_path": active_path,
+                })
     except Exception as err:
         return api_error(f"Activation du dessin impossible : {err}")
     return api_error(f"Dessin ouvert introuvable : {target}", 404)
@@ -3171,21 +3335,14 @@ def api_export_blocks_xlsx():
 
 @app.route('/api/export_counter_xlsx', methods=['GET', 'POST'])
 def api_export_counter_xlsx():
-    """ Writes the Block Counter results to an explicitly chosen .xlsx file. """
+    """ Builds the Block Counter workbook and returns it as a downloadable file. """
     req_data = request.json or {}
     rows = req_data.get("rows") or []
-    save_path = str(req_data.get("savePath") or "").strip()
     if not isinstance(rows, list):
         return api_error("Données de comptage invalides.", 400)
-    if not save_path:
-        return api_error("Aucun emplacement d'enregistrement fourni.", 400)
-    if not save_path.lower().endswith(".xlsx"):
-        return api_error("Le fichier doit porter l'extension .xlsx.", 400)
-    parent = os.path.dirname(os.path.abspath(save_path))
-    if not os.path.isdir(parent):
-        return api_error(f"Dossier d'enregistrement introuvable : {parent}", 400)
 
     try:
+        from io import BytesIO
         from openpyxl import Workbook
         from openpyxl.styles import Font
         from openpyxl.utils import get_column_letter
@@ -3229,13 +3386,19 @@ def api_export_counter_xlsx():
         for cell in summary["A"]:
             cell.font = Font(bold=True)
 
-        workbook.save(save_path)
-        return jsonify({
-            "success": True,
-            "path": save_path,
-            "rows": sheet.max_row - 1,
-            "instances": total,
-        })
+        output = BytesIO()
+        workbook.save(output)
+        output.seek(0)
+        safe_name = os.path.splitext(os.path.basename(
+            str(req_data.get("activeFile") or "blocs")
+        ))[0]
+        safe_name = "".join(char if char.isalnum() or char in "-_" else "_" for char in safe_name)[:60]
+        return send_file(
+            output,
+            mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            as_attachment=True,
+            download_name=f"{safe_name or 'blocs'}_comptage_blocs.xlsx",
+        )
     except Exception as err:
         return api_error(f"Export XLSX du comptage impossible : {err}")
 

@@ -71,6 +71,50 @@ async function requestAPI(
   }
 }
 
+async function requestFileAPI(
+  endpoint: string,
+  payload: any = {},
+  timeoutMs: number = 120000
+): Promise<Blob> {
+  const url = `${FLASK_HOST}/api/${endpoint}`;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: controller.signal
+    });
+  } catch (err) {
+    throw new Error(
+      `Serveur AutoCAD local introuvable (${FLASK_HOST || 'origine locale'}) : ${describeNetworkError(err)}`
+    );
+  } finally {
+    clearTimeout(timeoutId);
+  }
+
+  if (!response.ok) {
+    let detail = '';
+    try {
+      const raw = await response.text();
+      try {
+        const parsed = JSON.parse(raw);
+        detail = parsed?.error || parsed?.message || raw;
+      } catch {
+        detail = raw;
+      }
+      detail = String(detail).slice(0, 400);
+    } catch {
+      // Keep the HTTP status even if the body cannot be read.
+    }
+    throw new Error(`API '${endpoint}' : HTTP ${response.status}${detail ? ` — ${detail}` : ''}`);
+  }
+
+  return response.blob();
+}
+
 export interface HeartbeatState {
   connected: boolean;
   status: 'connected' | 'disconnected' | 'reconnecting' | 'error';
@@ -78,14 +122,23 @@ export interface HeartbeatState {
   document_path: string;
   active_layer: string;
   selection_count: number;
+  open_documents: OpenDrawing[];
   error: string | null;
   lastSuccess: Date | null;
   retryCount: number;
 }
 
+export interface OpenDrawing {
+  name: string;
+  path: string;
+  is_active: boolean;
+}
+
 export type HeartbeatCallback = (state: HeartbeatState) => void;
 
 class CADHeartbeatClass {
+  private static readonly FAILURE_GRACE_MS = 20000;
+
   private state: HeartbeatState = {
     connected: false,
     status: 'disconnected',
@@ -93,16 +146,19 @@ class CADHeartbeatClass {
     document_path: '',
     active_layer: '',
     selection_count: 0,
+    open_documents: [],
     error: null,
     lastSuccess: null,
     retryCount: 0
   };
 
   private subscribers: Set<HeartbeatCallback> = new Set();
-  private intervalId: any = null;
+  private pollTimer: ReturnType<typeof setTimeout> | null = null;
+  private checkPromise: Promise<HeartbeatState> | null = null;
   private isRunning: boolean = false;
-  private pollInterval: number = 3000;
-  private maxRetries: number = 2;
+  private pollGeneration: number = 0;
+  private pollInterval: number = 250;
+  private maxRetries: number = 4;
 
   public subscribe(cb: HeartbeatCallback): () => void {
     this.subscribers.add(cb);
@@ -118,9 +174,17 @@ class CADHeartbeatClass {
   }
 
   public async checkOnce(): Promise<HeartbeatState> {
+    if (this.checkPromise) return this.checkPromise;
+    this.checkPromise = this.performCheck().finally(() => {
+      this.checkPromise = null;
+    });
+    return this.checkPromise;
+  }
+
+  private async performCheck(): Promise<HeartbeatState> {
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 2000);
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
       let res: Response;
       try {
         res = await fetch(`${FLASK_HOST}/api/watchdog`, {
@@ -140,6 +204,15 @@ class CADHeartbeatClass {
       const backendError = typeof data.error_log === 'string' && data.error_log.trim()
         ? data.error_log.trim()
         : null;
+      const openDocuments: OpenDrawing[] = Array.isArray(data.open_documents)
+        ? data.open_documents
+          .filter((item: any) => item && typeof item.name === 'string')
+          .map((item: any) => ({
+            name: item.name,
+            path: typeof item.path === 'string' ? item.path : '',
+            is_active: item.is_active === true
+          }))
+        : [];
 
       this.state = {
         connected,
@@ -148,9 +221,10 @@ class CADHeartbeatClass {
         document_path: connected ? documentPath : '',
         active_layer: connected ? (data.active_layer || '0') : '',
         selection_count: connected && typeof data.selection_count === 'number' ? data.selection_count : 0,
+        open_documents: connected ? openDocuments : [],
         error: connected ? null : (backendError || 'AutoCAD n’est pas joignable.'),
         lastSuccess: connected ? new Date() : this.state.lastSuccess,
-        retryCount: connected ? 0 : this.state.retryCount + 1
+        retryCount: connected ? 0 : Math.min(this.state.retryCount + 1, this.maxRetries)
       };
     } catch (err: any) {
       this.handleFailure(err);
@@ -162,59 +236,57 @@ class CADHeartbeatClass {
 
   private handleFailure(err: any) {
     const errorMsg = err instanceof Error ? err.message : String(err);
+    const withinGracePeriod = this.state.connected
+      && this.state.lastSuccess !== null
+      && Date.now() - this.state.lastSuccess.getTime() < CADHeartbeatClass.FAILURE_GRACE_MS;
+    const retryCount = Math.min(this.state.retryCount + 1, this.maxRetries);
+
     this.state = {
-      connected: false,
-      status: this.state.retryCount + 1 >= this.maxRetries ? 'error' : 'reconnecting',
-      active_document: '',
-      document_path: '',
-      active_layer: '',
-      selection_count: 0,
-      error: `Serveur AutoCAD indisponible : ${errorMsg}`,
+      ...this.state,
+      connected: withinGracePeriod,
+      status: withinGracePeriod || retryCount < this.maxRetries ? 'reconnecting' : 'error',
+      active_document: withinGracePeriod ? this.state.active_document : '',
+      document_path: withinGracePeriod ? this.state.document_path : '',
+      active_layer: withinGracePeriod ? this.state.active_layer : '',
+      selection_count: withinGracePeriod ? this.state.selection_count : 0,
+      open_documents: withinGracePeriod ? this.state.open_documents : [],
+      error: withinGracePeriod ? null : `Serveur AutoCAD indisponible : ${errorMsg}`,
       lastSuccess: this.state.lastSuccess,
-      retryCount: this.state.retryCount + 1
+      retryCount
     };
   }
 
-  public start(intervalMs: number = 3000) {
+  public start(intervalMs: number = 250) {
     if (this.isRunning) return;
-    this.pollInterval = intervalMs;
+    this.pollInterval = Math.max(250, intervalMs);
     this.isRunning = true;
+    const generation = ++this.pollGeneration;
 
-    this.checkOnce();
-
-    this.intervalId = setInterval(() => {
-      this.checkOnce();
-    }, this.pollInterval);
+    const poll = () => {
+      this.checkOnce().finally(() => {
+        if (this.isRunning && this.pollGeneration === generation) {
+          this.pollTimer = setTimeout(poll, this.pollInterval);
+        }
+      });
+    };
+    poll();
   }
 
   public stop() {
-    if (this.intervalId) {
-      clearInterval(this.intervalId);
-      this.intervalId = null;
+    if (this.pollTimer) {
+      clearTimeout(this.pollTimer);
+      this.pollTimer = null;
     }
     this.isRunning = false;
+    this.pollGeneration += 1;
   }
 
   public async forceReconnect(): Promise<HeartbeatState> {
     this.state.retryCount = 0;
     this.state.status = 'reconnecting';
     this.emit();
-    return await this.checkOnce();
-  }
-
-  public forceDisconnect() {
-    this.state = {
-      connected: false,
-      status: 'disconnected',
-      active_document: '',
-      document_path: '',
-      active_layer: '',
-      selection_count: 0,
-      error: 'Déconnexion manuelle.',
-      lastSuccess: null,
-      retryCount: 0
-    };
-    this.emit();
+    if (this.checkPromise) await this.checkPromise;
+    return this.checkOnce();
   }
 
   public getState(): HeartbeatState {
@@ -372,8 +444,8 @@ export const CADService = {
   async exportToExcel(data: any) {
     return requestAPI("export_to_excel", { data });
   },
-  async exportCounterXlsx(rows: any[], savePath: string, activeFile?: string) {
-    return requestAPI("export_counter_xlsx", { rows, savePath, activeFile }, 120000);
+  async exportCounterXlsx(rows: any[], activeFile?: string) {
+    return requestFileAPI("export_counter_xlsx", { rows, activeFile }, 120000);
   },
   async runBlockCountSelection() {
     return requestAPI("run_block_count_selection", {});

@@ -24,28 +24,6 @@ vite.on('error', (err) => {
 const pythonCmd = process.platform === 'win32' ? 'python' : 'python3';
 const logStream = fs.createWriteStream('./flask.log', { flags: 'a' });
 
-try {
-  const { execSync } = await import('child_process');
-  if (process.platform === 'win32') {
-    // Free port 5000 from stale/foreign bridges (e.g. an old backend_api.py).
-    // Without this, Flask fails to bind and the frontend receives 404s.
-    const out = execSync('netstat -ano -p tcp', { encoding: 'utf8' });
-    const pids = new Set();
-    for (const line of out.split('\n')) {
-      if (!/127\.0\.0\.1:5000\s+.*LISTENING/i.test(line) &&
-          !/0\.0\.0\.0:5000\s+.*LISTENING/i.test(line)) continue;
-      const pid = line.trim().split(/\s+/).pop();
-      if (pid && /^\d+$/.test(pid) && pid !== String(process.pid)) pids.add(pid);
-    }
-    for (const pid of pids) {
-      try { execSync(`taskkill /PID ${pid} /F /T`, { stdio: 'ignore' }); } catch (e) {}
-    }
-    if (pids.size) console.log(`[Flask] Libéré le port 5000 (PID: ${[...pids].join(', ')})`);
-  } else {
-    execSync('pkill -f "python.*main_interface.py" || true', { stdio: 'ignore' });
-  }
-} catch (e) {}
-
 function launchFlask() {
 
   console.log(`[Flask] Spawning Python CAD bridge: ${pythonCmd} -u main_interface.py`);

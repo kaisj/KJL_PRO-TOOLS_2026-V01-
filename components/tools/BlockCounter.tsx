@@ -33,6 +33,26 @@ interface BlockCounterProps {
   activeFile?: string;
 }
 
+interface SaveFileHandle {
+  name: string;
+  createWritable(): Promise<{
+    write(data: Blob): Promise<void>;
+    close(): Promise<void>;
+  }>;
+}
+
+interface SaveFilePickerOptions {
+  suggestedName: string;
+  types: Array<{
+    description: string;
+    accept: Record<string, string[]>;
+  }>;
+}
+
+type WindowWithSavePicker = Window & {
+  showSaveFilePicker?: (options: SaveFilePickerOptions) => Promise<SaveFileHandle>;
+};
+
 function normalizeRows(value: unknown): BlockRow[] {
   if (!Array.isArray(value)) return [];
   const byName = new Map<string, BlockRow>();
@@ -218,28 +238,44 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
   const handleExport = async () => {
     if (filteredAndSortedData.length === 0) return;
     setIsExporting(true);
+    const safeBase = (activeFile || 'blocs').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60);
+    const filename = `${safeBase}_comptage_blocs.xlsx`;
+    const savePicker = (window as WindowWithSavePicker).showSaveFilePicker;
+
     try {
-      // Native "Save as" dialog: the file is never written to an arbitrary path.
-      const safeBase = (activeFile || 'blocs').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60);
-      const choice = await CADService.chooseSavePath(
-        `${safeBase}_comptage_blocs.xlsx`,
-        "Enregistrer le comptage des blocs"
-      );
-      if (choice?.cancelled || !choice?.path) {
+      const fileHandle = savePicker
+        ? savePicker.call(window, {
+            suggestedName: filename,
+            types: [{
+              description: "Classeur Excel",
+              accept: { "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"] }
+            }]
+          })
+        : null;
+
+      const selectedFile = fileHandle ? await fileHandle : null;
+      const workbook = await CADService.exportCounterXlsx(filteredAndSortedData, activeFile);
+      if (selectedFile) {
+        const writable = await selectedFile.createWritable();
+        await writable.write(workbook);
+        await writable.close();
+        addToast(`Export XLSX enregistré : ${selectedFile.name || filename}`, "success");
+      } else {
+        const downloadUrl = URL.createObjectURL(workbook);
+        const anchor = document.createElement('a');
+        anchor.href = downloadUrl;
+        anchor.download = filename;
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
+        addToast(`Export XLSX téléchargé : ${filename}`, "success");
+      }
+    } catch (e: any) {
+      if (e?.name === 'AbortError') {
         addToast("Export annulé : aucun fichier enregistré.", "info");
         return;
       }
-      const res = await CADService.exportCounterXlsx(
-        filteredAndSortedData,
-        choice.path,
-        activeFile
-      );
-      if (res?.success) {
-        addToast(`Export XLSX enregistré : ${res.path}`, "success");
-      } else {
-        addToast(`Export XLSX impossible : ${res?.error || 'réponse inattendue du serveur'}`, "error");
-      }
-    } catch (e: any) {
       addToast(`Export XLSX impossible : ${e?.message || String(e)}`, "error");
     } finally {
       setIsExporting(false);
@@ -403,7 +439,7 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
           className="px-8 py-3.5 bg-slate-900 dark:bg-emerald-500 text-white dark:text-slate-950 rounded-2xl font-black text-[11px] uppercase tracking-widest transition-all shadow-xl active:scale-95 flex items-center gap-3 w-full md:w-auto justify-center disabled:opacity-50"
         >
           {isExporting ? <Loader2 size={18} className="animate-spin" /> : <FileSpreadsheet size={18} />}
-          Export XLSX
+          {isExporting ? "Préparation XLSX..." : "Export XLSX"}
         </button>
       </div>
 
