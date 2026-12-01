@@ -345,15 +345,6 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
     }
   };
 
-  // Synchronize AutoCAD blocks/styles in real-time when the tab becomes active
-  useEffect(() => {
-    if (isActive) {
-      refreshScannedBlocks();
-      refreshMLeaderStyles();
-      refreshDimStyles();
-    }
-  }, [isActive]);
-
   useEffect(() => {
     if (isLiveModeEnabled && activeHandles.length > 0 && activeType) {
       const config = {

@@ -12,10 +12,13 @@ import {
   Target,
   Zap,
   Timer,
-  Activity
+  Activity,
+  Paintbrush,
+  Eraser
 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, ResponsiveContainer, Cell } from 'recharts';
 import { CADService, CADHeartbeat } from '../../bridge';
+import { aciHex } from '../../utils/blockHighlightColors';
 import { useToast } from '../ToastContext';
 import { readCachedJSON, writeCachedJSON } from '../../utils/localCache';
 
@@ -27,6 +30,19 @@ interface BlockRow {
   name: string;
   count: number;
   type: 'Static' | 'Dynamic';
+}
+
+interface HighlightInfo {
+  names: string[];
+  framed: number;
+  colors: Record<string, number>;
+  skipped: number;
+  hatchCreated: number;
+  hatchSkipped: number;
+  truncated: boolean;
+  unmanagedExisting: number;
+  errors: string[];
+  layer: string;
 }
 
 interface BlockCounterProps {
@@ -91,6 +107,13 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
   const [scanProgress, setScanProgress] = useState<{ processed: number; total: number }>({ processed: 0, total: 0 });
   const [scanError, setScanError] = useState<string | null>(null);
   const [lastScanType, setLastScanType] = useState<ScanSource>('none');
+  const [lastScanDocument, setLastScanDocument] = useState('');
+  const [selectedBlockNames, setSelectedBlockNames] = useState<string[]>([]);
+  const [isHighlighting, setIsHighlighting] = useState(false);
+  const [highlightInfo, setHighlightInfo] = useState<HighlightInfo | null>(null);
+  const [paddingPercent, setPaddingPercent] = useState(5);
+  const [transparency, setTransparency] = useState(65);
+  const [fillHatch, setFillHatch] = useState(true);
   const [connected, setConnected] = useState(CADHeartbeat.getState().connected);
   const progressTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const scanStartedAt = useRef<number>(0);
@@ -125,6 +148,10 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
   };
 
   const handleScan = async () => {
+    if (!activeFile) {
+      addToast('Aucun dessin AutoCAD actif à analyser.', 'info');
+      return;
+    }
     stopProgressPolling();
     setIsScanning(true);
     setScanError(null);
@@ -156,6 +183,8 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
         throw new Error("réponse inattendue du serveur AutoCAD");
       }
       setData(rows);
+      setSelectedBlockNames((current) => current.filter((name) => rows.some((item) => item.name === name)));
+      setLastScanDocument(activeFile);
       const write = writeCachedJSON(cacheKey, rows);
       if (!write.ok) {
         addToast(`Scan terminé mais cache local non enregistré : ${write.error}`, "error");
@@ -172,6 +201,7 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
       // Keep the last real results on screen; never replace them with mocks.
       setScanError(message);
       setLastScanType('none');
+      setLastScanDocument('');
       setScanTimeMs(0);
       addToast(`Scan impossible : ${message}`, "error");
     } finally {
@@ -190,6 +220,8 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
     setData(cached);
     setScanError(null);
     setLastScanType('cache');
+    setLastScanDocument('');
+    setSelectedBlockNames([]);
     setScanTimeMs(0);
     addToast(
       `Cache local chargé (${cached.length} blocs) — données non synchronisées avec AutoCAD.`,
@@ -197,10 +229,24 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
     );
   };
 
-  // Always scan the live drawing when the tab opens or the active drawing changes.
+  // Drawing changes reset the view; live scans are started only by the Scan button.
   useEffect(() => {
-    handleScan();
+    stopProgressPolling();
+    setData([]);
+    setScanError(null);
+    setLastScanType('none');
+    setLastScanDocument('');
+    setSelectedBlockNames([]);
+    setHighlightInfo(null);
+    setIsScanning(false);
+    setScanTimeMs(0);
   }, [activeFile, cacheKey]);
+
+  useEffect(() => {
+    setSelectedBlockNames([]);
+    setHighlightInfo(null);
+    setLastScanDocument('');
+  }, [activeFile]);
 
   const matchesWildcard = (text: string, pattern: string) => {
     if (!pattern) return true;
@@ -299,6 +345,123 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
     .sort((a, b) => b.count - a.count)
     .slice(0, 8);
 
+  const filteredNames = filteredAndSortedData.map((item) => item.name);
+  const allFilteredSelected =
+    filteredNames.length > 0 && filteredNames.every((name) => selectedBlockNames.includes(name));
+  const canHighlight =
+    connected &&
+    !isScanning &&
+    !isHighlighting &&
+    lastScanType === 'fresh' &&
+    lastScanDocument === activeFile &&
+    Boolean(activeFile);
+
+  const toggleFilteredSelection = (checked: boolean) => {
+    const filteredNameSet = new Set(filteredNames);
+    setSelectedBlockNames((current) => {
+      if (checked) return [...new Set([...current, ...filteredNames])];
+      return current.filter((name) => !filteredNameSet.has(name));
+    });
+  };
+
+  const handleHighlight = async (mode: 'filtered' | 'selected') => {
+    if (!canHighlight) {
+      addToast(
+        'Effectuez un scan AutoCAD récent du dessin actif avant de lancer la mise en évidence.',
+        'error'
+      );
+      return;
+    }
+
+    const names = mode === 'filtered'
+      ? filteredNames
+      : selectedBlockNames.filter((name) => data.some((item) => item.name === name));
+    if (names.length === 0) {
+      addToast(
+        mode === 'filtered'
+          ? 'Aucun type de bloc ne correspond aux filtres actuels.'
+          : 'Sélectionnez au moins une ligne de bloc.',
+        'info'
+      );
+      return;
+    }
+
+    setIsHighlighting(true);
+    try {
+      const result = await CADService.highlightBlocks(names, {
+        expectedDocument: activeFile,
+        paddingPercent,
+        transparency,
+        fillHatch
+      });
+      if (!result?.success) {
+        throw new Error(result?.error || 'Réponse inattendue du bridge AutoCAD.');
+      }
+
+      const nextInfo: HighlightInfo = {
+        names,
+        framed: Number(result.framed) || 0,
+        colors: result.colors || {},
+        skipped: Number(result.skipped) || 0,
+        hatchCreated: Number(result.hatchCreated) || 0,
+        hatchSkipped: Number(result.hatchSkipped) || 0,
+        truncated: Boolean(result.truncated),
+        unmanagedExisting: Number(result.unmanagedExisting) || 0,
+        errors: Array.isArray(result.errors) ? result.errors : [],
+        layer: String(result.layer || '')
+      };
+      setHighlightInfo(nextInfo);
+
+      const partial = nextInfo.skipped > 0 || nextInfo.hatchSkipped > 0 || nextInfo.truncated;
+      const partialDetails = [
+        nextInfo.skipped > 0 ? `${nextInfo.skipped} occurrence(s) ignorée(s)` : '',
+        nextInfo.hatchSkipped > 0 ? `${nextInfo.hatchSkipped} hachure(s) non créée(s)` : '',
+        nextInfo.truncated ? 'limite de cadres atteinte' : ''
+      ].filter(Boolean).join(' · ');
+      addToast(
+        `${nextInfo.framed} occurrence(s) encadrée(s) pour ${names.length} type(s) de bloc.` +
+          (partial ? ` ${partialDetails}.` : ''),
+        partial ? 'error' : 'success'
+      );
+      if (nextInfo.unmanagedExisting > 0) {
+        addToast(
+          `${nextInfo.unmanagedExisting} ancienne(s) entité(s) non identifiée(s) sur le calque ont été préservées.`,
+          'info'
+        );
+      }
+    } catch (e: any) {
+      addToast(`Mise en évidence impossible : ${e?.message || String(e)}`, 'error');
+    } finally {
+      setIsHighlighting(false);
+    }
+  };
+
+  const handleClearHighlights = async () => {
+    if (!connected || !activeFile || isHighlighting) return;
+    setIsHighlighting(true);
+    try {
+      const result = await CADService.clearBlockHighlights(activeFile);
+      if (!result?.success) {
+        throw new Error(result?.error || 'Réponse inattendue du bridge AutoCAD.');
+      }
+      setHighlightInfo(null);
+      addToast(`${Number(result.removed) || 0} entité(s) de mise en évidence effacée(s).`, 'info');
+      if (Number(result.unmanaged) > 0) {
+        addToast(
+          `${result.unmanaged} entité(s) non marquée(s) sur le calque ont été préservées.`,
+          'info'
+        );
+      }
+      if (Array.isArray(result.errors) && result.errors.length > 0) {
+        addToast(`Effacement partiel : ${result.errors[0]}`, 'error');
+      }
+    } catch (e: any) {
+      addToast(`Effacement impossible : ${e?.message || String(e)}`, 'error');
+    } finally {
+      setIsHighlighting(false);
+    }
+  };
+
   const sourceLabel =
     lastScanType === 'fresh' ? 'AUTOCAD' : lastScanType === 'cache' ? 'CACHE LOCAL' : '—';
 
@@ -362,7 +525,7 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
 
             <button
               onClick={handleScan}
-              disabled={isScanning}
+              disabled={isScanning || !activeFile}
               className="bg-slate-950 hover:bg-slate-900 text-white p-3.5 rounded-2xl hover:scale-105 active:scale-95 transition-all shadow-xl disabled:opacity-50 shrink-0"
               title="Relancer le scan réel dans AutoCAD"
             >
@@ -443,6 +606,132 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
         </button>
       </div>
 
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl p-4 flex flex-col gap-4 shadow-lg">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-slate-700 dark:text-slate-200">
+            <Paintbrush size={16} className="text-cyan-500" />
+            Mise en évidence AutoCAD
+          </div>
+          <span className="text-[10px] font-bold text-slate-500">
+            {selectedBlockNames.length} type(s) sélectionné(s) · {filteredNames.length} type(s) filtré(s)
+          </span>
+          <div className="ml-auto flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-2 text-[10px] font-bold text-slate-500">
+              Marge
+              <input
+                type="number"
+                min={0}
+                max={25}
+                step={1}
+                value={paddingPercent}
+                onChange={(event) => setPaddingPercent(Math.min(25, Math.max(0, Number(event.target.value) || 0)))}
+                className="w-14 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-2 py-1 text-slate-700 dark:text-slate-200"
+                aria-label="Marge autour des blocs en pourcentage"
+              />
+              %
+            </label>
+            <label className="flex items-center gap-2 text-[10px] font-bold text-slate-500">
+              Transparence
+              <input
+                type="range"
+                min={40}
+                max={85}
+                step={5}
+                value={transparency}
+                onChange={(event) => setTransparency(Number(event.target.value))}
+                aria-label="Transparence de la hachure"
+              />
+              <span className="w-8">{transparency}%</span>
+            </label>
+            <label className="flex items-center gap-1.5 text-[10px] font-bold text-slate-500">
+              <input
+                type="checkbox"
+                checked={fillHatch}
+                onChange={(event) => setFillHatch(event.target.checked)}
+                className="accent-cyan-500"
+              />
+              Hachure SOLID
+            </label>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => handleHighlight('filtered')}
+            disabled={!canHighlight || filteredNames.length === 0}
+            title="Encadrer tous les types actuellement visibles après recherche et filtres"
+            className="px-4 py-2.5 rounded-xl bg-cyan-500 hover:bg-cyan-600 text-white text-[10px] font-black uppercase tracking-wider flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            {isHighlighting ? <Loader2 size={14} className="animate-spin" /> : <Paintbrush size={14} />}
+            {isHighlighting ? 'Mise en évidence...' : 'Encadrer les résultats filtrés'}
+          </button>
+          <button
+            type="button"
+            onClick={() => handleHighlight('selected')}
+            disabled={!canHighlight || selectedBlockNames.length === 0}
+            title="Encadrer les occurrences des lignes sélectionnées"
+            className="px-4 py-2.5 rounded-xl bg-indigo-500 hover:bg-indigo-600 text-white text-[10px] font-black uppercase tracking-wider flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            {isHighlighting ? <Loader2 size={14} className="animate-spin" /> : <Paintbrush size={14} />}
+            {isHighlighting ? 'Mise en évidence...' : `Encadrer la sélection (${selectedBlockNames.length})`}
+          </button>
+          <button
+            type="button"
+            onClick={handleClearHighlights}
+            disabled={!connected || !activeFile || isHighlighting}
+            title="Effacer uniquement les cadres et hachures générés par l’application dans le dessin actif"
+            className="px-4 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-[10px] font-black uppercase tracking-wider flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            {isHighlighting ? <Loader2 size={14} className="animate-spin" /> : <Eraser size={14} />}
+            Effacer les mises en évidence
+          </button>
+          {!canHighlight && (
+            <span className="self-center text-[10px] font-semibold text-amber-600 dark:text-amber-400">
+              Un scan AutoCAD récent du dessin actif est requis.
+            </span>
+          )}
+        </div>
+        {highlightInfo && (
+          <div className="border-t border-slate-200 dark:border-slate-800 pt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+            <span className="text-[10px] font-black uppercase text-cyan-700 dark:text-cyan-300">
+              {highlightInfo.framed} cadre(s) · {highlightInfo.hatchCreated} hachure(s) · {highlightInfo.layer}
+            </span>
+            {highlightInfo.names.map((name) => (
+              <span key={name} className="flex items-center gap-1.5 text-[10px] font-bold text-slate-600 dark:text-slate-300">
+                <span
+                  className="w-3 h-3 rounded-sm border border-black/10"
+                  style={{ backgroundColor: aciHex(highlightInfo.colors[name]) }}
+                />
+                <span>{name}</span>
+                <span className="text-slate-400">
+                  ({data.find((item) => item.name === name)?.count ?? 0})
+                </span>
+              </span>
+            ))}
+            {highlightInfo.skipped > 0 && (
+              <span className="text-[10px] font-bold text-amber-600">
+                {highlightInfo.skipped} occurrence(s) ignorée(s)
+              </span>
+            )}
+            {highlightInfo.hatchSkipped > 0 && (
+              <span className="text-[10px] font-bold text-amber-600">
+                {highlightInfo.hatchSkipped} hachure(s) non créée(s)
+              </span>
+            )}
+            {highlightInfo.unmanagedExisting > 0 && (
+              <span className="text-[10px] font-bold text-amber-600">
+                {highlightInfo.unmanagedExisting} ancienne(s) entité(s) non marquée(s) préservée(s)
+              </span>
+            )}
+            {highlightInfo.errors[0] && (
+              <span className="text-[10px] font-semibold text-red-600" title={highlightInfo.errors[0]}>
+                {highlightInfo.errors[0]}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
         <div className="xl:col-span-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-[2.5rem] overflow-hidden flex flex-col shadow-xl">
           <div className="p-6 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50/50 dark:bg-slate-950/20">
@@ -457,6 +746,15 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
             <table className="w-full text-left">
               <thead className="bg-slate-50 dark:bg-slate-950/50 sticky top-0 z-10">
                 <tr className="text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-widest">
+                  <th className="px-4 py-6 text-center">
+                    <input
+                      type="checkbox"
+                      checked={allFilteredSelected}
+                      onChange={(event) => toggleFilteredSelection(event.target.checked)}
+                      aria-label="Sélectionner tous les types filtrés"
+                      className="accent-cyan-500"
+                    />
+                  </th>
                   <th className="px-8 py-6 cursor-pointer" onClick={() => toggleSort('name')}>
                     Block Name
                   </th>
@@ -471,6 +769,19 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/30">
                 {filteredAndSortedData.map((item) => (
                   <tr key={item.name} className="group hover:bg-emerald-500/[0.03] transition-colors">
+                    <td className="px-4 py-5 text-center">
+                      <input
+                        type="checkbox"
+                        checked={selectedBlockNames.includes(item.name)}
+                        onChange={(event) => {
+                          setSelectedBlockNames((current) => event.target.checked
+                            ? [...new Set([...current, item.name])]
+                            : current.filter((name) => name !== item.name))
+                        }}
+                        aria-label={`Sélectionner ${item.name}`}
+                        className="accent-cyan-500"
+                      />
+                    </td>
                     <td className="px-8 py-5">
                       <span className="text-sm font-bold text-slate-800 dark:text-slate-200">
                         {item.name}
@@ -490,8 +801,12 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
                 ))}
                 {filteredAndSortedData.length === 0 && !isScanning && (
                   <tr>
-                    <td colSpan={3} className="px-8 py-12 text-center text-xs font-bold text-slate-400">
-                      {scanError ? 'Scan impossible.' : 'Aucun bloc à afficher.'}
+                    <td colSpan={4} className="px-8 py-12 text-center text-xs font-bold text-slate-400">
+                      {scanError
+                        ? 'Scan impossible.'
+                        : lastScanType === 'none'
+                          ? 'Cliquez sur Scan pour lire le dessin actif.'
+                          : 'Aucun bloc à afficher.'}
                     </td>
                   </tr>
                 )}

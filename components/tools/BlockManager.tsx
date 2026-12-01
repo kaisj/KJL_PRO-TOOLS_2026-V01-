@@ -6,6 +6,7 @@ import {
   ExternalLink, MousePointer2, Paintbrush, FileText, Crosshair, Sliders, FolderOpen, Database
 } from 'lucide-react';
 import { CADService, CADHeartbeat } from '../../bridge';
+import { aciHex } from '../../utils/blockHighlightColors';
 import { Tooltip } from '../Tooltip';
 import { useToast } from '../ToastContext';
 import { readCachedJSON, writeCachedJSON, pruneOversizedCache } from '../../utils/localCache';
@@ -141,14 +142,6 @@ const getBlockPreviewSVGPath = (nameStr: string) => {
   );
 };
 
-// ACI colours used by the backend highlight palette (same order).
-const ACI_HEX: Record<number, string> = {
-  1: '#ef4444', 3: '#22c55e', 5: '#3b82f6', 2: '#eab308',
-  6: '#a855f7', 4: '#06b6d4', 8: '#94a3b8', 30: '#f97316',
-  140: '#14b8a6', 210: '#ec4899', 50: '#f59e0b', 20: '#84cc16'
-};
-const aciHex = (aci: unknown) => ACI_HEX[Number(aci)] || '#0ea5e9';
-
 interface BlockManagerProps {
   activeFile?: string;
 }
@@ -171,6 +164,9 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     typeof value === 'number' && Number.isFinite(value) ? value.toFixed(2) : '—';
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
   const [searchQuery, setSearchQuery] = useState('');
+  const [definitionsReady, setDefinitionsReady] = useState(false);
+  const [definitionsFile, setDefinitionsFile] = useState('');
+  const [insertionPointsReady, setInsertionPointsReady] = useState(false);
   const [selectedBlockNames, setSelectedBlockNames] = useState<string[]>([]);
   const [exportPath, setExportPath] = useState('C:/KJL_Library/Blocks/');
   const [defsProgress, setDefsProgress] = useState({ running: false, phase: '', processed: 0, total: 0, elapsedMs: 0 });
@@ -219,11 +215,22 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
 
   const fetchBlocks = async (forceFresh = false) => {
     stopDefsProgressPolling();
+    setDefinitionsReady(false);
+    setDefinitionsFile('');
+    setInsertionPointsReady(false);
+    if (!activeFile) {
+      setBlocks([]);
+      setLoading(false);
+      setDefsProgress({ running: false, phase: '', processed: 0, total: 0, elapsedMs: 0 });
+      return;
+    }
     setLoading(true);
     if (!forceFresh) {
       const cached = readCachedJSON<BlockDefinition[]>(cacheKeyDefs);
       if (Array.isArray(cached) && cached.length > 0) {
         setBlocks(cached);
+        setDefinitionsFile(activeFile);
+        setDefinitionsReady(true);
         setLoading(false);
         addToast(`Base de définitions de [${activeFile || 'default'}] chargée du cache local.`, "info");
         return;
@@ -256,6 +263,8 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
       const data = await CADService.scanBlockDefinitions();
       if (Array.isArray(data)) {
         setBlocks(data);
+        setDefinitionsFile(activeFile);
+        setDefinitionsReady(true);
         const write = writeCachedJSON(cacheKeyDefs, data);
         if (!write.ok) {
           addToast(`Cache des définitions non enregistré : ${write.error}`, "error");
@@ -267,6 +276,8 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     }
     catch (e: any) {
       console.error(e);
+      setDefinitionsFile('');
+      setDefinitionsReady(false);
       addToast(`Échec de la récupération des définitions de blocs : ${e?.message || String(e)}`, "error");
     }
     finally {
@@ -276,8 +287,24 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     }
   };
 
-  useEffect(() => { 
-    fetchBlocks(); 
+  const invalidateDefinitions = () => {
+    stopDefsProgressPolling();
+    setBlocks([]);
+    setDefinitionsFile('');
+    setDefinitionsReady(false);
+    setInsertionPointsReady(false);
+    setSelectedBlockNames([]);
+    setActiveBlockName(null);
+    setBlockDetails(null);
+    setInsertionPoints({});
+    setPurgeCandidates([]);
+    setSelectedPurgeNames([]);
+  };
+
+  useEffect(() => {
+    invalidateDefinitions();
+    setLoading(false);
+    setDefsProgress({ running: false, phase: '', processed: 0, total: 0, elapsedMs: 0 });
   }, [activeFile, cacheKeyDefs]);
 
   // Read real insertion points from AutoCAD; only locally edited values override them.
@@ -290,6 +317,12 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     const savedOverrides = readCachedJSON<Record<string, Point>>(cacheKeyInsertions) || {};
     setLocalInsertionOverrides(savedOverrides);
 
+    if (!activeFile || !definitionsReady || definitionsFile !== activeFile) {
+      setInsertionPoints({ ...savedOverrides });
+      setInsertionPointsReady(false);
+      return () => { alive = false; };
+    }
+
     CADService.getBlockInsertionPoints()
       .then((points: any) => {
         if (!alive || !points || points.error || typeof points !== 'object') return;
@@ -297,12 +330,18 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
       })
       .catch((err: any) => {
         console.error(err);
+      })
+      .finally(() => {
+        if (alive) setInsertionPointsReady(true);
       });
 
+    return () => { alive = false; };
+  }, [activeFile, cacheKeyInsertions, definitionsFile, definitionsReady]);
+
+  useEffect(() => {
     const firstBlock = blocks[0]?.name;
     if (firstBlock && !activeBlockName) setActiveBlockName(firstBlock);
-    return () => { alive = false; };
-  }, [blocks, cacheKeyInsertions]);
+  }, [blocks, activeBlockName]);
 
   // Persist ONLY local edits — never the full AutoCAD insertion dataset.
   useEffect(() => {
@@ -318,7 +357,14 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
   // properties, every instance). Never derived from the schematic icon.
   useEffect(() => {
     let alive = true;
-    if (!activeBlockName) {
+    if (
+      !activeFile ||
+      !definitionsReady ||
+      definitionsFile !== activeFile ||
+      !insertionPointsReady ||
+      !activeBlockName ||
+      !blocks.some((block) => block.name === activeBlockName)
+    ) {
       setBlockDetails(null);
       return;
     }
@@ -337,7 +383,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
         if (alive) setDetailsLoading(false);
       });
     return () => { alive = false; };
-  }, [activeBlockName]);
+  }, [activeFile, activeBlockName, blocks, definitionsFile, definitionsReady, insertionPointsReady]);
 
   const filteredBlocks = useMemo(() => {
     return (blocks || []).filter(b => b.name.toLowerCase().includes(searchQuery.toLowerCase()));
@@ -398,13 +444,23 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     }
     setLoading(true);
     try {
-      const res = await CADService.highlightBlocks(selectedBlockNames);
+      const res = await CADService.highlightBlocks(selectedBlockNames, {
+        expectedDocument: activeFile
+      });
       if (res?.success) {
         setHighlightInfo(res);
+        const partial = res.skipped > 0 || res.truncated;
         addToast(
-          `${res.framed} cadres créés sur ${selectedBlockNames.length} bloc(s) sélectionné(s)${res.truncated ? ' (limite atteinte)' : ''}.`,
-          res.truncated ? "error" : "success"
+          `${res.framed} cadres créés sur ${selectedBlockNames.length} bloc(s) sélectionné(s)` +
+            (partial ? ' (certaines occurrences ont été ignorées ou la limite atteinte).' : '.'),
+          partial ? "error" : "success"
         );
+        if (res.unmanagedExisting > 0) {
+          addToast(
+            `${res.unmanagedExisting} ancienne(s) entité(s) non identifiée(s) sur le calque ont été préservées.`,
+            "info"
+          );
+        }
       } else {
         addToast(`Surlignage impossible : ${res?.error || 'réponse inattendue'}`, "error");
       }
@@ -418,9 +474,18 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
   const handleClearHighlights = async () => {
     setLoading(true);
     try {
-      const res = await CADService.clearBlockHighlights();
+      const res = await CADService.clearBlockHighlights(activeFile);
+      if (!res?.success) {
+        throw new Error(res?.error || 'réponse inattendue du serveur');
+      }
       setHighlightInfo(null);
       addToast(`${res?.removed || 0} cadre(s) temporaire(s) effacé(s) dans AutoCAD.`, "info");
+      if (res.unmanaged > 0) {
+        addToast(`${res.unmanaged} entité(s) non marquée(s) sur le calque ont été préservées.`, "info");
+      }
+      if (Array.isArray(res.errors) && res.errors.length > 0) {
+        addToast(`Effacement partiel : ${res.errors[0]}`, "error");
+      }
     } catch (e: any) {
       addToast(`Effacement des cadres impossible : ${e?.message || String(e)}`, "error");
     } finally {
@@ -463,9 +528,8 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
       const res = await CADService.purgeUnusedBlocks(selectedPurgeNames);
       if (res?.success) {
         addToast(`${res.purgedCount} définition(s) purgée(s) et vérifiée(s).`, "success");
-        setPurgeCandidates([]);
-        setSelectedPurgeNames([]);
-        await fetchBlocks(true);
+        invalidateDefinitions();
+        addToast("Cliquez sur Scan pour actualiser les définitions.", "info");
       } else {
         addToast(`Purge impossible : ${res?.error || 'réponse inattendue'}`, "error");
       }
@@ -563,10 +627,9 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
         addToast(`Renommage impossible : ${res?.error || 'réponse inattendue'}`, "error");
         return;
       }
-      await fetchBlocks(true);
-      setSelectedBlockNames([]);
+      invalidateDefinitions();
       setRenamePreview(null);
-      addToast(`${res.applied} bloc(s) renommé(s) dans AutoCAD (annulation groupée disponible).`, "success");
+      addToast(`${res.applied} bloc(s) renommé(s) dans AutoCAD. Cliquez sur Scan pour actualiser les définitions.`, "success");
       setRenamePrefix('');
       setRenameSuffix('');
       setRenameFind('');
@@ -1308,8 +1371,12 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                <div className="w-16 h-16 rounded-[2rem] bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-850 flex items-center justify-center mb-4 transition-all">
                  <Box size={28} className="opacity-30" />
                </div>
-               <h4 className="text-xs font-black tracking-widest text-slate-400 dark:text-slate-500 uppercase mb-1">NO DEFINITIONS FOUND</h4>
-               <p className="text-[10px] font-bold text-slate-500 dark:text-slate-600 uppercase tracking-tighter">ADJUST SEARCH OR FILTERS</p>
+               <h4 className="text-xs font-black tracking-widest text-slate-400 dark:text-slate-500 uppercase mb-1">
+                 {definitionsReady ? 'NO DEFINITIONS FOUND' : 'SCAN NOT STARTED'}
+               </h4>
+               <p className="text-[10px] font-bold text-slate-500 dark:text-slate-600 uppercase tracking-tighter">
+                 {definitionsReady ? 'ADJUST SEARCH OR FILTERS' : 'CLICK THE REFRESH BUTTON TO SCAN'}
+               </p>
              </div>
            ) : viewMode === 'grid' ? (
              <div className="p-8 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">

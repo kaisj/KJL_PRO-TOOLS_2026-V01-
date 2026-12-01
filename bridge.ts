@@ -115,6 +115,29 @@ async function requestFileAPI(
   return response.blob();
 }
 
+let blockDefinitionScanPromise: Promise<any[]> | null = null;
+let blockInsertionPointsPromise: Promise<any> | null = null;
+const blockDetailsPromises = new Map<string, Promise<any>>();
+
+async function waitForBlockDefinitionScan(): Promise<any[]> {
+  const started = await requestAPI("scan_block_definitions", {}, 30000);
+  if (Array.isArray(started)) return started;
+  if (!started?.running) {
+    throw new Error(started?.error || "Le scan des définitions n'a pas démarré.");
+  }
+
+  while (true) {
+    const status = await requestAPI("scan_definitions_status", {}, 5000);
+    if (status?.last_error) throw new Error(status.last_error);
+    if (!status?.running) {
+      const result = await requestAPI("scan_definitions_result", {}, 60000);
+      if (Array.isArray(result?.blocks)) return result.blocks;
+      throw new Error("Le scan est terminé, mais son résultat est indisponible.");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+}
+
 export interface HeartbeatState {
   connected: boolean;
   status: 'connected' | 'disconnected' | 'reconnecting' | 'error';
@@ -477,22 +500,62 @@ export const CADService = {
   // Block Management
   async scanBlockDefinitions() {
     // 30k+ definitions through COM can take several minutes.
-    return requestAPI("scan_block_definitions", {}, 300000);
+    if (!blockDefinitionScanPromise) {
+      blockDefinitionScanPromise = waitForBlockDefinitionScan();
+    }
+    const pending = blockDefinitionScanPromise;
+    try {
+      return await pending;
+    } finally {
+      if (blockDefinitionScanPromise === pending) {
+        blockDefinitionScanPromise = null;
+      }
+    }
   },
   async getDefinitionScanStatus() {
     return requestAPI("scan_definitions_status", {}, 5000);
   },
   async getBlockInsertionPoints() {
-    return requestAPI("get_block_insertion_points", {});
+    if (!blockInsertionPointsPromise) {
+      blockInsertionPointsPromise = requestAPI("get_block_insertion_points", {});
+    }
+    const pending = blockInsertionPointsPromise;
+    try {
+      return await pending;
+    } finally {
+      if (blockInsertionPointsPromise === pending) {
+        blockInsertionPointsPromise = null;
+      }
+    }
   },
   async getBlockDetails(name: string, maxInstances = 5000) {
-    return requestAPI("get_block_details", { name, maxInstances }, 120000);
+    const key = `${name}\u0000${maxInstances}`;
+    let pending = blockDetailsPromises.get(key);
+    if (!pending) {
+      pending = requestAPI("get_block_details", { name, maxInstances }, 120000);
+      blockDetailsPromises.set(key, pending);
+    }
+    try {
+      return await pending;
+    } finally {
+      if (blockDetailsPromises.get(key) === pending) {
+        blockDetailsPromises.delete(key);
+      }
+    }
   },
-  async highlightBlocks(names: string[]) {
-    return requestAPI("highlight_blocks", { names }, 300000);
+  async highlightBlocks(
+    names: string[],
+    options: {
+      expectedDocument?: string;
+      paddingPercent?: number;
+      transparency?: number;
+      fillHatch?: boolean;
+    } = {}
+  ) {
+    return requestAPI("highlight_blocks", { names, ...options }, 300000);
   },
-  async clearBlockHighlights() {
-    return requestAPI("clear_block_highlights", {}, 30000);
+  async clearBlockHighlights(expectedDocument?: string) {
+    return requestAPI("clear_block_highlights", { expectedDocument }, 30000);
   },
   async previewPurgeBlocks() {
     return requestAPI("preview_purge_blocks", {}, 300000);

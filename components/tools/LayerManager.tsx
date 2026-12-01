@@ -110,7 +110,11 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
 
   const cacheKeyLayers = useMemo(() => `kjl_opt_layers_${activeFile || 'default'}`, [activeFile]);
 
-  const fetchLayers = async (forceFresh = false) => {
+  const fetchLayers = async (forceFresh = false): Promise<boolean> => {
+    if (!activeFile) {
+      addToast("Ouvrez un dessin AutoCAD avant de lancer le scan des calques.", "info");
+      return false;
+    }
     setLoading(true);
     if (!forceFresh) {
       const cached = readCachedJSON<LayerData[]>(cacheKeyLayers);
@@ -118,7 +122,7 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
         setLayers(cached);
         setLoading(false);
         addToast(`Calques de [${activeFile || 'default'}] chargés du cache local !`, "info");
-        return;
+        return true;
       }
     }
 
@@ -126,6 +130,7 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
       const data = await CADService.fetchLayers();
       if (Array.isArray(data)) {
         setLayers(data);
+        return true;
       } else if (data?.error) {
         addToast(`Lecture des calques impossible : ${data.error}`, "error");
       }
@@ -135,30 +140,31 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
       addToast(`Lecture des calques impossible : ${e?.message || String(e)}`, "error");
     }
     finally { setLoading(false); }
+    return false;
   };
 
-  useEffect(() => { fetchLayers(); }, [activeFile, cacheKeyLayers]);
-
   // Linetypes come from the active AutoCAD document; .lin imports stay local.
+  const loadLinetypes = async () => {
+    try {
+      const data = await CADService.getLinetypes();
+      const real = Array.isArray(data)
+        ? data.filter((lt): lt is string => typeof lt === 'string')
+        : [];
+      setLinetypes(Array.from(new Set([...real, ...localLinetypesRef.current])));
+    } catch (e: any) {
+      addToast(`Lecture des types de ligne impossible : ${e?.message || String(e)}`, "error");
+    }
+  };
+
+  const handleScanCAD = async () => {
+    if (await fetchLayers(true)) {
+      await loadLinetypes();
+    }
+  };
+
   useEffect(() => {
-    let cancelled = false;
-    const loadLinetypes = async () => {
-      try {
-        const data = await CADService.getLinetypes();
-        const real = Array.isArray(data)
-          ? data.filter((lt): lt is string => typeof lt === 'string')
-          : [];
-        if (!cancelled) {
-          setLinetypes(Array.from(new Set([...real, ...localLinetypesRef.current])));
-        }
-      } catch (e: any) {
-        if (!cancelled) {
-          addToast(`Lecture des types de ligne impossible : ${e?.message || String(e)}`, "error");
-        }
-      }
-    };
-    loadLinetypes();
-    return () => { cancelled = true; };
+    setLayers([]);
+    setLinetypes([...localLinetypesRef.current]);
   }, [activeFile]);
 
   // Persist layers whenever they change (safe against quota errors)
@@ -578,7 +584,7 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
            <h3 className="text-[10px] font-black text-slate-500 uppercase tracking-widest mb-4">Global Actions</h3>
            <div className="grid grid-cols-2 gap-3">
              <Tooltip content="Scan & query active CAD drawing layers" position="top">
-               <button onClick={() => fetchLayers(true)} className="w-full py-3 bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 text-slate-600 dark:text-slate-300 rounded-xl border border-slate-200 dark:border-slate-700 transition-all flex items-center justify-center gap-2 text-[10px] font-bold uppercase animate-button">
+               <button onClick={handleScanCAD} disabled={loading} className="w-full py-3 bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 text-slate-600 dark:text-slate-300 rounded-xl border border-slate-200 dark:border-slate-700 transition-all flex items-center justify-center gap-2 text-[10px] font-bold uppercase animate-button disabled:opacity-50">
                  <RefreshCw size={14} /> SCAN CAD
                </button>
              </Tooltip>

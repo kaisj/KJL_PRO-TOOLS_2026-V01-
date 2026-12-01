@@ -33,7 +33,7 @@ def print_banner():
  | ' <_  | | |__  |  _/ '_/ _ \ | || / _ \/ _` | ' \/ _` |_|
  |_|\_(_)|_|____| |_| |_| \___/  \__/\___/\__,_|_||_\__,_(_)
                                                             
-      --- HIGH-END AUTOMATION CORE FOR AUTOCAD 2026 ---
+      ---KJL_ HIGH-END AUTOMATION CORE FOR AUTOCAD 2026_KJL ---
       --- POWERED BY FLASK + ACTIVE VEHICLE WATCHDOG ---
     """
     print(banner)
@@ -155,8 +155,15 @@ def retry_on_com_error(max_retries=3, delay=0.3):
                     last_err = e
                     err_str = str(e)
                     if "-2147418111" in err_str or "RPC" in err_str or "rejected" in err_str.lower():
-                        cad_logger.warn("COM", f"AutoCAD busy (attempt {attempt}/{max_retries}): {e}. Retrying in {delay}s...")
-                        time.sleep(delay)
+                        if attempt == max_retries:
+                            break
+                        retry_delay = min(delay * (2 ** (attempt - 1)), 2.0)
+                        cad_logger.warn(
+                            "COM",
+                            f"AutoCAD busy (attempt {attempt}/{max_retries}): {e}. "
+                            f"Retrying in {retry_delay}s..."
+                        )
+                        time.sleep(retry_delay)
                         continue
                     raise e
             raise last_err
@@ -278,6 +285,20 @@ def library_asset_records():
 # Serialises COM access between request threads and the watchdog thread.
 # AutoCAD rejects overlapping calls from different STA threads.
 CAD_COM_LOCK = threading.RLock()
+CAD_COM_LOCK_WAIT_SECONDS = 5.0
+
+
+@contextmanager
+def cad_com_access():
+    if not CAD_COM_LOCK.acquire(timeout=CAD_COM_LOCK_WAIT_SECONDS):
+        raise RuntimeError(
+            "AutoCAD est occupé par une autre opération du bridge. "
+            "Le délai d'attente est dépassé ; réessayez après la fin du scan."
+        )
+    try:
+        yield
+    finally:
+        CAD_COM_LOCK.release()
 
 
 @contextmanager
@@ -294,7 +315,7 @@ def autocad_document():
     acad = None
     doc = None
     try:
-        with CAD_COM_LOCK:
+        with cad_com_access():
             acad = win32com.client.GetActiveObject("AutoCAD.Application")
             try:
                 doc = acad.ActiveDocument
@@ -358,8 +379,9 @@ def insert_selection(doc, ss_name):
 
     try:
         doc.SelectionSets.Item(ss_name).Delete()
-    except Exception:
-        pass
+    except Exception as err:
+        if is_com_call_rejected(err):
+            raise
     selection = doc.SelectionSets.Add(ss_name)
     try:
         filter_type = win32com.client.VARIANT(
@@ -373,8 +395,9 @@ def insert_selection(doc, ss_name):
     finally:
         try:
             selection.Delete()
-        except Exception:
-            pass
+        except Exception as err:
+            if is_com_call_rejected(err):
+                raise
 
 
 def insert_name(entity):
@@ -386,6 +409,8 @@ def insert_name(entity):
 
 HIGHLIGHT_LAYER = "KJL_BLOCK_HIGHLIGHT"
 HIGHLIGHT_COLORS = [1, 3, 5, 2, 6, 4, 8, 30, 140, 210, 50, 20]
+HIGHLIGHT_APP_ID = "KJL_BLOCK_HIGHLIGHT"
+HIGHLIGHT_XDATA_MARKER = "KJL_BLOCK_HIGHLIGHT_V1"
 
 
 # =========================================================================
@@ -436,7 +461,7 @@ def scan_status_payload():
 
 
 # Definition scans are slower than instance counts (30k+ block table entries)
-# and must not share the Block Counter scan state.
+# and use independent progress state while running in a background worker.
 DEFS_SCAN_LOCK = threading.Lock()
 DEFS_SCAN_STATE = {
     "running": False,
@@ -445,6 +470,7 @@ DEFS_SCAN_STATE = {
     "total": 0,
     "started_at": 0.0,
     "last_error": None,
+    "last_result": None,
 }
 
 
@@ -454,6 +480,7 @@ def definition_scan_status_payload():
     state["elapsed_ms"] = (
         int((time.time() - state["started_at"]) * 1000) if state["started_at"] else 0
     )
+    state.pop("last_result", None)
     return state
 
 
@@ -507,7 +534,7 @@ def read_active_autocad_identity():
     acad = None
     active_doc = None
     try:
-        with CAD_COM_LOCK:
+        with cad_com_access():
             acad = win32com.client.GetActiveObject("AutoCAD.Application")
             try:
                 active_doc = acad.ActiveDocument
@@ -540,7 +567,7 @@ def read_autocad_state():
     acad = None
     active_doc = None
     try:
-        with CAD_COM_LOCK:
+        with cad_com_access():
             acad = win32com.client.GetActiveObject("AutoCAD.Application")
             try:
                 active_doc = acad.ActiveDocument
@@ -580,6 +607,14 @@ def win32_autocad_monitor_thread():
     last_healthy_at = None
     last_full_refresh_at = 0.0
     while not WATCHDOG_STOP_EVENT.is_set():
+        with STATE_LOCK:
+            scan_in_progress = (
+                SCAN_STATE["running"] or DEFS_SCAN_STATE["running"]
+            )
+        if scan_in_progress:
+            WATCHDOG_STOP_EVENT.wait(WATCHDOG_POLL_INTERVAL_SECONDS)
+            continue
+
         timestamp = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
         try:
             identity = read_active_autocad_identity()
@@ -2361,31 +2396,8 @@ def api_scan_definitions_status():
     return jsonify(definition_scan_status_payload())
 
 
-@app.route('/api/scan_block_definitions', methods=['GET', 'POST'])
-def api_scan_block_definitions():
-    """
-    Real block-table inventory with native INSERT filtering and live progress.
-
-    A second concurrent scan is rejected explicitly: two 30k-entry COM walks
-    would saturate the bridge and leave the UI without a response.
-    """
-    if not DEFS_SCAN_LOCK.acquire(blocking=False):
-        return api_error(
-            "Un scan des définitions de blocs est déjà en cours. Réessayez dans quelques instants.",
-            409,
-        )
-
+def run_block_definition_scan():
     try:
-        with STATE_LOCK:
-            DEFS_SCAN_STATE.update({
-                "running": True,
-                "phase": "insertions",
-                "processed": 0,
-                "total": 0,
-                "started_at": time.time(),
-                "last_error": None,
-            })
-
         with autocad_document() as doc:
             ref_counts = {}
             with insert_selection(doc, "KJL_DefinitionScan") as selection:
@@ -2427,17 +2439,69 @@ def api_scan_block_definitions():
 
         with STATE_LOCK:
             WATCHDOG_STATE["last_scanned_blocks"] = list(blocks)
-        return jsonify(blocks)
+            DEFS_SCAN_STATE["last_result"] = blocks
+            DEFS_SCAN_STATE["last_error"] = None
     except Exception as err:
         message = f"Analyse des définitions de blocs impossible : {err}"
         with STATE_LOCK:
             DEFS_SCAN_STATE["last_error"] = message
-        return api_error(message)
     finally:
         with STATE_LOCK:
             DEFS_SCAN_STATE["running"] = False
             DEFS_SCAN_STATE["phase"] = ""
         DEFS_SCAN_LOCK.release()
+
+
+@app.route('/api/scan_definitions_result', methods=['GET', 'POST'])
+def api_scan_definitions_result():
+    with STATE_LOCK:
+        running = DEFS_SCAN_STATE["running"]
+        result = DEFS_SCAN_STATE["last_result"]
+        error = DEFS_SCAN_STATE["last_error"]
+    if running:
+        return api_error("Le scan des définitions est toujours en cours.", 409)
+    if error:
+        return api_error(error, 500)
+    if result is None:
+        return api_error("Aucun résultat de scan n'est disponible.", 404)
+    return jsonify({"blocks": result})
+
+
+@app.route('/api/scan_block_definitions', methods=['GET', 'POST'])
+def api_scan_block_definitions():
+    """Starts a single background scan; concurrent callers join its status."""
+    if not DEFS_SCAN_LOCK.acquire(blocking=False):
+        return jsonify({"success": True, "running": True, "joined": True}), 202
+
+    with STATE_LOCK:
+        DEFS_SCAN_STATE.update({
+            "running": True,
+            "phase": "connexion",
+            "processed": 0,
+            "total": 0,
+            "started_at": time.time(),
+            "last_error": None,
+            "last_result": None,
+        })
+
+    worker = threading.Thread(
+        target=run_block_definition_scan,
+        name="autocad-block-definition-scan",
+        daemon=True,
+    )
+    try:
+        worker.start()
+    except Exception as err:
+        message = f"Démarrage du scan des définitions impossible : {err}"
+        with STATE_LOCK:
+            DEFS_SCAN_STATE.update({
+                "running": False,
+                "phase": "",
+                "last_error": message,
+            })
+        DEFS_SCAN_LOCK.release()
+        return api_error(message, 500)
+    return jsonify({"success": True, "running": True, "started": True}), 202
 
 
 def unused_block_names(doc):
@@ -3083,7 +3147,7 @@ def api_get_block_details():
 
 def clear_highlight_frames(doc):
     """
-    Removes only this tool's temporary highlight geometry.
+    Removes only highlight entities tagged as created by this tool.
 
     Uses AutoCAD's native layer filter instead of walking every ModelSpace
     entity: large MEP drawings can contain hundreds of thousands of entities
@@ -3095,10 +3159,13 @@ def clear_highlight_frames(doc):
     ss_name = "KJL_ClearHighlights"
     try:
         doc.SelectionSets.Item(ss_name).Delete()
-    except Exception:
-        pass
+    except Exception as err:
+        if is_com_call_rejected(err):
+            raise
     selection = doc.SelectionSets.Add(ss_name)
     removed = 0
+    unmanaged = 0
+    errors = []
     try:
         filter_type = win32com.client.VARIANT(
             pythoncom.VT_ARRAY | pythoncom.VT_I2, [8]
@@ -3107,23 +3174,236 @@ def clear_highlight_frames(doc):
             pythoncom.VT_ARRAY | pythoncom.VT_VARIANT, [HIGHLIGHT_LAYER]
         )
         selection.Select(5, None, None, filter_type, filter_data)
-        entities = [selection.Item(i) for i in range(int(selection.Count))]
-        for entity in entities:
+        managed_entities = []
+        for i in range(int(selection.Count)):
+            entity = selection.Item(i)
+            try:
+                xdata = entity.GetXData(HIGHLIGHT_APP_ID)
+                if not xdata or len(xdata) != 2:
+                    unmanaged += 1
+                    continue
+                type_codes, values = xdata
+                is_managed = any(
+                    int(code) == 1000 and str(value) == HIGHLIGHT_XDATA_MARKER
+                    for code, value in zip(type_codes, values)
+                )
+                if is_managed:
+                    managed_entities.append(entity)
+                else:
+                    unmanaged += 1
+            except Exception as err:
+                if is_com_call_rejected(err):
+                    raise
+                unmanaged += 1
+
+        managed_entities.sort(
+            key=lambda entity: "HATCH" not in str(getattr(entity, "ObjectName", "")).upper()
+        )
+        for entity in managed_entities:
             try:
                 entity.Delete()
                 removed += 1
-            except Exception:
-                continue
+            except Exception as err:
+                if is_com_call_rejected(err):
+                    raise
+                errors.append(str(err))
     finally:
         try:
             selection.Delete()
-        except Exception:
-            pass
+        except Exception as err:
+            if is_com_call_rejected(err):
+                raise
+    return {
+        "removed": removed,
+        "unmanaged": unmanaged,
+        "errors": errors[:10],
+    }
+
+
+def register_highlight_xdata(doc):
     try:
-        doc.Layers.Item(HIGHLIGHT_LAYER).Delete()
+        doc.RegisteredApplications.Item(HIGHLIGHT_APP_ID)
     except Exception:
+        doc.RegisteredApplications.Add(HIGHLIGHT_APP_ID)
+
+
+def tag_highlight_entity(entity, pythoncom, win32com):
+    entity.SetXData(
+        win32com.VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_I2, [1001, 1000]),
+        win32com.VARIANT(
+            pythoncom.VT_ARRAY | pythoncom.VT_VARIANT,
+            [HIGHLIGHT_APP_ID, HIGHLIGHT_XDATA_MARKER],
+        ),
+    )
+
+
+def is_com_call_rejected(error):
+    code = getattr(error, "hresult", None)
+    if code in (-2147418111, 2147549185):
+        return True
+    try:
+        if error.args and error.args[0] in (-2147418111, 2147549185):
+            return True
+    except (AttributeError, TypeError):
         pass
-    return removed
+    text = str(error).casefold()
+    return "rpc_e_call_rejected" in text or "-2147418111" in text or "2147549185" in text
+
+
+@retry_on_com_error(max_retries=5, delay=0.5)
+def create_block_highlights(
+    wanted,
+    max_frames,
+    padding_percent,
+    transparency,
+    fill_hatch,
+    expected_document,
+):
+    import pythoncom
+    import win32com.client
+
+    colors = {
+        name: HIGHLIGHT_COLORS[i % len(HIGHLIGHT_COLORS)]
+        for i, name in enumerate(sorted(wanted, key=str.casefold))
+    }
+    framed = 0
+    skipped = 0
+    hatch_created = 0
+    hatch_skipped = 0
+    truncated = False
+    errors = []
+
+    with autocad_document() as doc:
+        if expected_document and str(doc.Name).casefold() != expected_document.casefold():
+            return api_error(
+                "Le dessin actif a changé depuis le scan. Relancez le scan avant le surlignage.",
+                409,
+            )
+
+        register_highlight_xdata(doc)
+        try:
+            layer = doc.Layers.Item(HIGHLIGHT_LAYER)
+        except Exception:
+            layer = doc.Layers.Add(HIGHLIGHT_LAYER)
+        layer.Plottable = False
+
+        with insert_selection(doc, "KJL_HighlightScan") as selection:
+            matching_entities = []
+            for i in range(int(selection.Count)):
+                entity = as_block_reference(selection.Item(i))
+                name, _ = insert_name(entity)
+                if name in colors:
+                    matching_entities.append((entity, name))
+            if not matching_entities:
+                return api_error(
+                    "Aucune occurrence correspondant aux types choisis n'a été trouvée dans le dessin actif.",
+                    404,
+                )
+
+            previous_cleanup = clear_highlight_frames(doc)
+            if previous_cleanup["errors"]:
+                return api_error(
+                    "Les anciennes mises en évidence n'ont pas toutes pu être effacées. "
+                    "Aucune nouvelle mise en évidence n'a été créée.",
+                    500,
+                )
+
+            for entity, name in matching_entities:
+                if framed >= max_frames:
+                    truncated = True
+                    continue
+                frame = None
+                try:
+                    bounds = entity.GetBoundingBox()
+                    min_pt, max_pt = bounds[0], bounds[1]
+                    min_x, min_y = float(min_pt[0]), float(min_pt[1])
+                    max_x, max_y = float(max_pt[0]), float(max_pt[1])
+                    if max_x <= min_x or max_y <= min_y:
+                        skipped += 1
+                        continue
+                    pad = max(max_x - min_x, max_y - min_y) * (padding_percent / 100)
+                    vertices = win32com.client.VARIANT(
+                        pythoncom.VT_ARRAY | pythoncom.VT_R8,
+                        [
+                            min_x - pad, min_y - pad,
+                            max_x + pad, min_y - pad,
+                            max_x + pad, max_y + pad,
+                            min_x - pad, max_y + pad,
+                        ],
+                    )
+                    frame = doc.ModelSpace.AddLightWeightPolyline(vertices)
+                    frame.Closed = True
+                    frame.Layer = HIGHLIGHT_LAYER
+                    frame.color = colors[name]
+                    tag_highlight_entity(frame, pythoncom, win32com.client)
+                except Exception as frame_error:
+                    cleanup_errors = []
+                    if frame is not None:
+                        try:
+                            frame.Delete()
+                        except Exception as cleanup_error:
+                            cleanup_errors.append(str(cleanup_error))
+                    if cleanup_errors:
+                        raise RuntimeError(
+                            f"{frame_error}; nettoyage partiel impossible : "
+                            + "; ".join(cleanup_errors)
+                        ) from frame_error
+                    if is_com_call_rejected(frame_error):
+                        raise
+                    skipped += 1
+                    if len(errors) < 10:
+                        errors.append(str(frame_error))
+                    continue
+
+                if fill_hatch:
+                    hatch = None
+                    try:
+                        hatch = doc.ModelSpace.AddHatch(0, "SOLID", True)
+                        hatch.Layer = HIGHLIGHT_LAYER
+                        hatch.color = colors[name]
+                        hatch.EntityTransparency = str(transparency)
+                        tag_highlight_entity(hatch, pythoncom, win32com.client)
+                        hatch.AppendOuterLoop(
+                            win32com.client.VARIANT(
+                                pythoncom.VT_ARRAY | pythoncom.VT_DISPATCH,
+                                [frame],
+                            )
+                        )
+                        hatch.Evaluate()
+                        hatch_created += 1
+                    except Exception as hatch_error:
+                        cleanup_errors = []
+                        if hatch is not None:
+                            try:
+                                hatch.Delete()
+                            except Exception as cleanup_error:
+                                cleanup_errors.append(str(cleanup_error))
+                        if cleanup_errors:
+                            raise RuntimeError(
+                                f"{hatch_error}; hachure temporaire non supprimée : "
+                                + "; ".join(cleanup_errors)
+                            ) from hatch_error
+                        if is_com_call_rejected(hatch_error):
+                            raise
+                        hatch_skipped += 1
+                        if len(errors) < 10:
+                            errors.append(str(hatch_error))
+                framed += 1
+        doc.Regen(1)
+
+    return jsonify({
+        "success": True,
+        "layer": HIGHLIGHT_LAYER,
+        "framed": framed,
+        "colors": colors,
+        "skipped": skipped,
+        "hatchCreated": hatch_created,
+        "hatchSkipped": hatch_skipped,
+        "truncated": truncated,
+        "unmanagedExisting": previous_cleanup["unmanaged"],
+        "cleanupErrors": previous_cleanup["errors"],
+        "errors": errors,
+    })
 
 
 @app.route('/api/highlight_blocks', methods=['GET', 'POST'])
@@ -3138,7 +3418,9 @@ def api_highlight_blocks():
     names = req_data.get("names") or []
     if not isinstance(names, list) or not names:
         return api_error("Sélectionnez au moins un bloc à surligner.", 400)
-    wanted = [str(name).strip() for name in names if str(name).strip()]
+    wanted = list(dict.fromkeys(
+        str(name).strip() for name in names if isinstance(name, str) and name.strip()
+    ))
     if not wanted:
         return api_error("Sélectionnez au moins un bloc à surligner.", 400)
 
@@ -3146,85 +3428,46 @@ def api_highlight_blocks():
         max_frames = min(max(int(req_data.get("maxFrames") or 2000), 1), 10000)
     except Exception:
         return api_error("Limite de cadres invalide.", 400)
+    try:
+        padding_percent = float(req_data.get("paddingPercent", 5))
+        transparency = int(req_data.get("transparency", 65))
+    except (TypeError, ValueError):
+        return api_error("Marge ou transparence invalide.", 400)
+    if not 0 <= padding_percent <= 25:
+        return api_error("La marge doit être comprise entre 0 et 25 %.", 400)
+    if not 0 <= transparency <= 90:
+        return api_error("La transparence doit être comprise entre 0 et 90 %.", 400)
+
+    fill_hatch = req_data.get("fillHatch", False) is True
+    expected_document = str(req_data.get("expectedDocument") or "").strip()
 
     try:
-        import pythoncom
-        import win32com.client
-
-        colors = {
-            name: HIGHLIGHT_COLORS[i % len(HIGHLIGHT_COLORS)]
-            for i, name in enumerate(wanted)
-        }
-        framed = 0
-        skipped = 0
-        truncated = False
-
-        with autocad_document() as doc:
-            clear_highlight_frames(doc)
-            try:
-                layer = doc.Layers.Item(HIGHLIGHT_LAYER)
-            except Exception:
-                layer = doc.Layers.Add(HIGHLIGHT_LAYER)
-            try:
-                layer.Plottable = False
-            except Exception:
-                pass
-
-            with insert_selection(doc, "KJL_HighlightScan") as selection:
-                for i in range(int(selection.Count)):
-                    entity = as_block_reference(selection.Item(i))
-                    name, _ = insert_name(entity)
-                    if name not in colors:
-                        continue
-                    if framed >= max_frames:
-                        truncated = True
-                        continue
-                    try:
-                        bounds = entity.GetBoundingBox()
-                        min_pt, max_pt = bounds[0], bounds[1]
-                        min_x, min_y = float(min_pt[0]), float(min_pt[1])
-                        max_x, max_y = float(max_pt[0]), float(max_pt[1])
-                        if max_x <= min_x or max_y <= min_y:
-                            skipped += 1
-                            continue
-                        pad = max(max_x - min_x, max_y - min_y) * 0.05
-                        vertices = win32com.client.VARIANT(
-                            pythoncom.VT_ARRAY | pythoncom.VT_R8,
-                            [
-                                min_x - pad, min_y - pad,
-                                max_x + pad, min_y - pad,
-                                max_x + pad, max_y + pad,
-                                min_x - pad, max_y + pad,
-                            ],
-                        )
-                        frame = doc.ModelSpace.AddLightWeightPolyline(vertices)
-                        frame.Closed = True
-                        frame.Layer = HIGHLIGHT_LAYER
-                        frame.color = colors[name]
-                        framed += 1
-                    except Exception:
-                        skipped += 1
-            doc.Regen(1)
-
-        return jsonify({
-            "success": True,
-            "layer": HIGHLIGHT_LAYER,
-            "framed": framed,
-            "colors": colors,
-            "skipped": skipped,
-            "truncated": truncated,
-        })
+        return create_block_highlights(
+            wanted,
+            max_frames,
+            padding_percent,
+            transparency,
+            fill_hatch,
+            expected_document,
+        )
     except Exception as err:
         return api_error(f"Surlignage des blocs impossible : {err}")
 
 
 @app.route('/api/clear_block_highlights', methods=['GET', 'POST'])
 def api_clear_block_highlights():
+    req_data = request.json or {}
+    expected_document = str(req_data.get("expectedDocument") or "").strip()
     try:
         with autocad_document() as doc:
-            removed = clear_highlight_frames(doc)
+            if expected_document and str(doc.Name).casefold() != expected_document.casefold():
+                return api_error(
+                    "Le dessin actif a changé. Aucun élément de surlignage n'a été effacé.",
+                    409,
+                )
+            result = clear_highlight_frames(doc)
             doc.Regen(1)
-        return jsonify({"success": True, "removed": removed})
+        return jsonify({"success": True, **result})
     except Exception as err:
         return api_error(f"Effacement des cadres impossible : {err}")
 
