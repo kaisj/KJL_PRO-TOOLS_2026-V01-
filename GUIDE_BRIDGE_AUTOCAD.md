@@ -34,6 +34,40 @@ Le SDK .NET n'est pas nécessaire pour lancer une DLL déjà construite. Il est
 nécessaire pour reconstruire le plugin. AutoCAD LT ne remplace pas AutoCAD
 complet pour la compilation ou l'exécution du bridge.
 
+## Chemins et dossiers à conserver
+
+Le plus simple lors d'un changement de machine est de conserver ou cloner tout
+le dossier du dépôt. Sur cette machine, il se trouve ici :
+
+```text
+C:\Users\jlass\PycharmProjects\KJ_Tools\kjl-pro-tools-2026_LY\kjl-pro-tools-2026\
+```
+
+Sur une autre machine, le profil utilisateur et le chemin parent peuvent
+différer. Les chemins importants sont :
+
+| Chemin | À quoi il sert | À conserver ? |
+| --- | --- | --- |
+| Dossier racine du dépôt | Frontend, backend Python, dépendances, scripts et source du plugin | Oui, ou recloner le dépôt Git |
+| `library_source\` dans le dépôt | Blocs DWG/DXF, documents et préférences de bibliothèque | Oui, sauvegarder séparément |
+| `%APPDATA%\Autodesk\ApplicationPlugins\KJLProTools2026.bundle\` | Plugin .NET pour AutoCAD 2025/2026 | Oui pour ces versions |
+| `%APPDATA%\Autodesk\ApplicationPlugins\KJLProTools2027.bundle\` | Plugin .NET pour AutoCAD 2027 | Oui pour cette version |
+| `.env.local` à la racine | Configuration locale, notamment la clé Gemini si utilisée | Sauvegarder de façon privée, ne pas publier |
+| Dossiers contenant les dessins DWG de travail | Dessins AutoCAD, souvent en dehors du dépôt | Sauvegarder séparément |
+
+`library_source\` contient des fichiers et états locaux qui ne sont pas tous
+versionnés par Git. Une copie du dépôt depuis GitHub ne remplace donc pas une
+sauvegarde de cette bibliothèque. De même, les dessins enregistrés dans
+`Documents` ou ailleurs ne sont pas automatiquement sauvegardés avec le
+projet.
+
+Les dossiers `.venv\`, `node_modules\`, `dist\`,
+`acad_plugin\KJLProToolsBridge\bin\` et
+`acad_plugin\KJLProToolsBridge\obj\` sont générés et peuvent être recréés avec
+les étapes ci-dessous; ils ne sont pas nécessaires dans une sauvegarde. Les
+bundles installés sous `%APPDATA%` sont distincts du dépôt : le script
+`install_bundle.ps1` les copie dans cet emplacement.
+
 ## Installation sur une nouvelle machine
 
 1. Récupérez le dépôt complet et ouvrez un terminal à sa racine.
