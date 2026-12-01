@@ -18,7 +18,9 @@ Pour utiliser l'application :
 
 - Windows et une version complète d'AutoCAD compatible.
 - Node.js avec npm.
-- Python 3 accessible par la commande `python`.
+- Python 3.12. Vérifiez la version réellement utilisée avec
+  `python --version`; activer un environnement virtuel peut sélectionner une
+  autre version que celle configurée dans PyCharm ou installée par défaut.
 
 Pour reconstruire le plugin .NET, il faut aussi le SDK .NET correspondant et
 les assemblies managées de la version complète d'AutoCAD installée. Les cibles
@@ -61,7 +63,7 @@ sauvegarde de cette bibliothèque. De même, les dessins enregistrés dans
 `Documents` ou ailleurs ne sont pas automatiquement sauvegardés avec le
 projet.
 
-Les dossiers `.venv\`, `node_modules\`, `dist\`,
+Les dossiers `.venv312\`, `node_modules\`, `dist\`,
 `acad_plugin\KJLProToolsBridge\bin\` et
 `acad_plugin\KJLProToolsBridge\obj\` sont générés et peuvent être recréés avec
 les étapes ci-dessous; ils ne sont pas nécessaires dans une sauvegarde. Les
@@ -74,10 +76,15 @@ bundles installés sous `%APPDATA%` sont distincts du dépôt : le script
 2. Installez les dépendances Python dans un environnement virtuel :
 
    ```powershell
-   py -m venv .venv
-   .\.venv\Scripts\Activate.ps1
+   py -3.12 -m venv .venv312
+   .\.venv312\Scripts\Activate.ps1
+   python --version
    python -m pip install -r requirements.txt
    ```
+
+   La commande `python --version` doit afficher Python 3.12.x. Utilisez un
+   nouveau dossier d'environnement si `.venv` existe déjà avec une autre
+   version de Python.
 
 3. Installez les dépendances du frontend :
 
@@ -125,7 +132,7 @@ bundles installés sous `%APPDATA%` sont distincts du dépôt : le script
    lancez :
 
    ```powershell
-   .\.venv\Scripts\Activate.ps1
+   .\.venv312\Scripts\Activate.ps1
    npm run dev
    ```
 

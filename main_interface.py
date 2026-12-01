@@ -55,10 +55,11 @@ def print_banner():
 try:
     from flask import Flask, jsonify, request, send_from_directory, send_file
     from flask_cors import CORS
-    HAS_FLASK = True
-except ImportError:
-    HAS_FLASK = False
-    print(" [!] CRITICAL: flask and/or flask_cors is missing! Run 'pip install Flask flask-cors'")
+except ImportError as err:
+    raise SystemExit(
+        "Flask and Flask-Cors are required. Activate the intended Python "
+        "environment, then run 'python -m pip install -r requirements.txt'."
+    ) from err
 
 app = Flask(__name__, static_folder="dist")
 CORS(app)  # Allow seamless cross-origin calls during Vite (3000) dev sessions
@@ -1869,10 +1870,6 @@ def serve_react_app(path):
 # =========================================================================
 def main():
     print_banner()
-    if not HAS_FLASK:
-        print(" [!] Execution stopped: Flask framework was not found. Please install dependencies.")
-        print("     COMMAND: pip install Flask flask-cors")
-        sys.exit(1)
         
     print(" [*] Server listening on: http://127.0.0.1:5000")
     print(f" [*] CAD Plugin Endpoint : {DEFAULT_CAD_PLUGIN_URL}")
