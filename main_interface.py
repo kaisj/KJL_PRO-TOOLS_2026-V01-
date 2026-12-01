@@ -311,8 +311,20 @@ def autocad_document():
         pythoncom.CoUninitialize()
 
 
+def com_error_hint(message):
+    """ Turns raw COM rejection codes into an actionable, honest message. """
+    text = str(message)
+    if "-2147418111" in text or "2147418111" in text:
+        return (
+            text
+            + " | AutoCAD est occupé par une commande en cours. "
+            + "Terminez-la ou appuyez sur Échap, puis réessayez."
+        )
+    return text
+
+
 def api_error(message, status=503):
-    return jsonify({"success": False, "error": str(message)}), status
+    return jsonify({"success": False, "error": com_error_hint(message)}), status
 
 
 @app.errorhandler(Exception)
@@ -336,6 +348,44 @@ def as_block_reference(entity):
         return win32com.client.CastTo(entity, "IAcadBlockReference")
     except Exception:
         return entity
+
+
+@contextmanager
+def insert_selection(doc, ss_name):
+    """ Yields AutoCAD's native INSERT selection set; always deletes it. """
+    import pythoncom
+    import win32com.client
+
+    try:
+        doc.SelectionSets.Item(ss_name).Delete()
+    except Exception:
+        pass
+    selection = doc.SelectionSets.Add(ss_name)
+    try:
+        filter_type = win32com.client.VARIANT(
+            pythoncom.VT_ARRAY | pythoncom.VT_I2, [0]
+        )
+        filter_data = win32com.client.VARIANT(
+            pythoncom.VT_ARRAY | pythoncom.VT_VARIANT, ["INSERT"]
+        )
+        selection.Select(5, None, None, filter_type, filter_data)
+        yield selection
+    finally:
+        try:
+            selection.Delete()
+        except Exception:
+            pass
+
+
+def insert_name(entity):
+    """ Effective name for dynamic blocks, raw name otherwise. """
+    raw = str(getattr(entity, "Name", "") or "")
+    effective = str(getattr(entity, "EffectiveName", "") or "")
+    return effective or raw, raw
+
+
+HIGHLIGHT_LAYER = "KJL_BLOCK_HIGHLIGHT"
+HIGHLIGHT_COLORS = [1, 3, 5, 2, 6, 4, 8, 30, 140, 210, 50, 20]
 
 
 # =========================================================================
@@ -377,6 +427,28 @@ def scan_status_payload():
         int((time.time() - state["started_at"]) * 1000) if state["started_at"] else 0
     )
     state.pop("last_result", None)
+    return state
+
+
+# Definition scans are slower than instance counts (30k+ block table entries)
+# and must not share the Block Counter scan state.
+DEFS_SCAN_LOCK = threading.Lock()
+DEFS_SCAN_STATE = {
+    "running": False,
+    "phase": "",
+    "processed": 0,
+    "total": 0,
+    "started_at": 0.0,
+    "last_error": None,
+}
+
+
+def definition_scan_status_payload():
+    with STATE_LOCK:
+        state = dict(DEFS_SCAN_STATE)
+    state["elapsed_ms"] = (
+        int((time.time() - state["started_at"]) * 1000) if state["started_at"] else 0
+    )
     return state
 
 
@@ -442,7 +514,7 @@ def win32_autocad_monitor_thread():
                 "active_layer": "",
                 "selection_count": 0,
                 "last_healthy_heartbeat": "",
-                "error_log": f"AutoCAD injoignable : {err}",
+                "error_log": com_error_hint(f"AutoCAD injoignable : {err}"),
             }
 
         with STATE_LOCK:
@@ -2171,50 +2243,170 @@ def api_import_layers():
     return api_error("L'import de calques depuis un fichier n'est pas implémenté dans ce bridge.", 501)
 
 
+@app.route('/api/scan_definitions_status', methods=['GET', 'POST'])
+def api_scan_definitions_status():
+    """ Progress of the block-definition scan (no COM access). """
+    return jsonify(definition_scan_status_payload())
+
+
 @app.route('/api/scan_block_definitions', methods=['GET', 'POST'])
 def api_scan_block_definitions():
-    blocks = []
+    """
+    Real block-table inventory with native INSERT filtering and live progress.
+
+    A second concurrent scan is rejected explicitly: two 30k-entry COM walks
+    would saturate the bridge and leave the UI without a response.
+    """
+    if not DEFS_SCAN_LOCK.acquire(blocking=False):
+        return api_error(
+            "Un scan des définitions de blocs est déjà en cours. Réessayez dans quelques instants.",
+            409,
+        )
+
     try:
+        with STATE_LOCK:
+            DEFS_SCAN_STATE.update({
+                "running": True,
+                "phase": "insertions",
+                "processed": 0,
+                "total": 0,
+                "started_at": time.time(),
+                "last_error": None,
+            })
+
         with autocad_document() as doc:
             ref_counts = {}
-            for entity in doc.ModelSpace:
-                entity = as_block_reference(entity)
-                if "BlockReference" not in str(getattr(entity, "ObjectName", "")):
-                    continue
-                name = str(getattr(entity, "EffectiveName", getattr(entity, "Name", "")))
-                if name:
-                    ref_counts[name] = ref_counts.get(name, 0) + 1
+            with insert_selection(doc, "KJL_DefinitionScan") as selection:
+                total_refs = int(selection.Count)
+                with STATE_LOCK:
+                    DEFS_SCAN_STATE["total"] = total_refs
+                for i in range(total_refs):
+                    entity = as_block_reference(selection.Item(i))
+                    name, _ = insert_name(entity)
+                    if name and not name.startswith('*'):
+                        ref_counts[name] = ref_counts.get(name, 0) + 1
+                    if (i + 1) % 100 == 0 or i + 1 == total_refs:
+                        with STATE_LOCK:
+                            DEFS_SCAN_STATE["processed"] = i + 1
 
-            for block_def in doc.Blocks:
-                name = str(block_def.Name)
-                if name.startswith('*'):
-                    continue
-                is_xref = bool(getattr(block_def, "IsXRef", False))
-                blocks.append({
-                    'name': name,
-                    'type': 'Dynamic' if getattr(block_def, "IsDynamicBlock", False) else 'Static',
-                    'count': ref_counts.get(name, 0),
-                    'isUsed': ref_counts.get(name, 0) > 0,
-                    'isXRef': is_xref,
-                    'path': str(getattr(block_def, "PathName", "")) if is_xref else 'Internal',
+            blocks = []
+            total_defs = int(doc.Blocks.Count)
+            with STATE_LOCK:
+                DEFS_SCAN_STATE.update({
+                    "phase": "définitions",
+                    "processed": 0,
+                    "total": total_defs,
                 })
+            for i, block_def in enumerate(doc.Blocks):
+                name = str(block_def.Name)
+                if not name.startswith('*'):
+                    is_xref = bool(getattr(block_def, "IsXRef", False))
+                    blocks.append({
+                        'name': name,
+                        'type': 'Dynamic' if getattr(block_def, "IsDynamicBlock", False) else 'Static',
+                        'count': ref_counts.get(name, 0),
+                        'isUsed': ref_counts.get(name, 0) > 0,
+                        'isXRef': is_xref,
+                        'path': str(getattr(block_def, "PathName", "")) if is_xref else 'Internal',
+                    })
+                if (i + 1) % 500 == 0 or i + 1 == total_defs:
+                    with STATE_LOCK:
+                        DEFS_SCAN_STATE["processed"] = i + 1
+
+        with STATE_LOCK:
+            WATCHDOG_STATE["last_scanned_blocks"] = list(blocks)
+        return jsonify(blocks)
     except Exception as err:
-        return api_error(f"Analyse des définitions de blocs impossible : {err}")
-    with STATE_LOCK:
-        WATCHDOG_STATE["last_scanned_layers"] = list(blocks)
-    return jsonify(blocks)
+        message = f"Analyse des définitions de blocs impossible : {err}"
+        with STATE_LOCK:
+            DEFS_SCAN_STATE["last_error"] = message
+        return api_error(message)
+    finally:
+        with STATE_LOCK:
+            DEFS_SCAN_STATE["running"] = False
+            DEFS_SCAN_STATE["phase"] = ""
+        DEFS_SCAN_LOCK.release()
+
+
+def unused_block_names(doc):
+    """ Real unused, non-anonymous, non-XRef block definitions in the active drawing. """
+    used = set()
+    with insert_selection(doc, "KJL_UnusedScan") as selection:
+        for i in range(int(selection.Count)):
+            name, _ = insert_name(as_block_reference(selection.Item(i)))
+            if name and not name.startswith('*'):
+                used.add(name)
+
+    unused = []
+    for block_def in doc.Blocks:
+        name = str(block_def.Name)
+        if name.startswith('*') or bool(getattr(block_def, "IsXRef", False)):
+            continue
+        if name not in used:
+            unused.append(name)
+    return unused
+
+
+@app.route('/api/preview_purge_blocks', methods=['GET', 'POST'])
+def api_preview_purge_blocks():
+    """ Read-only audit: exactly which definitions AutoCAD could purge. """
+    try:
+        with autocad_document() as doc:
+            names = unused_block_names(doc)
+        return jsonify({"success": True, "names": names, "count": len(names)})
+    except Exception as err:
+        return api_error(f"Audit des blocs inutilisés impossible : {err}")
 
 
 @app.route('/api/purge_unused_blocks', methods=['GET', 'POST'])
 def api_purge_unused_blocks():
+    """
+    Purges either an explicit selection or all unused definitions.
+
+    Never purges anonymous/dynamic tables or XRefs, and verifies each target
+    afterwards instead of trusting the -PURGE command output.
+    """
+    req_data = request.json or {}
+    requested = req_data.get("names")
+    if requested is not None and not isinstance(requested, list):
+        return api_error("La liste des blocs à purger doit être un tableau.", 400)
+
     try:
         with autocad_document() as doc:
-            before = len(doc.Blocks)
-            doc.SendCommand("-PURGE B * N\n")
-            purged = max(0, before - len(doc.Blocks))
+            unused = set(unused_block_names(doc))
+            if requested is None:
+                targets = sorted(unused)
+            else:
+                targets = [str(name).strip() for name in requested if str(name).strip()]
+                invalid = [name for name in targets if name not in unused]
+                if invalid:
+                    return api_error(
+                        "Blocs non purgeables (utilisés, anonymes ou absents) : "
+                        + ", ".join(invalid[:20]),
+                        400,
+                    )
+
+            if not targets:
+                return jsonify({
+                    "success": True, "purgedCount": 0, "purged": [], "error": None
+                })
+
+            for name in targets:
+                doc.SendCommand(f'-PURGE B "{name}" N\n')
+            time.sleep(0.3)
+            doc.Regen(1)
+
+            remaining = {str(block.Name) for block in doc.Blocks}
+            purged = [name for name in targets if name not in remaining]
+            failed = [name for name in targets if name in remaining]
+        return jsonify({
+            "success": not failed,
+            "purgedCount": len(purged),
+            "purged": purged,
+            "error": ("Purge non effectuée : " + ", ".join(failed)) if failed else None,
+        })
     except Exception as err:
         return api_error(f"Purge des blocs impossible : {err}")
-    return jsonify({"success": True, "error": None, "purgedCount": purged})
 
 
 @app.route('/api/rename_block', methods=['GET', 'POST'])
@@ -2233,9 +2425,99 @@ def api_rename_block():
     return jsonify({"success": True})
 
 
-def _wblock_export_path(block_name):
-    export_dir = os.path.join(BASE_DIR, "library_source", "exports")
-    os.makedirs(export_dir, exist_ok=True)
+@app.route('/api/batch_rename_blocks', methods=['GET', 'POST'])
+def api_batch_rename_blocks():
+    """
+    Transactional batch rename with dry-run, collision checks and rollback.
+
+    Chained renames (A->B while B->C) are rejected rather than executed in an
+    ambiguous order; the UI must show a clean, predictable preview.
+    """
+    req_data = request.json or {}
+    items = req_data.get("items") or []
+    dry_run = bool(req_data.get("dryRun", False))
+    if not isinstance(items, list) or not items:
+        return api_error("Aucun renommage à appliquer.", 400)
+
+    pairs = []
+    for item in items:
+        try:
+            old_name = str(item.get("oldName") or "").strip()
+            new_name = str(item.get("newName") or "").strip()
+        except AttributeError:
+            return api_error("Format d'élément de renommage invalide.", 400)
+        if not old_name or not new_name:
+            return api_error("Noms de bloc manquants.", 400)
+        pairs.append((old_name, new_name))
+
+    try:
+        with autocad_document() as doc:
+            existing = {str(block.Name) for block in doc.Blocks}
+            sources = {old for old, new in pairs if old != new}
+            missing = [old for old, _ in pairs if old not in existing]
+            if missing:
+                return api_error(
+                    "Définitions introuvables : " + ", ".join(missing[:20]), 404
+                )
+
+            planned = []
+            seen_targets = set()
+            for old, new in pairs:
+                if old == new:
+                    continue
+                if new in seen_targets:
+                    return api_error(f"Nom cible dupliqué : {new}", 400)
+                if new in existing and new not in sources:
+                    return api_error(f"Nom de bloc déjà utilisé : {new}", 409)
+                if new in sources:
+                    return api_error(
+                        f"Renommage en chaîne non pris en charge ({old} -> {new}).", 400
+                    )
+                seen_targets.add(new)
+                planned.append({"oldName": old, "newName": new})
+
+            if dry_run:
+                return jsonify({
+                    "success": True, "dryRun": True, "planned": planned,
+                    "count": len(planned), "applied": 0,
+                })
+
+            applied = []
+            doc.StartUndoMark()
+            try:
+                for old, new in planned:
+                    doc.Blocks.Item(old).Name = new
+                    applied.append((old, new))
+            except Exception:
+                for old, new in reversed(applied):
+                    try:
+                        doc.Blocks.Item(new).Name = old
+                    except Exception:
+                        pass
+                doc.EndUndoMark()
+                raise
+            doc.EndUndoMark()
+
+        return jsonify({
+            "success": True, "dryRun": False, "planned": planned,
+            "count": len(planned), "applied": len(applied),
+        })
+    except Exception as err:
+        return api_error(f"Renommage par lot impossible : {err}")
+
+
+def _wblock_export_path(block_name, export_dir=None):
+    """
+    Resolves a real user-selected export directory.
+
+    No silent fallback: when a path is supplied it must already exist and be a
+    directory. Only the no-path legacy call uses the project exports folder.
+    """
+    if export_dir is None:
+        export_dir = os.path.join(BASE_DIR, "library_source", "exports")
+    export_dir = os.path.abspath(str(export_dir))
+    if not os.path.isdir(export_dir):
+        raise ValueError(f"Dossier d'export introuvable : {export_dir}")
     safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in block_name)
     return os.path.join(export_dir, f"{safe_name}.dwg")
 
@@ -2246,7 +2528,10 @@ def api_export_wblock():
     block_name = str(req_data.get("blockName") or req_data.get("name") or "").strip()
     if not block_name:
         return api_error("Nom de bloc manquant.", 400)
-    output = _wblock_export_path(block_name)
+    try:
+        output = _wblock_export_path(block_name, req_data.get("path") or req_data.get("exportPath"))
+    except Exception as err:
+        return api_error(f"Chemin d'export invalide : {err}", 400)
     try:
         with autocad_document() as doc:
             doc.WBlock(output, block_name)
@@ -2261,13 +2546,25 @@ def api_batch_export_wblocks():
     block_names = req_data.get("blockNames") or req_data.get("names") or []
     if not block_names:
         return api_error("Aucun bloc à exporter.", 400)
+    export_dir = req_data.get("path") or req_data.get("exportPath")
+    try:
+        if export_dir:
+            export_dir = os.path.abspath(str(export_dir))
+            if not os.path.isdir(export_dir):
+                return api_error(f"Dossier d'export introuvable : {export_dir}", 400)
+        else:
+            export_dir = os.path.join(BASE_DIR, "library_source", "exports")
+            os.makedirs(export_dir, exist_ok=True)
+    except Exception as err:
+        return api_error(f"Chemin d'export invalide : {err}", 400)
+
     exported = []
     errors = []
     try:
         with autocad_document() as doc:
             for name in block_names:
                 name = str(name)
-                output = _wblock_export_path(name)
+                output = _wblock_export_path(name, export_dir)
                 try:
                     doc.WBlock(output, name)
                     exported.append(output)
@@ -2277,6 +2574,7 @@ def api_batch_export_wblocks():
         return api_error(f"Export WBlock impossible : {err}")
     return jsonify({
         "success": not errors, "exported": exported,
+        "exportDir": export_dir,
         "error": "; ".join(errors) if errors else None,
     })
 
@@ -2337,7 +2635,11 @@ def api_get_block_insertion_points():
                 for i in range(int(selection.Count)):
                     entity = as_block_reference(selection.Item(i))
                     try:
-                        name = str(entity.Name)
+                        effective, raw = insert_name(entity)
+                        # Key by the same name as the definition list/inspector.
+                        # Anonymous dynamic blocks (*U...) still resolve via
+                        # their effective name when AutoCAD exposes one.
+                        name = effective or raw
                         if name in points:
                             continue
                         insertion = entity.InsertionPoint
@@ -2492,6 +2794,362 @@ def api_update_label_live():
     except Exception as err:
         return api_error(f"Mise à jour de l'étiquette impossible : {err}")
     return jsonify({"success": True})
+
+
+# =========================================================================
+# BLOCK MANAGER — REAL INSPECTOR, HIGHLIGHT, XLSX EXPORT
+# =========================================================================
+def json_safe(value):
+    """ Converts COM variants into values Flask can serialise, without inventing data. """
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    try:
+        return str(value)
+    except Exception:
+        return None
+
+
+@app.route('/api/get_block_details', methods=['GET', 'POST'])
+def api_get_block_details():
+    """ Real attributes, dynamic properties and every INSERT of one definition. """
+    req_data = request.json or {}
+    name = str(req_data.get("name") or "").strip()
+    if not name:
+        return api_error("Nom de bloc manquant.", 400)
+    try:
+        max_instances = min(max(int(req_data.get("maxInstances") or 5000), 1), 20000)
+    except Exception:
+        return api_error("Limite d'instances invalide.", 400)
+
+    try:
+        with autocad_document() as doc:
+            definition = None
+            try:
+                definition = doc.Blocks.Item(name)
+            except Exception:
+                # Anonymous *U references may not be addressable by Item().
+                for block_def in doc.Blocks:
+                    if str(block_def.Name) == name:
+                        definition = block_def
+                        break
+
+            attributes = []
+            properties = []
+            instances = []
+            matched = 0
+            first_reference = None
+            first_raw = ""
+
+            with insert_selection(doc, "KJL_BlockDetails") as selection:
+                for i in range(int(selection.Count)):
+                    entity = as_block_reference(selection.Item(i))
+                    effective, raw = insert_name(entity)
+                    if name not in (effective, raw):
+                        continue
+                    matched += 1
+                    if first_reference is None:
+                        first_reference = entity
+                        first_raw = raw
+                    if len(instances) >= max_instances:
+                        continue
+                    try:
+                        point = entity.InsertionPoint
+                        instances.append({
+                            "handle": str(getattr(entity, "Handle", "") or ""),
+                            "x": float(point[0]),
+                            "y": float(point[1]),
+                            "z": float(point[2]),
+                            "layer": str(getattr(entity, "Layer", "") or ""),
+                            "scaleX": float(getattr(entity, "XScaleFactor", 1.0)),
+                            "scaleY": float(getattr(entity, "YScaleFactor", 1.0)),
+                            "rotation": float(getattr(entity, "Rotation", 0.0)),
+                            "dynamicName": raw if raw.startswith("*U") else "",
+                        })
+                    except Exception:
+                        continue
+
+            if first_reference is not None:
+                try:
+                    for attribute in first_reference.GetAttributes():
+                        attributes.append({
+                            "tag": str(getattr(attribute, "TagString", "") or ""),
+                            "text": str(getattr(attribute, "TextString", "") or ""),
+                        })
+                except Exception:
+                    pass
+                try:
+                    for prop in first_reference.GetDynamicBlockProperties():
+                        properties.append({
+                            "name": str(getattr(prop, "PropertyName", "") or ""),
+                            "value": json_safe(getattr(prop, "Value", None)),
+                        })
+                except Exception:
+                    pass
+
+            if definition is not None:
+                is_dynamic = bool(getattr(definition, "IsDynamicBlock", False))
+                is_xref = bool(getattr(definition, "IsXRef", False))
+                path = str(getattr(definition, "PathName", "")) if is_xref else "Internal"
+            else:
+                # Real reference data is still authoritative when the table
+                # record is anonymous and cannot be resolved by COM Item().
+                if matched == 0:
+                    return api_error(f"Définition de bloc introuvable : {name}", 404)
+                is_dynamic = bool(properties) or first_raw.startswith("*U")
+                is_xref = False
+                path = "Internal"
+
+            payload = {
+                "success": True,
+                "name": name,
+                "type": "Dynamic" if is_dynamic else "Static",
+                "isXRef": is_xref,
+                "path": path,
+                "instanceCount": matched,
+                "attributes": attributes,
+                "properties": properties,
+                "instances": instances,
+                "truncated": matched > len(instances),
+            }
+
+        return jsonify(payload)
+    except Exception as err:
+        return api_error(f"Lecture des détails du bloc impossible : {err}")
+
+
+def clear_highlight_frames(doc):
+    """
+    Removes only this tool's temporary highlight geometry.
+
+    Uses AutoCAD's native layer filter instead of walking every ModelSpace
+    entity: large MEP drawings can contain hundreds of thousands of entities
+    and a full COM enumeration would stall the request for minutes.
+    """
+    import pythoncom
+    import win32com.client
+
+    ss_name = "KJL_ClearHighlights"
+    try:
+        doc.SelectionSets.Item(ss_name).Delete()
+    except Exception:
+        pass
+    selection = doc.SelectionSets.Add(ss_name)
+    removed = 0
+    try:
+        filter_type = win32com.client.VARIANT(
+            pythoncom.VT_ARRAY | pythoncom.VT_I2, [8]
+        )
+        filter_data = win32com.client.VARIANT(
+            pythoncom.VT_ARRAY | pythoncom.VT_VARIANT, [HIGHLIGHT_LAYER]
+        )
+        selection.Select(5, None, None, filter_type, filter_data)
+        entities = [selection.Item(i) for i in range(int(selection.Count))]
+        for entity in entities:
+            try:
+                entity.Delete()
+                removed += 1
+            except Exception:
+                continue
+    finally:
+        try:
+            selection.Delete()
+        except Exception:
+            pass
+    try:
+        doc.Layers.Item(HIGHLIGHT_LAYER).Delete()
+    except Exception:
+        pass
+    return removed
+
+
+@app.route('/api/highlight_blocks', methods=['GET', 'POST'])
+def api_highlight_blocks():
+    """
+    Draws temporary coloured frames around instances of the selected blocks.
+
+    No zoom, no selection change, and no other block is framed. Frames live on
+    a dedicated non-plottable layer and can be removed explicitly.
+    """
+    req_data = request.json or {}
+    names = req_data.get("names") or []
+    if not isinstance(names, list) or not names:
+        return api_error("Sélectionnez au moins un bloc à surligner.", 400)
+    wanted = [str(name).strip() for name in names if str(name).strip()]
+    if not wanted:
+        return api_error("Sélectionnez au moins un bloc à surligner.", 400)
+
+    try:
+        max_frames = min(max(int(req_data.get("maxFrames") or 2000), 1), 10000)
+    except Exception:
+        return api_error("Limite de cadres invalide.", 400)
+
+    try:
+        import pythoncom
+        import win32com.client
+
+        colors = {
+            name: HIGHLIGHT_COLORS[i % len(HIGHLIGHT_COLORS)]
+            for i, name in enumerate(wanted)
+        }
+        framed = 0
+        skipped = 0
+        truncated = False
+
+        with autocad_document() as doc:
+            clear_highlight_frames(doc)
+            try:
+                layer = doc.Layers.Item(HIGHLIGHT_LAYER)
+            except Exception:
+                layer = doc.Layers.Add(HIGHLIGHT_LAYER)
+            try:
+                layer.Plottable = False
+            except Exception:
+                pass
+
+            with insert_selection(doc, "KJL_HighlightScan") as selection:
+                for i in range(int(selection.Count)):
+                    entity = as_block_reference(selection.Item(i))
+                    name, _ = insert_name(entity)
+                    if name not in colors:
+                        continue
+                    if framed >= max_frames:
+                        truncated = True
+                        continue
+                    try:
+                        bounds = entity.GetBoundingBox()
+                        min_pt, max_pt = bounds[0], bounds[1]
+                        min_x, min_y = float(min_pt[0]), float(min_pt[1])
+                        max_x, max_y = float(max_pt[0]), float(max_pt[1])
+                        if max_x <= min_x or max_y <= min_y:
+                            skipped += 1
+                            continue
+                        pad = max(max_x - min_x, max_y - min_y) * 0.05
+                        vertices = win32com.client.VARIANT(
+                            pythoncom.VT_ARRAY | pythoncom.VT_R8,
+                            [
+                                min_x - pad, min_y - pad,
+                                max_x + pad, min_y - pad,
+                                max_x + pad, max_y + pad,
+                                min_x - pad, max_y + pad,
+                            ],
+                        )
+                        frame = doc.ModelSpace.AddLightWeightPolyline(vertices)
+                        frame.Closed = True
+                        frame.Layer = HIGHLIGHT_LAYER
+                        frame.color = colors[name]
+                        framed += 1
+                    except Exception:
+                        skipped += 1
+            doc.Regen(1)
+
+        return jsonify({
+            "success": True,
+            "layer": HIGHLIGHT_LAYER,
+            "framed": framed,
+            "colors": colors,
+            "skipped": skipped,
+            "truncated": truncated,
+        })
+    except Exception as err:
+        return api_error(f"Surlignage des blocs impossible : {err}")
+
+
+@app.route('/api/clear_block_highlights', methods=['GET', 'POST'])
+def api_clear_block_highlights():
+    try:
+        with autocad_document() as doc:
+            removed = clear_highlight_frames(doc)
+            doc.Regen(1)
+        return jsonify({"success": True, "removed": removed})
+    except Exception as err:
+        return api_error(f"Effacement des cadres impossible : {err}")
+
+
+@app.route('/api/choose_save_path', methods=['GET', 'POST'])
+def api_choose_save_path():
+    """ Native Windows 'Save as' dialog. Cancellation is explicit, never a fallback. """
+    req_data = request.json or {}
+    default_name = str(req_data.get("defaultName") or "export.xlsx")
+    if not default_name.lower().endswith(".xlsx"):
+        default_name += ".xlsx"
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            root.attributes("-topmost", True)
+        except Exception:
+            pass
+        path = filedialog.asksaveasfilename(
+            title=str(req_data.get("title") or "Enregistrer le classeur"),
+            defaultextension=".xlsx",
+            initialfile=default_name,
+            filetypes=[("Classeur Excel", "*.xlsx")],
+        )
+        root.destroy()
+    except Exception as err:
+        return api_error(f"Boîte d'enregistrement indisponible : {err}")
+
+    if not path:
+        return jsonify({"success": True, "cancelled": True, "path": None})
+    return jsonify({"success": True, "cancelled": False, "path": os.path.abspath(str(path))})
+
+
+@app.route('/api/export_blocks_xlsx', methods=['GET', 'POST'])
+def api_export_blocks_xlsx():
+    """ Writes the real block inventory to an explicitly chosen .xlsx file. """
+    req_data = request.json or {}
+    rows = req_data.get("rows") or []
+    save_path = str(req_data.get("savePath") or "").strip()
+    if not isinstance(rows, list):
+        return api_error("Données d'export invalides.", 400)
+    if not save_path:
+        return api_error("Aucun emplacement d'enregistrement fourni.", 400)
+    if not save_path.lower().endswith(".xlsx"):
+        return api_error("Le fichier doit porter l'extension .xlsx.", 400)
+    parent = os.path.dirname(os.path.abspath(save_path))
+    if not os.path.isdir(parent):
+        return api_error(f"Dossier d'enregistrement introuvable : {parent}", 400)
+
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Font
+
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "Blocs"
+        headers = ["Nom du bloc", "Type", "Instances", "Utilisé", "XRef", "Chemin"]
+        sheet.append(headers)
+        for cell in sheet[1]:
+            cell.font = Font(bold=True)
+
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            sheet.append([
+                str(row.get("name") or ""),
+                str(row.get("type") or ""),
+                row.get("count", 0),
+                "Oui" if row.get("isUsed") else "Non",
+                "Oui" if row.get("isXRef") else "Non",
+                str(row.get("path") or ""),
+            ])
+
+        summary = workbook.create_sheet("Résumé")
+        summary.append(["Dessin", str(req_data.get("activeFile") or "")])
+        summary.append(["Blocs exportés", len(rows)])
+        summary.append(["Instances", sum(int(r.get("count") or 0) for r in rows if isinstance(r, dict))])
+        summary.append(["Dynamiques", sum(1 for r in rows if isinstance(r, dict) and r.get("type") == "Dynamic")])
+        summary.append(["XRef", sum(1 for r in rows if isinstance(r, dict) and r.get("isXRef"))])
+        for cell in summary["A"]:
+            cell.font = Font(bold=True)
+
+        workbook.save(save_path)
+        return jsonify({"success": True, "path": save_path, "rows": len(rows)})
+    except Exception as err:
+        return api_error(f"Export XLSX impossible : {err}")
 
 
 # =========================================================================

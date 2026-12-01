@@ -20,6 +20,7 @@ bridge.log
 
 # Local runtime library state
 library_source/.kjl_collections.json
+library_source/exports/
 
 # Editor directories and files
 .vscode/*

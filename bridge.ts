@@ -401,22 +401,47 @@ export const CADService = {
 
   // Block Management
   async scanBlockDefinitions() {
-    return requestAPI("scan_block_definitions", {});
+    // 30k+ definitions through COM can take several minutes.
+    return requestAPI("scan_block_definitions", {}, 300000);
+  },
+  async getDefinitionScanStatus() {
+    return requestAPI("scan_definitions_status", {}, 5000);
   },
   async getBlockInsertionPoints() {
     return requestAPI("get_block_insertion_points", {});
   },
-  async purgeUnusedBlocks() {
-    return requestAPI("purge_unused_blocks", {});
+  async getBlockDetails(name: string, maxInstances = 5000) {
+    return requestAPI("get_block_details", { name, maxInstances }, 120000);
+  },
+  async highlightBlocks(names: string[]) {
+    return requestAPI("highlight_blocks", { names }, 300000);
+  },
+  async clearBlockHighlights() {
+    return requestAPI("clear_block_highlights", {}, 30000);
+  },
+  async previewPurgeBlocks() {
+    return requestAPI("preview_purge_blocks", {}, 300000);
+  },
+  async purgeUnusedBlocks(names?: string[]) {
+    return requestAPI("purge_unused_blocks", names ? { names } : {}, 300000);
   },
   async renameBlock(oldName: string, newName: string) {
     return requestAPI("rename_block", { oldName, newName });
+  },
+  async batchRenameBlocks(items: Array<{ oldName: string; newName: string }>, dryRun = false) {
+    return requestAPI("batch_rename_blocks", { items, dryRun }, 300000);
+  },
+  async chooseSavePath(defaultName: string, title?: string) {
+    return requestAPI("choose_save_path", { defaultName, title }, 300000);
+  },
+  async exportBlocksXlsx(rows: any[], savePath: string, activeFile?: string) {
+    return requestAPI("export_blocks_xlsx", { rows, savePath, activeFile }, 120000);
   },
   async exportWBlock(blockName: string, path: string, options: any) {
     return requestAPI("export_wblock", { blockName, path, options });
   },
   async batchExportWBlocks(names: string[], path: string, options: any) {
-    return requestAPI("batch_export_wblocks", { names, path, options });
+    return requestAPI("batch_export_wblocks", { names, path, options }, 300000);
   },
 
   // Advanced Tools

@@ -141,6 +141,14 @@ const getBlockPreviewSVGPath = (nameStr: string) => {
   );
 };
 
+// ACI colours used by the backend highlight palette (same order).
+const ACI_HEX: Record<number, string> = {
+  1: '#ef4444', 3: '#22c55e', 5: '#3b82f6', 2: '#eab308',
+  6: '#a855f7', 4: '#06b6d4', 8: '#94a3b8', 30: '#f97316',
+  140: '#14b8a6', 210: '#ec4899', 50: '#f59e0b', 20: '#84cc16'
+};
+const aciHex = (aci: unknown) => ACI_HEX[Number(aci)] || '#0ea5e9';
+
 interface BlockManagerProps {
   activeFile?: string;
 }
@@ -151,7 +159,13 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
   const [loading, setLoading] = useState(false);
   const [isConnected, setIsConnected] = useState(CADHeartbeat.getState().connected);
 
-  useEffect(() => CADHeartbeat.subscribe((state) => setIsConnected(state.connected)), []);
+  useEffect(() => {
+    const unsubscribe = CADHeartbeat.subscribe((state) => setIsConnected(state.connected));
+    return () => {
+      unsubscribe();
+      stopDefsProgressPolling();
+    };
+  }, []);
 
   const formatCoord = (value?: number) =>
     typeof value === 'number' && Number.isFinite(value) ? value.toFixed(2) : '—';
@@ -159,6 +173,15 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedBlockNames, setSelectedBlockNames] = useState<string[]>([]);
   const [exportPath, setExportPath] = useState('C:/KJL_Library/Blocks/');
+  const [defsProgress, setDefsProgress] = useState({ running: false, phase: '', processed: 0, total: 0, elapsedMs: 0 });
+  const defsTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const defsStartedAt = useRef<number>(0);
+  const [blockDetails, setBlockDetails] = useState<any>(null);
+  const [detailsLoading, setDetailsLoading] = useState(false);
+  const [highlightInfo, setHighlightInfo] = useState<any>(null);
+  const [purgeCandidates, setPurgeCandidates] = useState<string[]>([]);
+  const [selectedPurgeNames, setSelectedPurgeNames] = useState<string[]>([]);
+  const [renamePreview, setRenamePreview] = useState<Array<{ oldName: string; newName: string }> | null>(null);
 
   // Custom added enhancement state controllers
   const [sidebarTab, setSidebarTab] = useState<'wblock' | 'rename' | 'inspector'>('inspector');
@@ -187,17 +210,47 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
   const cacheKeyDefs = useMemo(() => `kjl_opt_block_defs_${activeFile || 'default'}`, [activeFile]);
   const cacheKeyInsertions = useMemo(() => `kjl_opt_block_insertions_${activeFile || 'default'}`, [activeFile]);
 
+  const stopDefsProgressPolling = () => {
+    if (defsTimer.current) {
+      clearInterval(defsTimer.current);
+      defsTimer.current = null;
+    }
+  };
+
   const fetchBlocks = async (forceFresh = false) => {
+    stopDefsProgressPolling();
     setLoading(true);
     if (!forceFresh) {
       const cached = readCachedJSON<BlockDefinition[]>(cacheKeyDefs);
       if (Array.isArray(cached) && cached.length > 0) {
         setBlocks(cached);
         setLoading(false);
-        addToast(`Base de définitions de [${activeFile || 'default'}] chargée !`, "info");
+        addToast(`Base de définitions de [${activeFile || 'default'}] chargée du cache local.`, "info");
         return;
       }
     }
+
+    defsStartedAt.current = performance.now();
+    setDefsProgress({ running: true, phase: 'connexion', processed: 0, total: 0, elapsedMs: 0 });
+    defsTimer.current = setInterval(() => {
+      setDefsProgress(prev => ({
+        ...prev,
+        elapsedMs: Math.round(performance.now() - defsStartedAt.current)
+      }));
+      CADService.getDefinitionScanStatus()
+        .then((status: any) => {
+          if (status && typeof status.processed === 'number') {
+            setDefsProgress(prev => ({
+              ...prev,
+              running: !!status.running,
+              phase: status.phase || prev.phase,
+              processed: status.processed,
+              total: status.total || 0
+            }));
+          }
+        })
+        .catch(() => { /* progression best-effort; the scan result carries errors */ });
+    }, 1000);
 
     try {
       const data = await CADService.scanBlockDefinitions();
@@ -207,9 +260,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
         if (!write.ok) {
           addToast(`Cache des définitions non enregistré : ${write.error}`, "error");
         }
-        if (forceFresh) {
-          addToast(`[${activeFile || 'Dessin'}] Base de définitions CAO rafraîchie : ${data.length} blocs trouvés.`, "success");
-        }
+        addToast(`[${activeFile || 'Dessin'}] ${data.length} définitions réelles lues depuis AutoCAD.`, "success");
       } else {
         addToast(`Échec de la récupération des définitions : ${data?.error || 'réponse inattendue'}`, "error");
       }
@@ -218,8 +269,10 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
       console.error(e);
       addToast(`Échec de la récupération des définitions de blocs : ${e?.message || String(e)}`, "error");
     }
-    finally { 
-      setLoading(false); 
+    finally {
+      stopDefsProgressPolling();
+      setDefsProgress(prev => ({ ...prev, running: false }));
+      setLoading(false);
     }
   };
 
@@ -261,6 +314,31 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     }
   }, [localInsertionOverrides, cacheKeyInsertions, addToast]);
 
+  // Real AutoCAD inspector data for the active definition (attributes, dynamic
+  // properties, every instance). Never derived from the schematic icon.
+  useEffect(() => {
+    let alive = true;
+    if (!activeBlockName) {
+      setBlockDetails(null);
+      return;
+    }
+    setDetailsLoading(true);
+    CADService.getBlockDetails(activeBlockName)
+      .then((details: any) => {
+        if (!alive) return;
+        setBlockDetails(details?.success ? details : null);
+      })
+      .catch((err: any) => {
+        if (!alive) return;
+        console.error(err);
+        setBlockDetails(null);
+      })
+      .finally(() => {
+        if (alive) setDetailsLoading(false);
+      });
+    return () => { alive = false; };
+  }, [activeBlockName]);
+
   const filteredBlocks = useMemo(() => {
     return (blocks || []).filter(b => b.name.toLowerCase().includes(searchQuery.toLowerCase()));
   }, [blocks, searchQuery]);
@@ -296,31 +374,135 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     }
   };
 
-  const handlePurgeUnused = async () => {
-    setLoading(true);
-    try {
-      const res = await CADService.purgeUnusedBlocks();
-      if (res && res.success) {
-        addToast(`Purge des blocs inutilisés terminée : ${res.purgedCount || 0} blocs supprimés !`, "success");
-        fetchBlocks();
-      }
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const handleExportBlocks = async () => {
     if (selectedBlockNames.length === 0) return;
     setLoading(true);
     try {
       const res = await CADService.batchExportWBlocks(selectedBlockNames, exportPath, {});
       if (res && res.success) {
-        addToast(`${selectedBlockNames.length} blocs exportés avec succès vers ${exportPath}`, "success");
+        addToast(`${res.exported?.length || 0} blocs exportés vers ${res.exportDir || exportPath}`, "success");
+      } else {
+        addToast(`Export partiel ou impossible : ${res?.error || 'réponse inattendue'}`, "error");
       }
-    } catch (e) {
-      console.error(e);
+    } catch (e: any) {
+      addToast(`Export WBLOCK impossible : ${e?.message || String(e)}`, "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleHighlightSelected = async () => {
+    if (selectedBlockNames.length === 0) {
+      addToast("Sélectionnez d'abord les blocs à encadrer.", "error");
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await CADService.highlightBlocks(selectedBlockNames);
+      if (res?.success) {
+        setHighlightInfo(res);
+        addToast(
+          `${res.framed} cadres créés sur ${selectedBlockNames.length} bloc(s) sélectionné(s)${res.truncated ? ' (limite atteinte)' : ''}.`,
+          res.truncated ? "error" : "success"
+        );
+      } else {
+        addToast(`Surlignage impossible : ${res?.error || 'réponse inattendue'}`, "error");
+      }
+    } catch (e: any) {
+      addToast(`Surlignage impossible : ${e?.message || String(e)}`, "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleClearHighlights = async () => {
+    setLoading(true);
+    try {
+      const res = await CADService.clearBlockHighlights();
+      setHighlightInfo(null);
+      addToast(`${res?.removed || 0} cadre(s) temporaire(s) effacé(s) dans AutoCAD.`, "info");
+    } catch (e: any) {
+      addToast(`Effacement des cadres impossible : ${e?.message || String(e)}`, "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handlePreviewPurge = async () => {
+    setLoading(true);
+    try {
+      const res = await CADService.previewPurgeBlocks();
+      if (res?.success) {
+        setPurgeCandidates(res.names || []);
+        setSelectedPurgeNames([]);
+        addToast(`${res.count} définition(s) réellement inutilisée(s) trouvée(s).`, "info");
+      } else {
+        addToast(`Audit de purge impossible : ${res?.error || 'réponse inattendue'}`, "error");
+      }
+    } catch (e: any) {
+      addToast(`Audit de purge impossible : ${e?.message || String(e)}`, "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const togglePurgeName = (name: string) => {
+    setSelectedPurgeNames(prev =>
+      prev.includes(name) ? prev.filter(n => n !== name) : [...prev, name]
+    );
+  };
+
+  const handlePurgeSelected = async () => {
+    if (selectedPurgeNames.length === 0) {
+      addToast("Cochez au moins un bloc à purger.", "error");
+      return;
+    }
+    if (!window.confirm(`Purger définitivement ${selectedPurgeNames.length} définition(s) dans AutoCAD ?`)) return;
+    setLoading(true);
+    try {
+      const res = await CADService.purgeUnusedBlocks(selectedPurgeNames);
+      if (res?.success) {
+        addToast(`${res.purgedCount} définition(s) purgée(s) et vérifiée(s).`, "success");
+        setPurgeCandidates([]);
+        setSelectedPurgeNames([]);
+        await fetchBlocks(true);
+      } else {
+        addToast(`Purge impossible : ${res?.error || 'réponse inattendue'}`, "error");
+      }
+    } catch (e: any) {
+      addToast(`Purge impossible : ${e?.message || String(e)}`, "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleExportXlsx = async () => {
+    const rows = selectedBlockNames.length > 0
+      ? filteredBlocks.filter(b => selectedBlockNames.includes(b.name))
+      : filteredBlocks;
+    if (rows.length === 0) {
+      addToast("Aucun bloc à exporter.", "error");
+      return;
+    }
+    setLoading(true);
+    try {
+      const safeBase = (activeFile || 'blocks').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60);
+      const choice = await CADService.chooseSavePath(
+        `${safeBase}_blocks.xlsx`,
+        "Enregistrer l'inventaire des blocs"
+      );
+      if (choice?.cancelled || !choice?.path) {
+        addToast("Export annulé : aucun fichier enregistré.", "info");
+        return;
+      }
+      const res = await CADService.exportBlocksXlsx(rows, choice.path, activeFile);
+      if (res?.success) {
+        addToast(`Inventaire XLSX enregistré : ${res.path}`, "success");
+      } else {
+        addToast(`Export XLSX impossible : ${res?.error || 'réponse inattendue'}`, "error");
+      }
+    } catch (e: any) {
+      addToast(`Export XLSX impossible : ${e?.message || String(e)}`, "error");
     } finally {
       setLoading(false);
     }
@@ -341,27 +523,50 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     return next;
   };
 
+  const renameItems = () => selectedBlockNames
+    .map(oldName => ({ oldName, newName: computeRenamed(oldName) }))
+    .filter(item => item.newName && item.newName !== item.oldName);
+
+  const handlePreviewRename = async () => {
+    const items = renameItems();
+    if (items.length === 0) {
+      addToast("Aucun renommage à prévisualiser.", "error");
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await CADService.batchRenameBlocks(items, true);
+      if (res?.success) {
+        setRenamePreview(res.planned || []);
+        addToast(`${res.count} renommage(s) valide(s), sans collision.`, "info");
+      } else {
+        addToast(`Aperçu impossible : ${res?.error || 'réponse inattendue'}`, "error");
+      }
+    } catch (err: any) {
+      addToast(`Aperçu impossible : ${err?.message || String(err)}`, "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleBatchRename = async () => {
-    if (selectedBlockNames.length === 0) {
+    const items = renameItems();
+    if (items.length === 0) {
       addToast("Veuillez sélectionner un ou plusieurs blocs à renommer en lot.", "error");
       return;
     }
 
     setLoading(true);
-    let renamed = 0;
     try {
-      for (const oldName of selectedBlockNames) {
-        const newName = computeRenamed(oldName);
-        if (!newName || newName === oldName) continue;
-        const res = await CADService.renameBlock(oldName, newName);
-        if (res?.error || res?.success === false) {
-          throw new Error(res?.error || `AutoCAD a refusé le renommage de ${oldName}`);
-        }
-        renamed += 1;
+      const res = await CADService.batchRenameBlocks(items, false);
+      if (!res?.success) {
+        addToast(`Renommage impossible : ${res?.error || 'réponse inattendue'}`, "error");
+        return;
       }
       await fetchBlocks(true);
       setSelectedBlockNames([]);
-      addToast(`${renamed} bloc(s) renommé(s) dans AutoCAD.`, "success");
+      setRenamePreview(null);
+      addToast(`${res.applied} bloc(s) renommé(s) dans AutoCAD (annulation groupée disponible).`, "success");
       setRenamePrefix('');
       setRenameSuffix('');
       setRenameFind('');
@@ -448,7 +653,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                 <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
                   <div className="flex items-center gap-2">
                     <Crosshair size={16} className="text-cyan-500 animate-spin" strokeWidth={2.5} />
-                    <span className="text-[10px] font-black text-slate-800 dark:text-slate-100 uppercase tracking-widest">APERÇU SCHÉMATIQUE DU BLOC</span>
+                    <span className="text-[10px] font-black text-slate-800 dark:text-slate-100 uppercase tracking-widest">INSPECTEUR BLOC — DONNÉES CAO RÉELLES</span>
                   </div>
                   <span className="px-2.5 py-0.5 rounded-full text-[8px] font-black bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 uppercase tracking-wider">
                     {blocks.find(b => b.name === activeBlockName)?.type || 'Static'}
@@ -461,6 +666,74 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                   <h4 className="text-sm font-black text-slate-800 dark:text-slate-100 uppercase truncate" title={activeBlockName}>
                     {activeBlockName}
                   </h4>
+                </div>
+
+                {/* Real AutoCAD data: attributes, dynamic properties, all instances */}
+                <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[8px] font-black text-slate-400 uppercase tracking-widest">DONNÉES CAO RÉELLES</span>
+                    {detailsLoading ? (
+                      <Loader2 size={12} className="animate-spin text-cyan-500" />
+                    ) : (
+                      <span className="text-[8px] font-black text-cyan-600 dark:text-cyan-400 uppercase">
+                        {blockDetails?.instanceCount ?? 0} insertion(s)
+                      </span>
+                    )}
+                  </div>
+                  {blockDetails ? (
+                    <>
+                      <div className="flex flex-wrap gap-1.5 text-[8px] font-bold">
+                        <span className="px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-600 dark:text-cyan-400">
+                          {blockDetails.type}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                          {blockDetails.isXRef ? 'XRef' : 'Interne'}
+                        </span>
+                        {blockDetails.truncated && (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-600">
+                            liste tronquée
+                          </span>
+                        )}
+                      </div>
+                      {blockDetails.attributes?.length > 0 && (
+                        <div className="space-y-1">
+                          <span className="text-[7px] font-black text-slate-400 uppercase">ATTRIBUTS</span>
+                          {blockDetails.attributes.slice(0, 8).map((attr: any, idx: number) => (
+                            <div key={idx} className="flex justify-between gap-2 font-mono text-[9px] text-slate-600 dark:text-slate-300">
+                              <span className="font-bold">{attr.tag}</span>
+                              <span className="truncate">{attr.text}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {blockDetails.properties?.length > 0 && (
+                        <div className="space-y-1">
+                          <span className="text-[7px] font-black text-slate-400 uppercase">PROPRIÉTÉS DYNAMIQUES</span>
+                          {blockDetails.properties.slice(0, 8).map((prop: any, idx: number) => (
+                            <div key={idx} className="flex justify-between gap-2 font-mono text-[9px] text-slate-600 dark:text-slate-300">
+                              <span className="font-bold">{prop.name}</span>
+                              <span className="truncate">{String(prop.value)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {blockDetails.instances?.length > 0 && (
+                        <div className="space-y-1">
+                          <span className="text-[7px] font-black text-slate-400 uppercase">OCCURRENCES (CALQUE / POINT)</span>
+                          {blockDetails.instances.slice(0, 6).map((inst: any, idx: number) => (
+                            <div key={idx} className="flex justify-between gap-2 font-mono text-[9px] text-slate-600 dark:text-slate-300">
+                              <span className="truncate">{inst.layer || '—'}</span>
+                              <span>{formatCoord(inst.x)} / {formatCoord(inst.y)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <p className="text-[9px] text-slate-400 italic">
+                      Données CAO indisponibles pour cette définition.
+                    </p>
+                  )}
                 </div>
 
                 {/* Dynamic AutoCAD Vector Canvas/Generator with Coordinate Axis Overlay */}
@@ -730,9 +1003,34 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                   </div>
                 </div>
 
+                <button
+                  onClick={handlePreviewRename}
+                  disabled={selectedBlockNames.length === 0 || loading}
+                  className="w-full py-2.5 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-900 border border-amber-500/20 text-amber-600 dark:text-amber-400 rounded-xl font-black text-[10px] uppercase tracking-widest transition-all disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                >
+                  <Info size={13} /> APERÇU DES RENOMMAGES
+                </button>
+
+                {renamePreview && (
+                  <div className="max-h-36 overflow-auto custom-scrollbar bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 p-2.5 space-y-1">
+                    <span className="text-[7px] font-black text-slate-400 uppercase block mb-1">
+                      {renamePreview.length} changement(s) validé(s) — collisions exclues
+                    </span>
+                    {renamePreview.length === 0 ? (
+                      <p className="text-[9px] text-slate-400 italic">Aucun changement à appliquer.</p>
+                    ) : renamePreview.map((item, idx) => (
+                      <div key={idx} className="font-mono text-[9px] text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                        <span className="truncate max-w-[45%]" title={item.oldName}>{item.oldName}</span>
+                        <ChevronRight size={10} className="shrink-0 text-amber-500" />
+                        <span className="truncate font-bold text-amber-600 dark:text-amber-400" title={item.newName}>{item.newName}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 <button 
                   onClick={handleBatchRename}
-                  disabled={selectedBlockNames.length === 0}
+                  disabled={selectedBlockNames.length === 0 || loading}
                   className="w-full py-3.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white dark:text-slate-950 rounded-2xl font-black text-xs uppercase tracking-widest shadow-lg transition-all disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                 >
                   <Paintbrush size={14} /> EXECUTE BULK RENAME
@@ -833,14 +1131,47 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                </div>
             </section>
 
-            {/* Bottom Actions Audit / Purge */}
-            <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-[2rem] p-4 shadow-md flex items-center justify-between">
-               <span className="text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-widest pl-1">GLOBAL AUDIT</span>
-               <button 
-                 onClick={handlePurgeUnused}
-                 className="px-3.5 py-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-500 rounded-xl border border-red-500/20 transition-all text-[9px] font-black uppercase tracking-wider"
+            {/* Selective, verified purge */}
+            <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-[2rem] p-4 shadow-md space-y-3">
+               <div className="flex items-center justify-between gap-2">
+                 <span className="text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-widest pl-1">AUDIT / PURGE SÉLECTIF</span>
+                 <button
+                   onClick={handlePreviewPurge}
+                   disabled={loading}
+                   className="px-3 py-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-500 rounded-xl border border-red-500/20 transition-all text-[9px] font-black uppercase tracking-wider disabled:opacity-40"
+                 >
+                   ANALYSER
+                 </button>
+               </div>
+               {purgeCandidates.length > 0 ? (
+                 <div className="max-h-40 overflow-auto custom-scrollbar bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 p-2.5 space-y-1">
+                   <div className="flex items-center justify-between text-[8px] font-black text-slate-400 uppercase mb-1">
+                     <span>{purgeCandidates.length} inutilisé(s)</span>
+                     <span>{selectedPurgeNames.length} coché(s)</span>
+                   </div>
+                   {purgeCandidates.map(name => (
+                     <label key={name} className="flex items-center gap-2 font-mono text-[9px] text-slate-600 dark:text-slate-300 cursor-pointer">
+                       <input
+                         type="checkbox"
+                         checked={selectedPurgeNames.includes(name)}
+                         onChange={() => togglePurgeName(name)}
+                         className="accent-red-500"
+                       />
+                       <span className="truncate" title={name}>{name}</span>
+                     </label>
+                   ))}
+                 </div>
+               ) : (
+                 <p className="text-[9px] text-slate-400 italic pl-1">
+                   L'analyse liste uniquement les définitions réellement inutilisées, hors XRef et blocs anonymes.
+                 </p>
+               )}
+               <button
+                 onClick={handlePurgeSelected}
+                 disabled={selectedPurgeNames.length === 0 || loading}
+                 className="w-full py-2 bg-red-500/10 hover:bg-red-500/20 text-red-500 rounded-xl border border-red-500/20 text-[9px] font-black uppercase tracking-wider disabled:opacity-40 disabled:cursor-not-allowed"
                >
-                 PURGE UNUSED
+                 PURGER LA SÉLECTION ({selectedPurgeNames.length})
                </button>
             </section>
           </div>
@@ -891,8 +1222,37 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                 </div>
               </Tooltip>
 
+              {/* Highlight only the user's selected blocks, without zooming. */}
+              <Tooltip content="Encadrer uniquement les blocs sélectionnés dans AutoCAD (couleur par bloc)" position="bottom">
+                <button
+                  onClick={handleHighlightSelected}
+                  disabled={loading || selectedBlockNames.length === 0}
+                  className="p-3 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-600 dark:text-cyan-400 border border-cyan-500/30 rounded-xl shadow-sm disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <Paintbrush size={14} />
+                </button>
+              </Tooltip>
+              <Tooltip content="Effacer les cadres temporaires" position="bottom">
+                <button
+                  onClick={handleClearHighlights}
+                  disabled={loading}
+                  className="p-3 bg-slate-100 dark:bg-slate-850 hover:bg-slate-200 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-500 dark:text-slate-400 disabled:opacity-40"
+                >
+                  <X size={14} />
+                </button>
+              </Tooltip>
+              <Tooltip content="Exporter l'inventaire au format XLSX avec choix de l'emplacement" position="bottom">
+                <button
+                  onClick={handleExportXlsx}
+                  disabled={loading}
+                  className="px-3 py-2.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 rounded-xl shadow-sm disabled:opacity-40 flex items-center gap-1.5 font-black text-[9px] uppercase tracking-wider"
+                >
+                  <FileDown size={14} /> XLSX
+                </button>
+              </Tooltip>
+
               {/* Refresh button */}
-              <Tooltip content="Refresh & inspect CAD drawing database" position="bottom">
+              <Tooltip content="Relire les définitions depuis AutoCAD" position="bottom">
                 <button 
                   onClick={() => fetchBlocks(true)} 
                   disabled={loading}
@@ -903,6 +1263,38 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
               </Tooltip>
            </div>
         </div>
+
+        {loading && defsProgress.running && (
+          <div className="px-6 py-2 border-b border-slate-100 dark:border-slate-800 bg-cyan-500/5">
+            <p className="text-[9px] font-black uppercase tracking-wider text-cyan-700 dark:text-cyan-300">
+              Scan AutoCAD · {defsProgress.phase === 'insertions' ? 'insertions' : 'définitions'}
+              {' · '}{defsProgress.total > 0
+                ? `${defsProgress.processed} / ${defsProgress.total} (${Math.round(defsProgress.processed / defsProgress.total * 100)} %)`
+                : 'connexion...'}
+              {' · '}{(defsProgress.elapsedMs / 1000).toFixed(0)} s
+            </p>
+            <div className="h-1 mt-1 w-full bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-cyan-500 transition-all"
+                style={{ width: defsProgress.total > 0 ? `${Math.min(100, defsProgress.processed / defsProgress.total * 100)}%` : '8%' }}
+              />
+            </div>
+          </div>
+        )}
+
+        {highlightInfo && (
+          <div className="px-6 py-2 border-b border-slate-100 dark:border-slate-800 bg-cyan-500/5 flex flex-wrap items-center gap-2">
+            <span className="text-[9px] font-black uppercase tracking-wider text-cyan-700 dark:text-cyan-300">
+              {highlightInfo.framed} cadre(s) actif(s) · calque temporaire {highlightInfo.layer}
+            </span>
+            {Object.entries(highlightInfo.colors || {}).map(([name, aci]) => (
+              <span key={name} className="flex items-center gap-1 text-[8px] font-bold text-slate-500 dark:text-slate-400 max-w-[180px]" title={name}>
+                <span className="w-2 h-2 rounded-full shrink-0" style={{ background: aciHex(aci) }} />
+                <span className="truncate">{name}</span>
+              </span>
+            ))}
+          </div>
+        )}
 
         {/* Scrollable Block Inventory Area */}
         <div className="flex-1 overflow-auto custom-scrollbar">
