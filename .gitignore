@@ -18,6 +18,10 @@ __pycache__/
 flask.log
 bridge.log
 
+# .NET build outputs
+acad_plugin/KJLProToolsBridge/bin/
+acad_plugin/KJLProToolsBridge/obj/
+
 # Local runtime library state
 library_source/.kjl_collections.json
 library_source/exports/

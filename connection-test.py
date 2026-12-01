@@ -4,22 +4,17 @@
 KJL Pro Tools 2026 - AutoCAD Connection & Insertion Diagnostic Utility
 ========================================================================
 Diagnoses whether block insertion issues stem from:
-  1) The Bridge Serialization Layer (JSON parsing, coordinate structures, variant formatting)
-  2) The CAD Interaction Layer (COM permissions, active document, ModelSpace.InsertBlock, SendCommand)
+  1) Bridge serialization (JSON parsing and coordinate structures)
+  2) The in-process .NET AutoCAD plugin and active drawing state
 
 Usage:
     python connection-test.py
-    python connection-test.py --verbose
-    python connection-test.py --test-dwg "library_source/Standard_Bureaux/Bureau_Angle.dwg"
 """
 
 import os
 import sys
-import time
 import json
-import math
 import platform
-import traceback
 from datetime import datetime
 
 # Formatting helpers for clear, readable terminal reports
@@ -87,20 +82,8 @@ def test_environment(diag: DiagnosticResults):
     diag.add("OS Platform", "PASS", f"{platform.system()} {platform.release()} ({platform.architecture()[0]})")
     diag.add("Python Version", "PASS", f"{sys.version.split()[0]} ({sys.executable})")
 
-    # Check pywin32 / win32com availability
-    if platform.system() == "Windows":
-        try:
-            import win32com.client
-            import pythoncom
-            diag.add("pywin32 (win32com)", "PASS", "Module win32com.client and pythoncom successfully loaded.")
-        except ImportError as e:
-            diag.add("pywin32 (win32com)", "FAIL", "pywin32 is not installed or not accessible.", str(e))
-    else:
-        diag.add("pywin32 (win32com)", "SKIP", f"Non-Windows environment ({platform.system()}). COM tests are skipped.")
-
-
 def test_bridge_serialization(diag: DiagnosticResults):
-    """Step 2: Test JSON deserialization, coordinate typing, and variant conversion."""
+    """Step 2: Test JSON deserialization and coordinate type conversion."""
     print_header("2. BRIDGE SERIALIZATION & DATA CONVERSION TESTS")
 
     # Sample frontend payload matching PolylineTools / bridge.ts
@@ -134,7 +117,7 @@ def test_bridge_serialization(diag: DiagnosticResults):
         config = deserialized.get("config", {})
         coords = config.get("coords", [])
         parsed_coords = []
-        for idx, pt in enumerate(coords):
+        for pt in coords:
             x = float(pt.get("x", 0.0))
             y = float(pt.get("y", 0.0))
             z = float(pt.get("z", 0.0))
@@ -148,175 +131,65 @@ def test_bridge_serialization(diag: DiagnosticResults):
     except Exception as e:
         diag.add("Coordinate Parsing & Type Coercion", "FAIL", "Error during coordinate parsing.", str(e))
 
-    # Test VARIANT construction for COM (Windows only)
-    if platform.system() == "Windows":
-        try:
-            import win32com.client
-            import pythoncom
-            pythoncom.CoInitialize()
-
-            # Test 1: VARIANT with list of floats
-            test_pt = [10.5, 20.3, 0.0]
-            v1 = win32com.client.VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, test_pt)
-            
-            # Test 2: VARIANT with tuple of floats
-            v2 = win32com.client.VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, tuple(test_pt))
-
-            # Test 3: Multiple coordinate array for leaders/polylines
-            pts_flat = [0.0, 0.0, 0.0, 10.0, 10.0, 0.0]
-            v3 = win32com.client.VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, pts_flat)
-
-            diag.add("COM VARIANT Marshaling", "PASS", "VT_ARRAY | VT_R8 point variants created successfully.")
-            pythoncom.CoUninitialize()
-        except Exception as e:
-            diag.add("COM VARIANT Marshaling", "FAIL", "COM Variant creation failed.", str(e))
-    else:
-        diag.add("COM VARIANT Marshaling", "SKIP", "Non-Windows platform; COM marshaling tests skipped.")
-
-
-def test_cad_interaction_layer(diag: DiagnosticResults, test_dwg_path=None):
-    """Step 3: Test direct AutoCAD COM API connection and minimal block insertion."""
-    print_header("3. CAD INTERACTION LAYER & COM INSERTION TESTS")
+def test_cad_interaction_layer(diag: DiagnosticResults):
+    """Step 3: Test in-process .NET AutoCAD plugin bridge."""
+    print_header("3. IN-PROCESS .NET PLUGIN BRIDGE TESTS")
 
     if platform.system() != "Windows":
-        diag.add("AutoCAD COM Connection", "SKIP", "Windows environment required for AutoCAD ActiveX COM testing.")
-        diag.add("Active Document Check", "SKIP", "AutoCAD COM unavailable.")
-        diag.add("Block Definition Creation", "SKIP", "AutoCAD COM unavailable.")
-        diag.add("Minimal Block Insertion", "SKIP", "AutoCAD COM unavailable.")
+        diag.add("AutoCAD Process", "SKIP", "Windows requis pour AutoCAD.")
         return
 
-    import win32com.client
-    import pythoncom
+    from cad_plugin_client import (
+        DEFAULT_CAD_PLUGIN_URL,
+        call_cad_plugin,
+        fetch_plugin_state,
+        is_autocad_process_running,
+    )
 
-    pythoncom.CoInitialize()
-    acad = None
-    doc = None
-
-    # Step 3.1: Connect to running AutoCAD
-    try:
-        acad = win32com.client.GetActiveObject("AutoCAD.Application")
-        ver = acad.Version
-        caption = acad.Caption
-        diag.add("AutoCAD COM Connection", "PASS", f"Connected to AutoCAD: '{caption}' (Version: {ver})")
-    except Exception as e:
-        diag.add("AutoCAD COM Connection", "FAIL", 
-                 "Unable to connect to active AutoCAD application. Make sure AutoCAD is launched and drawing is open.", str(e))
-        pythoncom.CoUninitialize()
-        return
-
-    # Step 3.2: Verify ActiveDocument
-    try:
-        doc = acad.ActiveDocument
-        dwg_name = doc.Name
-        dwg_path = getattr(doc, "FullName", "Untitled")
-        read_only = getattr(doc, "ReadOnly", False)
-        diag.add("Active Document Check", "PASS", f"Active drawing: '{dwg_name}' (ReadOnly: {read_only})")
-    except Exception as e:
-        diag.add("Active Document Check", "FAIL", "Failed to retrieve ActiveDocument from AutoCAD.", str(e))
-        pythoncom.CoUninitialize()
-        return
-
-    ms = doc.ModelSpace
-    test_block_name = f"KJL_DIAG_{int(time.time()) % 10000}"
-    inserted_entities = []
-
-    # Step 3.3: Test Block Definition Creation
-    try:
-        def v_pt(x, y, z=0.0):
-            return win32com.client.VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_R8, [float(x), float(y), float(z)])
-
-        origin = v_pt(0.0, 0.0, 0.0)
-        
-        # Check if block already exists
-        block_exists = False
-        try:
-            existing_b = doc.Blocks.Item(test_block_name)
-            _ = existing_b.Name
-            block_exists = True
-        except Exception:
-            block_exists = False
-
-        if not block_exists:
-            bdef = doc.Blocks.Add(origin, test_block_name)
-            bdef.AddCircle(origin, 2.5)
-            bdef.AddLine(v_pt(-3.0, 0.0, 0.0), v_pt(3.0, 0.0, 0.0))
-            bdef.AddLine(v_pt(0.0, -3.0, 0.0), v_pt(0.0, 3.0, 0.0))
-            try:
-                bdef.AddAttribute(2.0, 0, "Point Number", origin, "NUM", "1")
-            except Exception as attr_e:
-                print_warn(f"AddAttribute warning: {attr_e}")
-            diag.add("Block Definition Creation", "PASS", f"Created test block definition: '{test_block_name}' with geometry and attribute.")
-        else:
-            diag.add("Block Definition Creation", "PASS", f"Using existing block definition: '{test_block_name}'")
-    except Exception as e:
-        diag.add("Block Definition Creation", "FAIL", f"Failed to create block definition '{test_block_name}'.", str(e))
-
-    # Step 3.4: Test Minimal Block Insertion via COM InsertBlock
-    try:
-        insert_pt = v_pt(100.0, 100.0, 0.0)
-        scale = 1.0
-        rotation = 0.0
-        
-        block_ref = ms.InsertBlock(insert_pt, test_block_name, scale, scale, scale, rotation)
-        handle = block_ref.Handle
-        inserted_entities.append(block_ref)
-        
-        # Test attributes
-        attr_count = 0
-        if getattr(block_ref, "HasAttributes", False):
-            for attr in block_ref.GetAttributes():
-                if attr.TagString == "NUM":
-                    attr.TextString = "99"
-                    attr.Update()
-                    attr_count += 1
-
-        diag.add("Minimal Block Insertion (COM)", "PASS", 
-                 f"Inserted block '{test_block_name}' at (100, 100, 0). Handle: {handle}, Attributes updated: {attr_count}")
-    except Exception as e:
-        diag.add("Minimal Block Insertion (COM)", "FAIL", 
-                 f"COM InsertBlock failed for '{test_block_name}'.", str(e))
-
-    # Step 3.5: Test Native SendCommand Insertion Strategy
-    try:
-        cmd_block_name = test_block_name
-        doc.Activate()
-        # Non-dialog command line insert: _-INSERT "block_name" x,y,z scale_x scale_y rotation
-        cmd = f'_-INSERT "{cmd_block_name}" 150,100,0 1 1 0\n'
-        doc.SendCommand(cmd)
-        diag.add("Native SendCommand Insertion", "PASS", 
-                 f"Issued command: {cmd.strip()} to AutoCAD command processor.")
-    except Exception as e:
-        diag.add("Native SendCommand Insertion", "FAIL", "SendCommand failed.", str(e))
-
-    # Step 3.6: Test External DWG File Insertion if provided or found
-    dwg_candidate = test_dwg_path or os.path.join(os.path.dirname(os.path.abspath(__file__)), 
-                                                  "library_source", "Standard_Bureaux", "Bureau_Angle.dwg")
-    if os.path.exists(dwg_candidate):
-        try:
-            abs_dwg = os.path.abspath(dwg_candidate).replace('/', '\\')
-            doc.Activate()
-            # SendCommand insert of external DWG
-            cmd = f'_-INSERT "{abs_dwg}" 200,100,0 1 1 0\n'
-            doc.SendCommand(cmd)
-            diag.add("External DWG Insertion", "PASS", f"Inserted external DWG via SendCommand: '{abs_dwg}'")
-        except Exception as e:
-            diag.add("External DWG Insertion", "FAIL", f"Failed external DWG insertion for '{dwg_candidate}'.", str(e))
+    bundle_root = os.path.join(os.environ.get("APPDATA", ""), "Autodesk", "ApplicationPlugins")
+    bundle_dlls = [
+        os.path.join(bundle_root, bundle, "Contents", "KJLProToolsBridge.dll")
+        for bundle in ("KJLProTools2026.bundle", "KJLProTools2027.bundle")
+    ]
+    installed_bundles = [path for path in bundle_dlls if os.path.exists(path)]
+    if installed_bundles:
+        diag.add("AutoCAD .bundle", "PASS", f"Plugin installe : {', '.join(installed_bundles)}")
     else:
-        diag.add("External DWG Insertion", "SKIP", f"Sample DWG file not found at: {dwg_candidate}")
+        diag.add("AutoCAD .bundle", "WARN", "Bundle absent d'APPDATA.", f"Chemins attendus : {', '.join(bundle_dlls)}")
 
-    # Step 3.7: Cleanup test entities
+    acad_running = is_autocad_process_running()
+    if acad_running:
+        diag.add("AutoCAD Process (acad.exe)", "PASS", "Processus acad.exe detecte.")
+    else:
+        diag.add("AutoCAD Process (acad.exe)", "FAIL", "AutoCAD n'est pas lance.")
+
     try:
-        for ent in inserted_entities:
-            try:
-                ent.Delete()
-            except Exception:
-                pass
-        doc.Regen(0)
-        diag.add("Test Entity Cleanup", "PASS", "Temporary test entities removed from ModelSpace.")
+        snap = fetch_plugin_state(timeout=2.0)
+        diag.add(
+            "In-Process .NET Bridge",
+            "PASS",
+            f"Reponse de {DEFAULT_CAD_PLUGIN_URL} (etat={snap.get('cad_state')}, version={snap.get('autocad_version')})",
+        )
     except Exception as e:
-        diag.add("Test Entity Cleanup", "WARN", "Could not remove test entities automatically.", str(e))
+        diag.add("In-Process .NET Bridge", "FAIL", f"Plugin injoignable sur {DEFAULT_CAD_PLUGIN_URL}.", str(e))
+        return
 
-    pythoncom.CoUninitialize()
+    active_doc = snap.get("active_document") or ""
+    if active_doc:
+        diag.add("Active Document Check", "PASS", f"Dessin actif : '{active_doc}'")
+    else:
+        diag.add("Active Document Check", "WARN", "Aucun dessin actif ouvert dans AutoCAD.")
+        return
+
+    try:
+        stats = call_cad_plugin("cad/get_drawing_stats", {}, timeout=5.0)
+        diag.add(
+            "Drawing Stats (In-Memory Transaction)",
+            "PASS",
+            f"{stats.get('entities', 0)} entites, {stats.get('blocks', 0)} definitions lues sans COM.",
+        )
+    except Exception as e:
+        diag.add("Drawing Stats (In-Memory Transaction)", "FAIL", "Lecture transactionnelle echouee.", str(e))
 
 
 def print_summary(diag: DiagnosticResults):
@@ -335,7 +208,7 @@ def print_summary(diag: DiagnosticResults):
         print(f"\n{COLOR_BOLD}{COLOR_GREEN}[SUCCESS] All diagnostic checks completed without failure!{COLOR_RESET}")
         print("  - Bridge serialization layer is operating correctly.")
         if platform.system() == "Windows":
-            print("  - AutoCAD COM interaction layer and SendCommand insertion are functional.")
+            print("  - The in-process AutoCAD .NET plugin is responding.")
     else:
         print(f"\n{COLOR_BOLD}{COLOR_RED}[DIAGNOSIS] Failure detected! Root cause analysis:{COLOR_RESET}")
         for step in diag.steps:
@@ -345,25 +218,20 @@ def print_summary(diag: DiagnosticResults):
                 if step["details"]:
                     print(f"    Error detail: {step['details']}")
         print("\nActionable Fixes:")
-        print("  1. If 'AutoCAD COM Connection' failed: Ensure AutoCAD 2020-2026 is actively running with an open drawing.")
-        print("  2. If 'Call rejected by callee (-2147418111)': AutoCAD was busy handling another command or dialog. Ensure no active command is paused in AutoCAD.")
-        print("  3. If 'Object Erased / Duplicate Key': Use the auto-fallback SendCommand method ('_-INSERT') which avoids COM block table conflict.")
+        print("  1. Ensure full AutoCAD (not AutoCAD LT) is running with an open drawing.")
+        print("  2. If AutoCAD is running but the bridge is unavailable, install the .bundle or load its DLL with NETLOAD.")
     print("=" * 75 + "\n")
 
 
-def run_all_diagnostics(test_dwg_path=None):
+def run_all_diagnostics():
     diag = DiagnosticResults()
     test_environment(diag)
     test_bridge_serialization(diag)
-    test_cad_interaction_layer(diag, test_dwg_path)
+    test_cad_interaction_layer(diag)
     print_summary(diag)
     return diag
 
 
 if __name__ == "__main__":
-    dwg_arg = None
-    if len(sys.argv) > 1 and sys.argv[1] == "--test-dwg" and len(sys.argv) > 2:
-        dwg_arg = sys.argv[2]
-    
-    results = run_all_diagnostics(dwg_arg)
+    results = run_all_diagnostics()
     sys.exit(1 if results.failed > 0 else 0)

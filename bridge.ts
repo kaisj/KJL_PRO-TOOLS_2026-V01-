@@ -40,34 +40,42 @@ async function requestAPI(
       signal: controller.signal
     });
   } catch (err) {
+    clearTimeout(timeoutId);
     throw new Error(
       `Serveur AutoCAD local introuvable (${FLASK_HOST || 'origine locale'}) : ${describeNetworkError(err)}`
     );
-  } finally {
-    clearTimeout(timeoutId);
-  }
-
-  if (!response.ok) {
-    let detail = '';
-    try {
-      const raw = await response.text();
-      try {
-        const parsed = JSON.parse(raw);
-        detail = parsed?.error || parsed?.message || raw;
-      } catch {
-        detail = raw;
-      }
-      detail = String(detail).slice(0, 400);
-    } catch {
-      // Keep the HTTP status even if the body cannot be read.
-    }
-    throw new Error(`API '${endpoint}' : HTTP ${response.status}${detail ? ` — ${detail}` : ''}`);
   }
 
   try {
-    return await response.json();
-  } catch {
-    throw new Error(`API '${endpoint}' : réponse JSON invalide`);
+    if (!response.ok) {
+      let detail = '';
+      try {
+        const raw = await response.text();
+        try {
+          const parsed = JSON.parse(raw);
+          detail = parsed?.error || parsed?.message || raw;
+        } catch {
+          detail = raw;
+        }
+        detail = String(detail).slice(0, 400);
+      } catch (err) {
+        if (controller.signal.aborted) {
+          throw new Error(`API '${endpoint}' : ${describeNetworkError(err)}`);
+        }
+      }
+      throw new Error(`API '${endpoint}' : HTTP ${response.status}${detail ? ` — ${detail}` : ''}`);
+    }
+
+    try {
+      return await response.json();
+    } catch (err) {
+      if (controller.signal.aborted) {
+        throw new Error(`API '${endpoint}' : ${describeNetworkError(err)}`);
+      }
+      throw new Error(`API '${endpoint}' : réponse JSON invalide`);
+    }
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 
@@ -88,31 +96,43 @@ async function requestFileAPI(
       signal: controller.signal
     });
   } catch (err) {
+    clearTimeout(timeoutId);
     throw new Error(
       `Serveur AutoCAD local introuvable (${FLASK_HOST || 'origine locale'}) : ${describeNetworkError(err)}`
     );
+  }
+
+  try {
+    if (!response.ok) {
+      let detail = '';
+      try {
+        const raw = await response.text();
+        try {
+          const parsed = JSON.parse(raw);
+          detail = parsed?.error || parsed?.message || raw;
+        } catch {
+          detail = raw;
+        }
+        detail = String(detail).slice(0, 400);
+      } catch (err) {
+        if (controller.signal.aborted) {
+          throw new Error(`API '${endpoint}' : ${describeNetworkError(err)}`);
+        }
+      }
+      throw new Error(`API '${endpoint}' : HTTP ${response.status}${detail ? ` — ${detail}` : ''}`);
+    }
+
+    try {
+      return await response.blob();
+    } catch (err) {
+      if (controller.signal.aborted) {
+        throw new Error(`API '${endpoint}' : ${describeNetworkError(err)}`);
+      }
+      throw err;
+    }
   } finally {
     clearTimeout(timeoutId);
   }
-
-  if (!response.ok) {
-    let detail = '';
-    try {
-      const raw = await response.text();
-      try {
-        const parsed = JSON.parse(raw);
-        detail = parsed?.error || parsed?.message || raw;
-      } catch {
-        detail = raw;
-      }
-      detail = String(detail).slice(0, 400);
-    } catch {
-      // Keep the HTTP status even if the body cannot be read.
-    }
-    throw new Error(`API '${endpoint}' : HTTP ${response.status}${detail ? ` — ${detail}` : ''}`);
-  }
-
-  return response.blob();
 }
 
 let blockDefinitionScanPromise: Promise<any[]> | null = null;
@@ -205,18 +225,13 @@ class CADHeartbeatClass {
   }
 
   private async performCheck(): Promise<HeartbeatState> {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 8000);
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 8000);
-      let res: Response;
-      try {
-        res = await fetch(`${FLASK_HOST}/api/watchdog`, {
-          method: "GET",
-          signal: controller.signal
-        });
-      } finally {
-        clearTimeout(timeoutId);
-      }
+      const res = await fetch(`${FLASK_HOST}/api/watchdog`, {
+        method: "GET",
+        signal: controller.signal
+      });
 
       if (!res.ok) throw new Error(`Erreur HTTP ${res.status}`);
       const data = await res.json();
@@ -250,7 +265,9 @@ class CADHeartbeatClass {
         retryCount: connected ? 0 : Math.min(this.state.retryCount + 1, this.maxRetries)
       };
     } catch (err: any) {
-      this.handleFailure(err);
+      this.handleFailure(new Error(describeNetworkError(err)));
+    } finally {
+      clearTimeout(timeoutId);
     }
 
     this.emit();
@@ -499,7 +516,7 @@ export const CADService = {
 
   // Block Management
   async scanBlockDefinitions() {
-    // 30k+ definitions through COM can take several minutes.
+    // Definition scans execute in-memory inside AutoCAD.
     if (!blockDefinitionScanPromise) {
       blockDefinitionScanPromise = waitForBlockDefinitionScan();
     }
