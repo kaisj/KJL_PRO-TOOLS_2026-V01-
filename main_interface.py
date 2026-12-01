@@ -3072,29 +3072,46 @@ def api_choose_save_path():
     default_name = str(req_data.get("defaultName") or "export.xlsx")
     if not default_name.lower().endswith(".xlsx"):
         default_name += ".xlsx"
-    try:
-        import tkinter as tk
-        from tkinter import filedialog
+    initial_dir = str(req_data.get("initialDir") or "").strip()
+    if initial_dir and not os.path.isdir(initial_dir):
+        return api_error(f"Dossier initial introuvable : {initial_dir}", 400)
 
-        root = tk.Tk()
-        root.withdraw()
-        try:
-            root.attributes("-topmost", True)
-        except Exception:
-            pass
-        path = filedialog.asksaveasfilename(
-            title=str(req_data.get("title") or "Enregistrer le classeur"),
-            defaultextension=".xlsx",
-            initialfile=default_name,
-            filetypes=[("Classeur Excel", "*.xlsx")],
+    try:
+        import win32con
+        import win32gui
+
+        flags = (
+            win32con.OFN_EXPLORER
+            | win32con.OFN_OVERWRITEPROMPT
+            | win32con.OFN_PATHMUSTEXIST
+            | win32con.OFN_HIDEREADONLY
+            | win32con.OFN_NOCHANGEDIR
         )
-        root.destroy()
+        try:
+            chosen, _custom_filter, _flags = win32gui.GetSaveFileNameW(
+                InitialDir=initial_dir,
+                Flags=flags,
+                File=default_name,
+                DefExt="xlsx",
+                Title=str(req_data.get("title") or "Enregistrer le classeur"),
+                Filter="Classeur Excel (*.xlsx)\0*.xlsx\0",
+                FilterIndex=1,
+            )
+        except Exception as err:
+            # pywin32 reports a cancelled common dialog as error(0, ...).
+            args = getattr(err, "args", ())
+            if len(args) >= 2 and args[0] == 0 and args[1] == "GetSaveFileNameW":
+                return jsonify({"success": True, "cancelled": True, "path": None})
+            raise
     except Exception as err:
         return api_error(f"Boîte d'enregistrement indisponible : {err}")
 
-    if not path:
+    if not chosen:
         return jsonify({"success": True, "cancelled": True, "path": None})
-    return jsonify({"success": True, "cancelled": False, "path": os.path.abspath(str(path))})
+    chosen = str(chosen)
+    if not chosen.lower().endswith(".xlsx"):
+        chosen += ".xlsx"
+    return jsonify({"success": True, "cancelled": False, "path": os.path.abspath(chosen)})
 
 
 @app.route('/api/export_blocks_xlsx', methods=['GET', 'POST'])
@@ -3150,6 +3167,77 @@ def api_export_blocks_xlsx():
         return jsonify({"success": True, "path": save_path, "rows": len(rows)})
     except Exception as err:
         return api_error(f"Export XLSX impossible : {err}")
+
+
+@app.route('/api/export_counter_xlsx', methods=['GET', 'POST'])
+def api_export_counter_xlsx():
+    """ Writes the Block Counter results to an explicitly chosen .xlsx file. """
+    req_data = request.json or {}
+    rows = req_data.get("rows") or []
+    save_path = str(req_data.get("savePath") or "").strip()
+    if not isinstance(rows, list):
+        return api_error("Données de comptage invalides.", 400)
+    if not save_path:
+        return api_error("Aucun emplacement d'enregistrement fourni.", 400)
+    if not save_path.lower().endswith(".xlsx"):
+        return api_error("Le fichier doit porter l'extension .xlsx.", 400)
+    parent = os.path.dirname(os.path.abspath(save_path))
+    if not os.path.isdir(parent):
+        return api_error(f"Dossier d'enregistrement introuvable : {parent}", 400)
+
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Font
+        from openpyxl.utils import get_column_letter
+
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "Comptage"
+        sheet.append(["Nom du bloc", "Quantité", "Type"])
+        for cell in sheet[1]:
+            cell.font = Font(bold=True)
+
+        total = 0
+        dynamic_count = 0
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            name = str(row.get("name") or "").strip()
+            if not name:
+                continue
+            try:
+                count = int(row.get("count") or 0)
+            except (TypeError, ValueError):
+                count = 0
+            block_type = "Dynamic" if row.get("type") == "Dynamic" else "Static"
+            sheet.append([name, count, block_type])
+            total += count
+            if block_type == "Dynamic":
+                dynamic_count += 1
+
+        sheet.freeze_panes = "A2"
+        sheet.auto_filter.ref = f"A1:C{sheet.max_row}"
+        for index, width in enumerate([60, 14, 16], start=1):
+            sheet.column_dimensions[get_column_letter(index)].width = width
+
+        summary = workbook.create_sheet("Résumé")
+        summary.append(["Dessin", str(req_data.get("activeFile") or "")])
+        summary.append(["Blocs exportés", sheet.max_row - 1])
+        summary.append(["Instances", total])
+        summary.append(["Dynamiques", dynamic_count])
+        summary.append(["Statiques", sheet.max_row - 1 - dynamic_count])
+        for cell in summary["A"]:
+            cell.font = Font(bold=True)
+
+        workbook.save(save_path)
+        return jsonify({
+            "success": True,
+            "path": save_path,
+            "rows": sheet.max_row - 1,
+            "instances": total,
+        })
+    except Exception as err:
+        return api_error(f"Export XLSX du comptage impossible : {err}")
 
 
 # =========================================================================

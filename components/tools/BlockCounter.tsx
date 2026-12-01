@@ -219,14 +219,28 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
     if (filteredAndSortedData.length === 0) return;
     setIsExporting(true);
     try {
-      const res = await CADService.exportToExcel(filteredAndSortedData);
+      // Native "Save as" dialog: the file is never written to an arbitrary path.
+      const safeBase = (activeFile || 'blocs').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60);
+      const choice = await CADService.chooseSavePath(
+        `${safeBase}_comptage_blocs.xlsx`,
+        "Enregistrer le comptage des blocs"
+      );
+      if (choice?.cancelled || !choice?.path) {
+        addToast("Export annulé : aucun fichier enregistré.", "info");
+        return;
+      }
+      const res = await CADService.exportCounterXlsx(
+        filteredAndSortedData,
+        choice.path,
+        activeFile
+      );
       if (res?.success) {
-        addToast(`Export CSV enregistré : ${res.path}`, "success");
+        addToast(`Export XLSX enregistré : ${res.path}`, "success");
       } else {
-        addToast(`Export impossible : ${res?.error || 'réponse inattendue du serveur'}`, "error");
+        addToast(`Export XLSX impossible : ${res?.error || 'réponse inattendue du serveur'}`, "error");
       }
     } catch (e: any) {
-      addToast(`Export impossible : ${e?.message || String(e)}`, "error");
+      addToast(`Export XLSX impossible : ${e?.message || String(e)}`, "error");
     } finally {
       setIsExporting(false);
     }
@@ -385,10 +399,11 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
         <button
           onClick={handleExport}
           disabled={isExporting || filteredAndSortedData.length === 0}
+          title="Choisir l'emplacement du classeur XLSX"
           className="px-8 py-3.5 bg-slate-900 dark:bg-emerald-500 text-white dark:text-slate-950 rounded-2xl font-black text-[11px] uppercase tracking-widest transition-all shadow-xl active:scale-95 flex items-center gap-3 w-full md:w-auto justify-center disabled:opacity-50"
         >
           {isExporting ? <Loader2 size={18} className="animate-spin" /> : <FileSpreadsheet size={18} />}
-          Export CSV
+          Export XLSX
         </button>
       </div>
 

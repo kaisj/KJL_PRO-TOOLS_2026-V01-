@@ -372,6 +372,9 @@ export const CADService = {
   async exportToExcel(data: any) {
     return requestAPI("export_to_excel", { data });
   },
+  async exportCounterXlsx(rows: any[], savePath: string, activeFile?: string) {
+    return requestAPI("export_counter_xlsx", { rows, savePath, activeFile }, 120000);
+  },
   async runBlockCountSelection() {
     return requestAPI("run_block_count_selection", {});
   },
