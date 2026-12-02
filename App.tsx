@@ -43,7 +43,7 @@ function App() {
     addLog("Démarrage du Heartbeat de communication AutoCAD Class-based...", "info", "backend");
     
     // Start background heartbeat polling
-    CADHeartbeat.start(250);
+    CADHeartbeat.start(2000);
 
     // Subscribe to class-based resilient heartbeat updates
     const unsubscribe = CADHeartbeat.subscribe((state) => {

@@ -200,7 +200,7 @@ class CADHeartbeatClass {
   private checkPromise: Promise<HeartbeatState> | null = null;
   private isRunning: boolean = false;
   private pollGeneration: number = 0;
-  private pollInterval: number = 250;
+  private pollInterval: number = 2000;
   private maxRetries: number = 4;
 
   public subscribe(cb: HeartbeatCallback): () => void {
@@ -216,6 +216,25 @@ class CADHeartbeatClass {
     this.subscribers.forEach(cb => cb(currentState));
   }
 
+  private hasSubscriberVisibleChanges(previous: HeartbeatState, next: HeartbeatState): boolean {
+    return previous.connected !== next.connected
+      || previous.status !== next.status
+      || previous.active_document !== next.active_document
+      || previous.document_path !== next.document_path
+      || previous.active_layer !== next.active_layer
+      || previous.selection_count !== next.selection_count
+      || previous.error !== next.error
+      || previous.retryCount !== next.retryCount
+      || previous.open_documents.length !== next.open_documents.length
+      || previous.open_documents.some((drawing, index) => {
+        const nextDrawing = next.open_documents[index];
+        return !nextDrawing
+          || drawing.name !== nextDrawing.name
+          || drawing.path !== nextDrawing.path
+          || drawing.is_active !== nextDrawing.is_active;
+      });
+  }
+
   public async checkOnce(): Promise<HeartbeatState> {
     if (this.checkPromise) return this.checkPromise;
     this.checkPromise = this.performCheck().finally(() => {
@@ -225,6 +244,7 @@ class CADHeartbeatClass {
   }
 
   private async performCheck(): Promise<HeartbeatState> {
+    const previousState = this.state;
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 8000);
     try {
@@ -270,7 +290,7 @@ class CADHeartbeatClass {
       clearTimeout(timeoutId);
     }
 
-    this.emit();
+    if (this.hasSubscriberVisibleChanges(previousState, this.state)) this.emit();
     return this.state;
   }
 
@@ -296,9 +316,9 @@ class CADHeartbeatClass {
     };
   }
 
-  public start(intervalMs: number = 250) {
+  public start(intervalMs: number = 2000) {
     if (this.isRunning) return;
-    this.pollInterval = Math.max(250, intervalMs);
+    this.pollInterval = Math.max(1000, intervalMs);
     this.isRunning = true;
     const generation = ++this.pollGeneration;
 

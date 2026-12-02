@@ -59,7 +59,29 @@ export function pruneOversizedCache(): string[] {
 export function writeCachedJSON(key: string, value: unknown): CacheWriteResult {
   let serialized: string;
   try {
-    serialized = JSON.stringify(value);
+    if (Array.isArray(value)) {
+      // Reject oversized CAD result arrays before building a full JSON string.
+      const parts: string[] = [];
+      let serializedLength = 2;
+      for (let index = 0; index < value.length; index++) {
+        const part = JSON.stringify(value[index]) ?? 'null';
+        serializedLength += part.length + (index > 0 ? 1 : 0);
+        if (serializedLength > MAX_ENTRY_CHARS) {
+          return {
+            ok: false,
+            error: `cache local trop volumineux (limite ${(MAX_ENTRY_CHARS / 1_000_000).toFixed(1)} Mo). Données non enregistrées.`
+          };
+        }
+        parts.push(part);
+      }
+      serialized = `[${parts.join(',')}]`;
+    } else {
+      const result = JSON.stringify(value);
+      if (result === undefined) {
+        return { ok: false, error: 'sérialisation impossible : valeur JSON vide' };
+      }
+      serialized = result;
+    }
   } catch (err) {
     return { ok: false, error: `sérialisation impossible : ${describeError(err)}` };
   }

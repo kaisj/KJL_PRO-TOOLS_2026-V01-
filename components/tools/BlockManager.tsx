@@ -20,6 +20,8 @@ interface BlockDefinition {
   path: string;
 }
 
+const BLOCKS_PAGE_SIZE = 60;
+
 // Custom high-density CAD vectors specific to block taxonomy
 const getBlockPreviewSVGPath = (nameStr: string) => {
   const name = nameStr.toUpperCase();
@@ -163,6 +165,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
   const formatCoord = (value?: number) =>
     typeof value === 'number' && Number.isFinite(value) ? value.toFixed(2) : '—';
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
+  const [currentPage, setCurrentPage] = useState(0);
   const [searchQuery, setSearchQuery] = useState('');
   const [definitionsReady, setDefinitionsReady] = useState(false);
   const [definitionsFile, setDefinitionsFile] = useState('');
@@ -388,6 +391,21 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
   const filteredBlocks = useMemo(() => {
     return (blocks || []).filter(b => b.name.toLowerCase().includes(searchQuery.toLowerCase()));
   }, [blocks, searchQuery]);
+
+  const pageCount = Math.max(1, Math.ceil(filteredBlocks.length / BLOCKS_PAGE_SIZE));
+  const currentPageIndex = Math.min(currentPage, pageCount - 1);
+  const visibleBlocks = useMemo(
+    () => filteredBlocks.slice(
+      currentPageIndex * BLOCKS_PAGE_SIZE,
+      (currentPageIndex + 1) * BLOCKS_PAGE_SIZE
+    ),
+    [filteredBlocks, currentPageIndex]
+  );
+  const selectedBlockNameSet = useMemo(() => new Set(selectedBlockNames), [selectedBlockNames]);
+
+  useEffect(() => {
+    setCurrentPage(0);
+  }, [activeFile, searchQuery, viewMode]);
 
   const toggleSelect = (name: string) => {
     setSelectedBlockNames(prev => prev.includes(name) ? prev.filter(n => n !== name) : [...prev, name]);
@@ -1380,8 +1398,8 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
              </div>
            ) : viewMode === 'grid' ? (
              <div className="p-8 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
-                {filteredBlocks.map((block, i) => {
-                  const isSelected = selectedBlockNames.includes(block.name);
+                {visibleBlocks.map((block, i) => {
+                  const isSelected = selectedBlockNameSet.has(block.name);
                   const isActive = activeBlockName === block.name;
                   const blockIP = insertionPoints[block.name];
                   return (
@@ -1438,8 +1456,8 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                    </tr>
                  </thead>
                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/50 text-xs">
-                   {filteredBlocks.map((block, i) => {
-                     const isSelected = selectedBlockNames.includes(block.name);
+                   {visibleBlocks.map((block, i) => {
+                     const isSelected = selectedBlockNameSet.has(block.name);
                      const isActive = activeBlockName === block.name;
                      const blockIP = insertionPoints[block.name];
                      return (
@@ -1487,6 +1505,33 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
              </div>
            )}
         </div>
+
+        {pageCount > 1 && !loading && (
+          <div className="shrink-0 px-6 py-3 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-4 text-[10px] font-bold text-slate-500 dark:text-slate-400">
+            <span>
+              Showing {currentPageIndex * BLOCKS_PAGE_SIZE + 1}–
+              {Math.min((currentPageIndex + 1) * BLOCKS_PAGE_SIZE, filteredBlocks.length)}
+              {' '}of {filteredBlocks.length} blocks
+            </span>
+            <div className="flex items-center gap-3">
+              <button
+                onClick={() => setCurrentPage(page => Math.max(0, page - 1))}
+                disabled={currentPageIndex === 0}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed hover:border-emerald-500"
+              >
+                Previous
+              </button>
+              <span>Page {currentPageIndex + 1} / {pageCount}</span>
+              <button
+                onClick={() => setCurrentPage(page => Math.min(pageCount - 1, page + 1))}
+                disabled={currentPageIndex >= pageCount - 1}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed hover:border-emerald-500"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* CAD Automation Database Sync & Info footer */}
         <div className="border-t border-slate-150 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/20 px-6 py-3.5 flex items-center justify-between text-[9px] font-black uppercase text-slate-400 dark:text-slate-500 tracking-wider">
