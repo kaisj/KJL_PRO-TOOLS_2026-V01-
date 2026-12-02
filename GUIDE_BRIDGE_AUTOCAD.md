@@ -36,6 +36,51 @@ Le SDK .NET n'est pas nécessaire pour lancer une DLL déjà construite. Il est
 nécessaire pour reconstruire le plugin. AutoCAD LT ne remplace pas AutoCAD
 complet pour la compilation ou l'exécution du bridge.
 
+## Installer ou mettre à jour le plugin AutoCAD
+
+Depuis PowerShell, placez-vous à la racine du dépôt. Le script d'installation
+utilise les sorties compilées des deux cibles .NET; reconstruisez-les avant la
+première installation ou après une modification du plugin :
+
+```powershell
+dotnet build .\acad_plugin\KJLProToolsBridge\KJLProToolsBridge.csproj -c Release
+```
+
+Avant de copier ou mettre à jour les bundles, enregistrez les dessins puis
+fermez toutes les instances d'AutoCAD. Une DLL déjà chargée est verrouillée par
+Windows et l'installation échouera si AutoCAD l'utilise encore. Lancez ensuite :
+
+```powershell
+.\acad_plugin\install_bundle.ps1
+```
+
+Le script installe les bundles dans
+`%APPDATA%\Autodesk\ApplicationPlugins` :
+
+| Version d'AutoCAD | Bundle installé |
+| --- | --- |
+| 2025 et 2026 | `KJLProTools2026.bundle` (.NET 8) |
+| 2027 | `KJLProTools2027.bundle` (.NET 10) |
+
+Redémarrez AutoCAD après l'installation; le bundle correspondant est chargé
+au démarrage. Pour un premier chargement manuel ou si le chargement automatique
+échoue, utilisez `NETLOAD` et choisissez la DLL de la version utilisée :
+
+- AutoCAD 2025/2026 :
+  `%APPDATA%\Autodesk\ApplicationPlugins\KJLProTools2026.bundle\Contents\KJLProToolsBridge.dll`
+- AutoCAD 2027 :
+  `%APPDATA%\Autodesk\ApplicationPlugins\KJLProTools2027.bundle\Contents\KJLProToolsBridge.dll`
+
+Dans la boîte de fichiers `NETLOAD`, remplacez `%APPDATA%` par le chemin réel
+du profil Windows, par exemple
+`C:\Users\<utilisateur>\AppData\Roaming`.
+
+`NETLOAD` ne remplace pas une DLL déjà chargée. Pour mettre à jour le plugin
+dans une session qui l'a déjà chargé, fermez AutoCAD, relancez le script
+d'installation, puis redémarrez AutoCAD. Si le script signale que le fichier
+est utilisé, vérifiez qu'aucune instance AutoCAD n'est encore ouverte et
+relancez-le.
+
 ## Chemins et dossiers à conserver
 
 Le plus simple lors d'un changement de machine est de conserver ou cloner tout
@@ -94,36 +139,11 @@ bundles installés sous `%APPDATA%` sont distincts du dépôt : le script
 
 4. Si les fonctions d'IA sont utilisées, configurez localement la clé
    `GEMINI_API_KEY` dans `.env.local`. Ne copiez pas cette clé dans le dépôt.
-5. Si le plugin doit être reconstruit, installez la version complète d'AutoCAD
-   visée, le SDK .NET requis et vérifiez que les assemblies Autodesk sont
-   présentes. Lancez ensuite depuis la racine :
-
-   ```powershell
-   dotnet build .\acad_plugin\KJLProToolsBridge\KJLProToolsBridge.csproj -c Release
-   .\acad_plugin\install_bundle.ps1
-   ```
-
-   Le script d'installation copie les deux bundles dans
-   `%APPDATA%\Autodesk\ApplicationPlugins`. Il attend les sorties de build
-   .NET 8 et .NET 10; il faut donc disposer des assemblies AutoCAD requises pour
-   les deux cibles, ou installer manuellement uniquement le bundle déjà compilé
-   correspondant à sa version d'AutoCAD.
-
-6. Démarrez ou redémarrez AutoCAD. Le bundle correspondant se charge au
-   démarrage. Si AutoCAD était déjà ouvert, chargez la DLL correspondante avec
-   `NETLOAD` :
-
-   - AutoCAD 2025/2026 :
-     `%APPDATA%\Autodesk\ApplicationPlugins\KJLProTools2026.bundle\Contents\KJLProToolsBridge.dll`
-   - AutoCAD 2027 :
-     `%APPDATA%\Autodesk\ApplicationPlugins\KJLProTools2027.bundle\Contents\KJLProToolsBridge.dll`
-
-   Dans AutoCAD, tapez `NETLOAD`, appuyez sur Entrée, puis sélectionnez le
-   chemin de la DLL. Dans la boîte de sélection, remplacez `%APPDATA%` par le
-   chemin réel du profil Windows, par exemple
-   `C:\Users\<utilisateur>\AppData\Roaming`. Utilisez uniquement le bundle
-   correspondant à la version d'AutoCAD; ne chargez pas la DLL .NET 10 dans
-   AutoCAD 2025.
+5. Si vous devez reconstruire ou installer le plugin, suivez la section
+   [Installer ou mettre à jour le plugin AutoCAD](#installer-ou-mettre-à-jour-le-plugin-autocad).
+   Vérifiez que les assemblies Autodesk et le SDK .NET correspondant à la
+   version visée sont installés.
+6. Après l'installation du plugin, démarrez AutoCAD avec un dessin actif.
 
 ## Démarrer et vérifier l'application
 
@@ -163,6 +183,26 @@ bundles installés sous `%APPDATA%` sont distincts du dépôt : le script
    ```powershell
    python .\connection-test.py
    ```
+
+## Onglet Block Colorizer
+
+L'onglet **Block Colorizer** s'appuie sur le plugin .NET in-process du bridge,
+pas sur AutoCAD COM. Il regroupe trois outils :
+
+- **Colorizer** applique une couleur ACI ou RGB récursivement aux définitions
+  des blocs sélectionnés et à leurs sous-blocs. Toutes les occurrences qui
+  partagent ces définitions sont donc modifiées. Les XRefs sont ignorées; les
+  modifications restent annulables avec la commande AutoCAD `UNDO`.
+- **X-Ray** analyse les entités, calques et blocs imbriqués des insertions
+  sélectionnées. La profondeur et le nombre de nœuds sont plafonnés pour
+  protéger AutoCAD des blocs récursifs ou très volumineux.
+- **Heatmap** calcule une densité spatiale réelle des insertions de blocs du
+  dessin actif. L'analyse est limitée à 100 000 insertions et signale lorsque
+  cette limite est atteinte.
+
+Les outils de sélection réutilisent la sélection AutoCAD active si elle
+contient des insertions de blocs; sinon AutoCAD demande de sélectionner des blocs. La
+Heatmap lit le dessin sans le modifier.
 
 ## Après désinstallation ou réinstallation d'AutoCAD
 

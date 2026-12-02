@@ -27,6 +27,7 @@ public sealed class PluginEntry : IExtensionApplication
     private CancellationTokenSource? _cts;
     private CadDocumentOps? _docOps;
     private CadBlockOps? _blockOps;
+    private CadColorizerOps? _colorizerOps;
 
     public void Initialize()
     {
@@ -41,6 +42,7 @@ public sealed class PluginEntry : IExtensionApplication
 
             _docOps = new CadDocumentOps(Runtime);
             _blockOps = new CadBlockOps(Runtime);
+            _colorizerOps = new CadColorizerOps(Runtime);
 
             _cts = new CancellationTokenSource();
             _listener = new HttpListener();
@@ -163,6 +165,9 @@ public sealed class PluginEntry : IExtensionApplication
                 "/cad/get_block_details" => await _blockOps!.GetBlockDetailsAsync(body),
                 "/cad/highlight_blocks" => await _blockOps!.HighlightBlocksAsync(body),
                 "/cad/clear_block_highlights" => await _blockOps!.ClearBlockHighlightsAsync(body),
+                "/cad/colorize_selected_blocks" => await _colorizerOps!.ApplyColorToSelectionAsync(body),
+                "/cad/scan_block_xray" => await _colorizerOps!.ScanXRaySelectionAsync(),
+                "/cad/get_block_heatmap" => await _colorizerOps!.GetHeatmapAsync(),
                 "/cad/preview_purge_blocks" => await _blockOps!.PreviewPurgeBlocksAsync(),
                 "/cad/purge_unused_blocks" => await _blockOps!.PurgeUnusedBlocksAsync(body),
                 "/cad/run_deep_purge" => await _blockOps!.RunDeepPurgeAsync(),

@@ -510,6 +510,21 @@ export const CADService = {
   async runBlockCountSelection() {
     return requestAPI("run_block_count_selection", {});
   },
+  async colorizeSelectedBlocks(color: {
+    mode: 'aci' | 'rgb';
+    aci?: number;
+    red?: number;
+    green?: number;
+    blue?: number;
+  }) {
+    return requestAPI("colorize_selected_blocks", color, 180000);
+  },
+  async scanBlockXRay() {
+    return requestAPI("scan_block_xray", {}, 180000);
+  },
+  async getBlockHeatmap() {
+    return requestAPI("get_block_heatmap", {}, 120000);
+  },
   async createCADTable(data: any, settings: any) {
     return requestAPI("create_cad_table", { data, settings });
   },

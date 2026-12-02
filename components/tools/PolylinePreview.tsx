@@ -22,6 +22,12 @@ interface PolylinePreviewProps {
 const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isActive = false, isDarkMode }) => {
   const { addToast } = useToast();
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
+  const overlayFrameRef = useRef<number | null>(null);
+  const pointerInsideRef = useRef(false);
+  const mousePosRef = useRef({ x: 0, y: 0 });
+  const snapPointRef = useRef<Point | null>(null);
+  const lastMouseRef = useRef({ x: 0, y: 0 });
   const [coords, setCoords] = useState<Point[]>([]);
   const [isClosed, setIsClosed] = useState(false);
   const [showNumbers, setShowNumbers] = useState(true);
@@ -48,11 +54,9 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
   const [scale, setScale] = useState(1.0);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [isPanning, setIsPanning] = useState(false);
-  const [lastMouse, setLastMouse] = useState({ x: 0, y: 0 });
   
   // Measurement State
   const [measureStart, setMeasureStart] = useState<{ screen: {x:number, y:number}, world: {x:number, y:number} } | null>(null);
-  const [mousePos, setMousePos] = useState({ x: 0, y: 0 });
   const [snapPoint, setSnapPoint] = useState<Point | null>(null);
 
   // Toolbar Drag State
@@ -174,27 +178,50 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
     return () => { if (interval) clearInterval(interval); };
   }, [syncStatus, coords]);
 
-  const worldToScreen = (wx: number, wy: number) => {
+  const bounds = useMemo(() => {
+    if (coords.length === 0) return null;
+
+    let minX = coords[0].x;
+    let maxX = coords[0].x;
+    let minY = coords[0].y;
+    let maxY = coords[0].y;
+
+    for (let i = 1; i < coords.length; i++) {
+      const point = coords[i];
+      minX = Math.min(minX, point.x);
+      maxX = Math.max(maxX, point.x);
+      minY = Math.min(minY, point.y);
+      maxY = Math.max(maxY, point.y);
+    }
+
+    return {
+      centerX: (minX + maxX) / 2,
+      centerY: (minY + maxY) / 2,
+      rangeX: maxX - minX || 1,
+      rangeY: maxY - minY || 1
+    };
+  }, [coords]);
+
+  const getViewTransform = () => {
     const cw = canvasRef.current?.width || 800;
     const ch = canvasRef.current?.height || 600;
-    
-    if (coords.length === 0) return { x: cw/2, y: ch/2 };
-    
-    const minX = Math.min(...coords.map(p => p.x));
-    const maxX = Math.max(...coords.map(p => p.x));
-    const minY = Math.min(...coords.map(p => p.y));
-    const maxY = Math.max(...coords.map(p => p.y));
-    
-    const centerX = (minX + maxX) / 2;
-    const centerY = (minY + maxY) / 2;
-    
-    const baseScale = Math.min(
-      (cw - 200) / (maxX - minX || 1),
-      (ch - 200) / (maxY - minY || 1)
-    );
+    const baseScale = bounds
+      ? Math.min((cw - 200) / bounds.rangeX, (ch - 200) / bounds.rangeY)
+      : 1;
 
-    const finalScale = baseScale * scale;
-    
+    return {
+      cw,
+      ch,
+      centerX: bounds?.centerX || 0,
+      centerY: bounds?.centerY || 0,
+      finalScale: baseScale * scale
+    };
+  };
+
+  const worldToScreen = (wx: number, wy: number) => {
+    const { cw, ch, centerX, centerY, finalScale } = getViewTransform();
+    if (!bounds) return { x: cw / 2, y: ch / 2 };
+
     return {
       x: (cw / 2) + (wx - centerX) * finalScale + offset.x,
       y: (ch / 2) - (wy - centerY) * finalScale + offset.y
@@ -202,30 +229,19 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
   };
 
   const screenToWorld = (sx: number, sy: number) => {
-    const cw = canvasRef.current?.width || 800;
-    const ch = canvasRef.current?.height || 600;
-    
-    if (coords.length === 0) return { x: 0, y: 0 };
-    
-    const minX = Math.min(...coords.map(p => p.x));
-    const maxX = Math.max(...coords.map(p => p.x));
-    const minY = Math.min(...coords.map(p => p.y));
-    const maxY = Math.max(...coords.map(p => p.y));
-    
-    const centerX = (minX + maxX) / 2;
-    const centerY = (minY + maxY) / 2;
-    
-    const baseScale = Math.min(
-      (cw - 200) / (maxX - minX || 1),
-      (ch - 200) / (maxY - minY || 1)
-    );
-    const finalScale = baseScale * scale;
+    const { cw, ch, centerX, centerY, finalScale } = getViewTransform();
+    if (!bounds) return { x: 0, y: 0 };
 
     return {
       x: centerX + (sx - offset.x - cw / 2) / finalScale,
       y: centerY - (sy - offset.y - ch / 2) / finalScale
     };
   };
+
+  const worldToScreenRef = useRef(worldToScreen);
+  worldToScreenRef.current = worldToScreen;
+  const coordsRef = useRef(coords);
+  coordsRef.current = coords;
 
   const draw = () => {
     const canvas = canvasRef.current;
@@ -312,27 +328,47 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
       });
     }
 
+  };
+
+  const drawOverlay = () => {
+    const canvas = overlayCanvasRef.current;
+    const ctx = canvas?.getContext('2d');
+    if (!canvas || !ctx) return;
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const mousePos = mousePosRef.current;
+    const currentSnapPoint = snapPointRef.current;
+
     if (measureMode) {
-      if (snapPoint) {
-        const s = worldToScreen(snapPoint.x, snapPoint.y);
+      if (currentSnapPoint) {
+        const s = worldToScreen(currentSnapPoint.x, currentSnapPoint.y);
         ctx.strokeStyle = '#22c55e';
         ctx.lineWidth = 2;
         ctx.strokeRect(s.x - 8, s.y - 8, 16, 16);
       }
 
       if (measureStart) {
-        const target = snapPoint ? worldToScreen(snapPoint.x, snapPoint.y) : mousePos;
+        const target = currentSnapPoint
+          ? worldToScreen(currentSnapPoint.x, currentSnapPoint.y)
+          : mousePos;
         ctx.setLineDash([5, 5]);
         ctx.strokeStyle = '#10b981';
-        ctx.beginPath(); ctx.moveTo(measureStart.screen.x, measureStart.screen.y); ctx.lineTo(target.x, target.y); ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(measureStart.screen.x, measureStart.screen.y);
+        ctx.lineTo(target.x, target.y);
+        ctx.stroke();
         ctx.setLineDash([]);
 
-        const worldTarget = snapPoint ? {x: snapPoint.x, y: snapPoint.y} : screenToWorld(mousePos.x, mousePos.y);
-        const d = Math.sqrt(Math.pow(worldTarget.x - measureStart.world.x, 2) + Math.pow(worldTarget.y - measureStart.world.y, 2));
-        
+        const worldTarget = currentSnapPoint
+          ? { x: currentSnapPoint.x, y: currentSnapPoint.y }
+          : screenToWorld(mousePos.x, mousePos.y);
+        const d = Math.hypot(
+          worldTarget.x - measureStart.world.x,
+          worldTarget.y - measureStart.world.y
+        );
         const midX = (measureStart.screen.x + target.x) / 2;
         const midY = (measureStart.screen.y + target.y) / 2;
-        
+
         ctx.fillStyle = isDarkMode ? '#0f172a' : '#ffffff';
         ctx.fillRect(midX - 30, midY - 10, 60, 20);
         ctx.strokeStyle = '#10b981';
@@ -344,7 +380,6 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
       }
     }
 
-    // Crosshairs
     if (!isPanning && mousePos.x > 0 && mousePos.y > 0) {
       ctx.strokeStyle = isDarkMode ? 'rgba(255, 255, 255, 0.15)' : 'rgba(15, 23, 42, 0.15)';
       ctx.lineWidth = 1;
@@ -354,11 +389,41 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
       ctx.moveTo(0, mousePos.y);
       ctx.lineTo(canvas.width, mousePos.y);
       ctx.stroke();
-      
-      // Center square (pickbox)
+
       ctx.strokeStyle = isDarkMode ? 'rgba(255, 255, 255, 0.4)' : 'rgba(15, 23, 42, 0.4)';
       ctx.strokeRect(mousePos.x - 5, mousePos.y - 5, 10, 10);
     }
+  };
+
+  const drawOverlayRef = useRef(drawOverlay);
+  drawOverlayRef.current = drawOverlay;
+
+  const scheduleOverlayDraw = () => {
+    if (overlayFrameRef.current !== null) return;
+
+    overlayFrameRef.current = window.requestAnimationFrame(() => {
+      overlayFrameRef.current = null;
+      const { x, y } = mousePosRef.current;
+      let closest: Point | null = null;
+      let minDist = 20;
+
+      if (pointerInsideRef.current) {
+        coordsRef.current.forEach(point => {
+          const screenPoint = worldToScreenRef.current(point.x, point.y);
+          const distance = Math.hypot(screenPoint.x - x, screenPoint.y - y);
+          if (distance < minDist) {
+            minDist = distance;
+            closest = point;
+          }
+        });
+      }
+
+      if (closest !== snapPointRef.current) {
+        snapPointRef.current = closest;
+        setSnapPoint(closest);
+      }
+      drawOverlayRef.current();
+    });
   };
 
   useEffect(() => {
@@ -370,7 +435,12 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
         if (w > 0 && h > 0) {
           canvasRef.current.width = w;
           canvasRef.current.height = h;
+          if (overlayCanvasRef.current) {
+            overlayCanvasRef.current.width = w;
+            overlayCanvasRef.current.height = h;
+          }
           draw();
+          drawOverlay();
         }
       }
     };
@@ -387,7 +457,19 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
     }
     
     return () => window.removeEventListener('resize', handleResize);
-  }, [coords, isClosed, scale, offset, showNumbers, measureMode, measureStart, snapPoint, mousePos, isActive, isDarkMode]);
+  }, [coords, isClosed, scale, offset, showNumbers, isActive, isDarkMode]);
+
+  useEffect(() => {
+    drawOverlay();
+  }, [measureMode, measureStart, snapPoint, isPanning, isDarkMode]);
+
+  useEffect(() => {
+    return () => {
+      if (overlayFrameRef.current !== null) {
+        window.cancelAnimationFrame(overlayFrameRef.current);
+      }
+    };
+  }, []);
 
   const handleMouseDown = (e: React.MouseEvent) => {
     const rect = canvasRef.current?.getBoundingClientRect();
@@ -397,8 +479,9 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
 
     if (measureMode) {
       const world = screenToWorld(x, y);
-      const targetWorld = snapPoint ? {x: snapPoint.x, y: snapPoint.y} : world;
-      const targetScreen = snapPoint ? worldToScreen(snapPoint.x, snapPoint.y) : {x, y};
+      const currentSnapPoint = snapPointRef.current;
+      const targetWorld = currentSnapPoint ? {x: currentSnapPoint.x, y: currentSnapPoint.y} : world;
+      const targetScreen = currentSnapPoint ? worldToScreen(currentSnapPoint.x, currentSnapPoint.y) : {x, y};
 
       if (!measureStart) {
         setMeasureStart({ screen: targetScreen, world: targetWorld });
@@ -407,7 +490,7 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
       }
     } else {
       setIsPanning(true);
-      setLastMouse({ x: e.clientX, y: e.clientY });
+      lastMouseRef.current = { x: e.clientX, y: e.clientY };
     }
   };
 
@@ -416,30 +499,28 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
     if (!rect) return;
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
-    setMousePos({ x, y });
+    pointerInsideRef.current = true;
+    mousePosRef.current = { x, y };
 
     if (isPanning) {
       setOffset(prev => ({
-        x: prev.x + (e.clientX - lastMouse.x),
-        y: prev.y + (e.clientY - lastMouse.y)
+        x: prev.x + (e.clientX - lastMouseRef.current.x),
+        y: prev.y + (e.clientY - lastMouseRef.current.y)
       }));
-      setLastMouse({ x: e.clientX, y: e.clientY });
+      lastMouseRef.current = { x: e.clientX, y: e.clientY };
     }
 
-    let closest: Point | null = null;
-    let minDist = 20;
-    coords.forEach(p => {
-      const s = worldToScreen(p.x, p.y);
-      const d = Math.sqrt(Math.pow(s.x - x, 2) + Math.pow(s.y - y, 2));
-      if (d < minDist) {
-        minDist = d;
-        closest = p;
-      }
-    });
-    setSnapPoint(closest);
+    scheduleOverlayDraw();
   };
 
   const handleMouseUp = () => setIsPanning(false);
+
+  const handleMouseLeave = () => {
+    handleMouseUp();
+    pointerInsideRef.current = false;
+    mousePosRef.current = { x: 0, y: 0 };
+    scheduleOverlayDraw();
+  };
 
   const handleWheel = (e: React.WheelEvent) => {
     const factor = e.deltaY < 0 ? 1.1 : 0.9;
@@ -456,7 +537,7 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
   };
 
   return (
-    <div className="relative w-full h-[calc(100vh-64px)] bg-[#020202] overflow-hidden group/canvas">
+    <div className="relative w-full h-[calc(100vh-64px)] bg-white dark:bg-[#020202] overflow-hidden group/canvas">
       
       <div 
         className={`absolute top-6 left-1/2 flex items-center gap-1 p-1.5 bg-white/90 dark:bg-slate-900/80 backdrop-blur-xl border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl z-30 ${isDraggingToolbar ? '' : 'transition-all duration-500'} ${showToolbar ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
@@ -480,9 +561,14 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
-        onMouseLeave={handleMouseUp}
+        onMouseLeave={handleMouseLeave}
         onWheel={handleWheel}
-        className="w-full h-full cursor-none"
+        className="absolute inset-0 w-full h-full cursor-none"
+      />
+      <canvas
+        ref={overlayCanvasRef}
+        aria-hidden="true"
+        className="absolute inset-0 w-full h-full pointer-events-none"
       />
 
       <div className="absolute top-6 left-6 flex items-center gap-3 p-3 pl-4 bg-white/90 dark:bg-slate-900/80 backdrop-blur-xl border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl z-20">
@@ -504,7 +590,7 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
         </button>
       </div>
 
-      <div className="absolute top-6 right-6 w-56 p-5 bg-white/90 dark:bg-slate-900/80 backdrop-blur-xl border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl z-20 flex flex-col gap-5">
+      <div className="absolute top-6 right-6 w-56 p-5 bg-white/95 dark:bg-slate-900/80 backdrop-blur-xl border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl z-20 flex flex-col gap-5">
         <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800/50 pb-3">
            <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest">View Params</span>
            <Layers size={14} className="text-slate-400 dark:text-slate-600" />

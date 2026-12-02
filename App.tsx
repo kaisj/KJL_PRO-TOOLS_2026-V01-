@@ -11,6 +11,7 @@ import PolylinePreview from './components/tools/PolylinePreview.tsx';
 import BlockCounter from './components/tools/BlockCounter.tsx';
 import LayerManager from './components/tools/LayerManager.tsx';
 import BlockManager from './components/tools/BlockManager.tsx';
+import BlockColorizer from './components/tools/block-colorizer/index.tsx';
 import LibraryView from './components/tools/LibraryView.tsx';
 import AdvancedTools from './components/tools/AdvancedTools.tsx';
 import Settings from './components/tools/Settings.tsx';
@@ -202,6 +203,9 @@ function App() {
                 </div>
                 <div className={activeTool === 'blocks' ? "" : "hidden"}>
                   <BlockManager activeFile={activeFile} />
+                </div>
+                <div className={activeTool === 'colorizer' ? "" : "hidden"}>
+                  <BlockColorizer activeFile={activeFile} isConnected={isConnected} />
                 </div>
                 <div className={activeTool === 'library' ? "" : "hidden"}>
                   <LibraryView isDarkMode={isDarkMode} />

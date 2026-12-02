@@ -1361,6 +1361,37 @@ def api_run_block_count_selection():
     return jsonify(cad_proxy("cad/run_block_count_selection", {}, error_prefix="Comptage de la sélection impossible"))
 
 
+@app.route('/api/colorize_selected_blocks', methods=['GET', 'POST'])
+def api_colorize_selected_blocks():
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/colorize_selected_blocks",
+        req_data,
+        timeout=180.0,
+        error_prefix="Coloration des blocs sélectionnés impossible",
+    ))
+
+
+@app.route('/api/scan_block_xray', methods=['GET', 'POST'])
+def api_scan_block_xray():
+    return jsonify(cad_proxy(
+        "cad/scan_block_xray",
+        {},
+        timeout=180.0,
+        error_prefix="Analyse X-Ray impossible",
+    ))
+
+
+@app.route('/api/get_block_heatmap', methods=['GET', 'POST'])
+def api_get_block_heatmap():
+    return jsonify(cad_proxy(
+        "cad/get_block_heatmap",
+        {},
+        timeout=120.0,
+        error_prefix="Analyse de densité des blocs impossible",
+    ))
+
+
 @app.route('/api/create_cad_table', methods=['GET', 'POST'])
 def api_create_cad_table():
     req_data = request.json or {}
