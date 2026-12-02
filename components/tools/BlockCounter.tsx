@@ -16,11 +16,13 @@ import {
   Paintbrush,
   Eraser,
   Palette,
-  X
+  X,
+  Tag
 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, ResponsiveContainer, Cell } from 'recharts';
 import { CADService, CADHeartbeat } from '../../bridge';
 import ColorizerPanel from './block-colorizer/ColorizerPanel';
+import BlockLabelerPanel from './BlockLabelerPanel';
 import { aciHex } from '../../utils/blockHighlightColors';
 import { useToast } from '../ToastContext';
 import { readCachedJSON, writeCachedJSON } from '../../utils/localCache';
@@ -114,6 +116,7 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
   const [selectedBlockNames, setSelectedBlockNames] = useState<string[]>([]);
   const [isHighlighting, setIsHighlighting] = useState(false);
   const [isColorizerOpen, setIsColorizerOpen] = useState(false);
+  const [labelTargetName, setLabelTargetName] = useState<string | null>(null);
   const [highlightInfo, setHighlightInfo] = useState<HighlightInfo | null>(null);
   const [paddingPercent, setPaddingPercent] = useState(5);
   const [transparency, setTransparency] = useState(65);
@@ -472,6 +475,13 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
 
   return (
     <div className="space-y-6 animate-in fade-in duration-500">
+      {labelTargetName && (
+        <BlockLabelerPanel
+          blockName={labelTargetName}
+          activeFile={activeFile}
+          onClose={() => setLabelTargetName(null)}
+        />
+      )}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-[2rem] p-6 shadow-lg relative overflow-hidden">
           <p className="text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-widest mb-1">
@@ -690,6 +700,15 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
           >
             <Palette size={14} />
             Block Colorizer ({selectedBlockNames.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setLabelTargetName(selectedBlockNames[0])}
+            disabled={!connected || selectedBlockNames.length !== 1 || !activeFile}
+            title="Créer et synchroniser les libellés pour l’unique type de bloc coché"
+            className="px-4 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-[10px] font-black uppercase tracking-wider flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <Tag size={14} /> Libellés auto
           </button>
           <button
             type="button"

@@ -1681,6 +1681,30 @@ def api_update_label_live():
     return jsonify(cad_proxy("cad/update_label_live", req_data, error_prefix="Mise à jour de l'étiquette impossible"))
 
 
+@app.route('/api/get_block_label_set', methods=['POST'])
+def api_get_block_label_set():
+    req_data = request.json or {}
+    return jsonify(cad_proxy("cad/get_block_label_set", req_data, error_prefix="Lecture des libellés de blocs impossible"))
+
+
+@app.route('/api/create_block_labels', methods=['POST'])
+def api_create_block_labels():
+    req_data = request.json or {}
+    return jsonify(cad_proxy("cad/create_block_labels", req_data, timeout=120.0, error_prefix="Création des libellés impossible"))
+
+
+@app.route('/api/update_block_labels_live', methods=['POST'])
+def api_update_block_labels_live():
+    req_data = request.json or {}
+    return jsonify(cad_proxy("cad/update_block_labels_live", req_data, timeout=120.0, error_prefix="Mise à jour des libellés impossible"))
+
+
+@app.route('/api/delete_block_label_set', methods=['POST'])
+def api_delete_block_label_set():
+    req_data = request.json or {}
+    return jsonify(cad_proxy("cad/delete_block_label_set", req_data, timeout=120.0, error_prefix="Suppression des libellés impossible"))
+
+
 # =========================================================================
 # BLOCK MANAGER — REAL INSPECTOR, HIGHLIGHT, XLSX EXPORT
 # =========================================================================

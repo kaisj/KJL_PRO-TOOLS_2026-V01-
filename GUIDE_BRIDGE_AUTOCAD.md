@@ -204,6 +204,35 @@ Les outils de sélection réutilisent la sélection AutoCAD active si elle
 contient des insertions de blocs; sinon AutoCAD demande de sélectionner des blocs. La
 Heatmap lit le dessin sans le modifier.
 
+## Libellés automatiques des blocs
+
+Dans **Block Counter** ou **Block Manager**, cochez un seul type de bloc puis
+ouvrez **Libellés auto**. Le panneau permet de définir le préfixe, le numéro
+de départ, l'incrément, le remplissage à zéro, le nom du bloc, le suffixe,
+la hauteur, l'échelle, la rotation et le décalage. **Créer les libellés**
+insère un MText lié à chaque occurrence du type sélectionné; **Insérer /
+synchroniser** réconcilie ensuite les occurrences sans créer de doublons.
+
+Les MText sont associés à leur insertion source au moyen de son **Handle**,
+enregistré avec des XData dans le DWG. Les paramètres du groupe sont également
+persistés dans le dictionnaire du dessin. Les `ObjectId` ne servent qu'aux
+accès temporaires pendant une transaction et ne sont pas utilisés comme
+identifiants persistants. Un Handle reste stable lors de la fermeture et de la
+réouverture du même DWG; une copie ou un transfert vers un autre dessin peut
+attribuer de nouveaux Handles.
+
+Les changements de position ou de rotation des blocs suivis déclenchent une
+synchronisation AutoCAD différée et regroupée (debounce de 120 ms). Les
+changements de paramètres depuis le panneau sont également regroupés après
+120 ms; si une mise à jour est déjà en cours, seule la dernière configuration
+est envoyée ensuite. Les MText restent des entités DWG normales : les
+transactions sont annulables avec `UNDO` et rétablissables avec `REDO` dans
+AutoCAD. Si une insertion source est supprimée, son libellé orphelin est
+conservé pour que `UNDO` puisse rétablir le lien; **Synchroniser** nettoie ces
+orphelins. Après `UNDO` ou `REDO`, utilisez **Actualiser** dans le panneau pour
+relire l'état du DWG. Le bouton Excel exporte le texte, la séquence, les
+Handles source et libellé ainsi que les coordonnées affichées.
+
 ## Après désinstallation ou réinstallation d'AutoCAD
 
 Les bundles sont installés dans le profil Windows de l'utilisateur, sous

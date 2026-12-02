@@ -28,6 +28,7 @@ public sealed class PluginEntry : IExtensionApplication
     private CadDocumentOps? _docOps;
     private CadBlockOps? _blockOps;
     private CadColorizerOps? _colorizerOps;
+    private CadBlockLabelOps? _blockLabelOps;
 
     public void Initialize()
     {
@@ -43,6 +44,8 @@ public sealed class PluginEntry : IExtensionApplication
             _docOps = new CadDocumentOps(Runtime);
             _blockOps = new CadBlockOps(Runtime);
             _colorizerOps = new CadColorizerOps(Runtime);
+            _blockLabelOps = new CadBlockLabelOps(Runtime);
+            _blockLabelOps.AttachFollowEvents();
 
             _cts = new CancellationTokenSource();
             _listener = new HttpListener();
@@ -66,6 +69,7 @@ public sealed class PluginEntry : IExtensionApplication
             _cts?.Cancel();
             _listener?.Stop();
             _listener?.Close();
+            _blockLabelOps?.DetachFollowEvents();
             Runtime?.DetachEvents();
         }
         catch
@@ -154,6 +158,10 @@ public sealed class PluginEntry : IExtensionApplication
                 "/cad/update_asset" => await _docOps!.UpdateAssetAsync(body),
                 "/cad/start_coordinate_labeling" => await _docOps!.StartCoordinateLabelingAsync(body),
                 "/cad/update_label_live" => await _docOps!.UpdateLabelLiveAsync(body),
+                "/cad/get_block_label_set" => await _blockLabelOps!.GetLabelSetAsync(body),
+                "/cad/create_block_labels" => await _blockLabelOps!.CreateOrUpdateAsync(body),
+                "/cad/update_block_labels_live" => await _blockLabelOps!.UpdateLiveAsync(body),
+                "/cad/delete_block_label_set" => await _blockLabelOps!.DeleteGroupAsync(body),
 
                 "/cad/scan_blocks" => await _blockOps!.ScanBlocksAsync(),
                 "/cad/scan_status" => _blockOps!.GetScanStatus(),

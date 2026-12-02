@@ -3,13 +3,14 @@ import {
   Package, Download, Edit3, Trash2, FolderSync, Box, Search, Filter, RefreshCw, Loader2, 
   X, CheckCircle2, AlertTriangle, FileDown, ChevronRight, Info, Layers, Settings2, 
   CheckSquare, Square, Copy, Zap, LayoutGrid, List, ArrowUpDown, ChevronUp, ChevronDown, 
-  ExternalLink, MousePointer2, Paintbrush, FileText, Crosshair, Sliders, FolderOpen, Database
+  ExternalLink, MousePointer2, Paintbrush, FileText, Crosshair, Sliders, FolderOpen, Database, Tag
 } from 'lucide-react';
 import { CADService, CADHeartbeat } from '../../bridge';
 import { aciHex } from '../../utils/blockHighlightColors';
 import { Tooltip } from '../Tooltip';
 import { useToast } from '../ToastContext';
 import { readCachedJSON, writeCachedJSON, pruneOversizedCache } from '../../utils/localCache';
+import BlockLabelerPanel from './BlockLabelerPanel';
 
 interface BlockDefinition {
   name: string;
@@ -178,6 +179,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
   const [definitionsFile, setDefinitionsFile] = useState('');
   const [insertionPointsReady, setInsertionPointsReady] = useState(false);
   const [selectedBlockNames, setSelectedBlockNames] = useState<string[]>([]);
+  const [labelTargetName, setLabelTargetName] = useState<string | null>(null);
   const [exportPath, setExportPath] = useState('C:/KJL_Library/Blocks/');
   const [defsProgress, setDefsProgress] = useState({ running: false, phase: '', processed: 0, total: 0, elapsedMs: 0 });
   const defsTimer = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -765,6 +767,13 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 h-[calc(100vh-160px)] animate-in fade-in duration-500">
+      {labelTargetName && (
+        <BlockLabelerPanel
+          blockName={labelTargetName}
+          activeFile={activeFile}
+          onClose={() => setLabelTargetName(null)}
+        />
+      )}
       {/* Left Tabbed Workspace Side Controls */}
       <div className="lg:col-span-4 space-y-4 overflow-y-auto pr-2 custom-scrollbar flex flex-col">
         {/* Workspace Action Tabs */}
@@ -1396,6 +1405,17 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                   className="p-3 bg-slate-100 dark:bg-slate-850 hover:bg-slate-200 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-500 dark:text-slate-400 disabled:opacity-40"
                 >
                   <X size={14} />
+                </button>
+              </Tooltip>
+              <Tooltip content="Créer les libellés pour l’unique type de bloc coché" position="bottom">
+                <button
+                  type="button"
+                  onClick={() => setLabelTargetName(selectedBlockNames[0])}
+                  disabled={loading || selectedBlockNames.length !== 1 || !activeFile}
+                  aria-label="Ouvrir les libellés automatiques"
+                  className="p-3 rounded-xl border border-violet-500/30 bg-violet-500/10 text-violet-600 hover:bg-violet-500/20 disabled:opacity-40 dark:text-violet-400"
+                >
+                  <Tag size={14} />
                 </button>
               </Tooltip>
               <Tooltip content="Exporter l'inventaire au format XLSX avec choix de l'emplacement" position="bottom">

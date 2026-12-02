@@ -660,6 +660,18 @@ export const CADService = {
   async updateLabelLive(handles: string[], params: any) {
     return requestAPI("update_label_live", { handles, params });
   },
+  async getBlockLabelSet(blockName: string, expectedDocument: string) {
+    return requestAPI("get_block_label_set", { blockName, expectedDocument });
+  },
+  async createBlockLabels(config: Record<string, unknown>, expectedDocument: string) {
+    return requestAPI("create_block_labels", { ...config, expectedDocument }, 120000);
+  },
+  async updateBlockLabelsLive(config: Record<string, unknown>, expectedDocument: string) {
+    return requestAPI("update_block_labels_live", { ...config, expectedDocument }, 120000);
+  },
+  async deleteBlockLabelSet(blockName: string, expectedDocument: string) {
+    return requestAPI("delete_block_label_set", { blockName, expectedDocument }, 120000);
+  },
 
   // Diagnostic & CAD Logging API
   async getCADLogs(limit: number = 100) {
