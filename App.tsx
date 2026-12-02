@@ -20,6 +20,7 @@ import type { OpenDrawing } from './bridge.ts';
 // Importation des types et du ToastContext
 import { ToolType } from './types.ts';
 import { useToast } from './components/ToastContext.tsx';
+import { useTheme } from './useTheme.ts';
 
 function App() {
   const [activeTool, setActiveTool] = useState<ToolType>('dashboard');
@@ -29,7 +30,7 @@ function App() {
   const [showLogs, setShowLogs] = useState(false);
   const [showQuickSettings, setShowQuickSettings] = useState(false);
   const [logs, setLogs] = useState<any[]>([]);
-  const [isDarkMode, setIsDarkMode] = useState(true);
+  const { isDarkMode, toggleTheme, setTheme } = useTheme();
 
   const { addToast } = useToast();
   const isFirstRender = useRef(true);
@@ -157,7 +158,7 @@ function App() {
   };
 
   return (
-    <div className={`${isDarkMode ? 'dark' : ''} flex h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden font-sans`}>
+    <div className="flex h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden font-sans">
       <Sidebar activeTool={activeTool} onNavigate={setActiveTool} />
       
       <div className="flex-1 flex flex-col min-w-0">
@@ -168,7 +169,7 @@ function App() {
           onFileChange={handleFileChange}
           onReconnect={handleReconnect}
           isDarkMode={isDarkMode}
-          toggleTheme={() => setIsDarkMode(!isDarkMode)}
+          toggleTheme={toggleTheme}
         />
         
         <div className="flex-1 flex overflow-hidden relative">
@@ -176,7 +177,11 @@ function App() {
             {/* Polyline Preview Container */}
             <div className={activeTool === 'preview' ? "w-full h-full flex flex-col" : "hidden"}>
               <div className="flex-1 relative">
-                <PolylinePreview activeFile={activeFile} isActive={activeTool === 'preview'} />
+                <PolylinePreview
+                  activeFile={activeFile}
+                  isActive={activeTool === 'preview'}
+                  isDarkMode={isDarkMode}
+                />
               </div>
             </div>
 
@@ -199,13 +204,13 @@ function App() {
                   <BlockManager activeFile={activeFile} />
                 </div>
                 <div className={activeTool === 'library' ? "" : "hidden"}>
-                  <LibraryView />
+                  <LibraryView isDarkMode={isDarkMode} />
                 </div>
                 <div className={activeTool === 'advanced' ? "" : "hidden"}>
                   <AdvancedTools />
                 </div>
                 <div className={activeTool === 'settings' ? "" : "hidden"}>
-                  <Settings />
+                  <Settings isDarkMode={isDarkMode} onSetTheme={setTheme} />
                 </div>
               </ToolLayout>
             </div>
@@ -223,7 +228,7 @@ function App() {
             onClose={() => setShowQuickSettings(false)}
             isDarkMode={isDarkMode}
             toggleTheme={() => {
-              setIsDarkMode(!isDarkMode);
+              toggleTheme();
               addLog(`Thème changé vers ${!isDarkMode ? 'Sombre' : 'Clair'}`, 'info', 'ui');
             }}
           />

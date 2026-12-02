@@ -189,22 +189,22 @@ const LogDrawer: React.FC<LogDrawerProps> = ({ isOpen, onClose, logs, onClear })
             </div>
           ) : comLogs.length > 0 ? (
             comLogs.map((log: any, idx: number) => (
-              <div key={idx} className="p-2.5 bg-slate-900 border border-slate-800 rounded-lg space-y-1 font-mono text-[10px]">
-                <div className="flex items-center justify-between text-slate-400">
+              <div key={idx} className="p-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg space-y-1 font-mono text-[10px]">
+                <div className="flex items-center justify-between text-slate-500 dark:text-slate-400">
                   <span>{log.timestamp}</span>
                   <span className={`px-1 py-0.2 rounded text-[9px] font-bold uppercase ${
                     log.level === 'error' ? 'bg-red-500/20 text-red-400' :
                     log.level === 'warn' ? 'bg-amber-500/20 text-amber-400' :
                     log.level === 'success' ? 'bg-emerald-500/20 text-emerald-400' :
                     log.level === 'call' ? 'bg-blue-500/20 text-blue-400' :
-                    'bg-slate-700 text-slate-300'
+                    'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
                   }`}>
                     {log.level}
                   </span>
                 </div>
-                <div className="text-slate-200">[{log.layer}] {log.message}</div>
+                <div className="text-slate-700 dark:text-slate-200">[{log.layer}] {log.message}</div>
                 {log.metadata && Object.keys(log.metadata).length > 0 && (
-                  <pre className="text-[9px] text-slate-400 bg-slate-950 p-1.5 rounded overflow-x-auto">
+                  <pre className="text-[9px] text-slate-600 dark:text-slate-400 bg-white dark:bg-slate-950 p-1.5 rounded overflow-x-auto">
                     {JSON.stringify(log.metadata, null, 2)}
                   </pre>
                 )}

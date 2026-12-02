@@ -5,15 +5,22 @@
   --border-color: #e2e8f0;
   --text-primary: #0f172a;
   --text-secondary: #64748b;
-  color-scheme: light dark;
+  --canvas-bg: #ffffff;
+  --canvas-grid-minor: #e8ecef;
+  --canvas-grid-major: #d5dde3;
+  color-scheme: light;
 }
 
-.dark {
+html.dark {
   --bg-main: #020617;
   --bg-card: #0f172a;
   --border-color: #1e293b;
   --text-primary: #f8fafc;
   --text-secondary: #94a3b8;
+  --canvas-bg: #020202;
+  --canvas-grid-minor: #0a0a0a;
+  --canvas-grid-major: #141414;
+  color-scheme: dark;
 }
 
 body {
@@ -21,6 +28,7 @@ body {
   padding: 0;
   background: var(--bg-main);
   color: var(--text-primary);
+  font-family: 'Inter', sans-serif;
   transition: background-color 0.3s ease, color 0.3s ease;
 }
 
@@ -43,7 +51,7 @@ body {
   border-radius: 10px;
 }
 
-.dark ::webkit-scrollbar-thumb {
+html.dark ::-webkit-scrollbar-thumb {
   background: #1e293b;
 }
 
@@ -51,13 +59,8 @@ body {
   background: #94a3b8;
 }
 
-.dark ::webkit-scrollbar-thumb:hover {
+html.dark ::-webkit-scrollbar-thumb:hover {
   background: #334155;
-}
-
-/* Transitions fluides pour le changement de thème */
-* {
-  transition: background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
 }
 
 /* Animated Neon & Glow utilities */

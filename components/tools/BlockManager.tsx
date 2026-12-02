@@ -800,28 +800,28 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                 </div>
 
                 {/* Dynamic AutoCAD Vector Canvas/Generator with Coordinate Axis Overlay */}
-                <div className="relative bg-slate-950 rounded-[2rem] border-2 border-slate-900 p-5 flex flex-col items-center justify-center h-48 overflow-hidden group/canvas shadow-inner">
+                <div className="relative bg-slate-50 dark:bg-slate-950 rounded-[2rem] border-2 border-slate-200 dark:border-slate-900 p-5 flex flex-col items-center justify-center h-48 overflow-hidden group/canvas shadow-inner">
                   {/* AutoCAD crosshairs cursor watermark */}
-                  <div className="absolute inset-x-0 top-1/2 h-px bg-slate-800/40 pointer-events-none" />
-                  <div className="absolute inset-y-0 left-1/2 w-px bg-slate-800/40 pointer-events-none" />
+                  <div className="absolute inset-x-0 top-1/2 h-px bg-slate-300/70 dark:bg-slate-800/40 pointer-events-none" />
+                  <div className="absolute inset-y-0 left-1/2 w-px bg-slate-300/70 dark:bg-slate-800/40 pointer-events-none" />
                   
                   {/* Floating coordinate value output readout */}
-                  <div className="absolute bottom-2.5 left-2.5 bg-slate-900/90 px-2.5 py-1 rounded border border-slate-800 font-mono text-[9px] text-emerald-500 flex items-center gap-1.5 shadow">
+                  <div className="absolute bottom-2.5 left-2.5 bg-white/90 dark:bg-slate-900/90 px-2.5 py-1 rounded border border-slate-200 dark:border-slate-800 font-mono text-[9px] text-emerald-700 dark:text-emerald-500 flex items-center gap-1.5 shadow">
                     <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-ping" />
                     <span>X: {formatCoord(insertionPoints[activeBlockName]?.x)}</span>
                     <span>Y: {formatCoord(insertionPoints[activeBlockName]?.y)}</span>
                   </div>
 
-                  <div className="absolute top-2.5 right-2.5 bg-slate-900/90 px-2 py-0.5 rounded border border-slate-800 text-[8px] font-black text-slate-400 select-none">
+                  <div className="absolute top-2.5 right-2.5 bg-white/90 dark:bg-slate-900/90 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-800 text-[8px] font-black text-slate-500 dark:text-slate-400 select-none">
                     ICÔNE SCHÉMATIQUE
                   </div>
-                  <div className="absolute top-2.5 left-2.5 bg-slate-900/90 px-2 py-0.5 rounded border border-slate-800 text-[8px] font-bold text-amber-400 select-none">
+                  <div className="absolute top-2.5 left-2.5 bg-white/90 dark:bg-slate-900/90 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-800 text-[8px] font-bold text-amber-600 dark:text-amber-400 select-none">
                     GÉOMÉTRIE CAO NON CHARGÉE
                   </div>
 
                   <svg viewBox="-50 -50 100 100" className="w-36 h-36 text-emerald-400 fill-none relative z-10 select-none transition-transform duration-300">
                     <pattern id="gridDots" width="8" height="8" patternUnits="userSpaceOnUse">
-                      <circle cx="0" cy="0" r="0.5" fill="rgb(71, 85, 105)" opacity="0.6" />
+                      <circle cx="0" cy="0" r="0.5" fill="var(--canvas-grid-major)" opacity="0.8" />
                     </pattern>
                     <rect x="-50" y="-50" width="100" height="100" fill="url(#gridDots)" />
 

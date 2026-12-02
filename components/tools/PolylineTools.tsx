@@ -902,10 +902,10 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
           </div>
           <div className="flex-1 flex flex-col md:flex-row divide-y md:divide-y-0 md:divide-x divide-slate-100 dark:divide-slate-800/60 overflow-hidden">
             {/* Left side: Interactive SVG Geometry trace plotting */}
-            <div className="flex-1 bg-slate-950 flex flex-col min-h-[250px] relative p-4 group justify-center">
-              <div className="absolute top-4 left-4 z-10 bg-slate-900/80 backdrop-blur border border-slate-800 rounded-xl px-3 py-2 flex items-center gap-2 pointer-events-none">
-                <Crosshair size={12} className="text-emerald-400 animate-spin" style={{ animationDuration: '8s' }} />
-                <span className="text-[9px] font-black text-slate-300 tracking-wider uppercase">Visual Geometry Canvas</span>
+            <div className="flex-1 bg-white dark:bg-slate-950 flex flex-col min-h-[250px] relative p-4 group justify-center">
+              <div className="absolute top-4 left-4 z-10 bg-white/90 dark:bg-slate-900/80 backdrop-blur border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 flex items-center gap-2 pointer-events-none">
+                <Crosshair size={12} className="text-emerald-600 dark:text-emerald-400 animate-spin" style={{ animationDuration: '8s' }} />
+                <span className="text-[9px] font-black text-slate-800 dark:text-slate-300 tracking-wider uppercase">Visual Geometry Canvas</span>
               </div>
               
               {coords.length > 0 ? (
@@ -914,10 +914,10 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
                     viewBox={svgBounds.viewBox}
                     className="w-full h-full max-h-[350px] transition-all duration-300"
                   >
-                    {/* Dark Engineering Grids */}
+                    {/* Engineering grid follows the active application theme. */}
                     <defs>
                       <pattern id="canvas-grid" width="10" height="10" patternUnits="userSpaceOnUse">
-                        <path d="M 10 0 L 0 0 0 10" fill="none" stroke="rgba(255,255,255,0.02)" strokeWidth="0.5"/>
+                        <path d="M 10 0 L 0 0 0 10" fill="none" stroke="var(--canvas-grid-minor)" strokeWidth="0.5"/>
                       </pattern>
                     </defs>
                     

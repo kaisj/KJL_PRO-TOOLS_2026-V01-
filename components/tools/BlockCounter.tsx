@@ -509,9 +509,9 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
                       ? `${scanProgress.processed} / ${scanProgress.total} insertions (${Math.round(scanProgress.processed / scanProgress.total * 100)} %) · ${(liveElapsedMs / 1000).toFixed(0)} s`
                       : `Connexion à AutoCAD... ${(liveElapsedMs / 1000).toFixed(0)} s`}
                   </p>
-                  <div className="h-1.5 mt-1.5 w-full bg-slate-950/10 rounded-full overflow-hidden">
+                  <div className="h-1.5 mt-1.5 w-full bg-slate-200 dark:bg-slate-950/10 rounded-full overflow-hidden">
                     <div
-                      className="h-full bg-slate-950/70 transition-all duration-500"
+                      className="h-full bg-slate-400 dark:bg-slate-950/70 transition-all duration-500"
                       style={{
                         width: scanProgress.total > 0
                           ? `${Math.min(100, scanProgress.processed / scanProgress.total * 100)}%`
@@ -526,7 +526,7 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
             <button
               onClick={handleScan}
               disabled={isScanning || !activeFile}
-              className="bg-slate-950 hover:bg-slate-900 text-white p-3.5 rounded-2xl hover:scale-105 active:scale-95 transition-all shadow-xl disabled:opacity-50 shrink-0"
+              className="bg-slate-100 dark:bg-slate-950 hover:bg-slate-200 dark:hover:bg-slate-900 text-slate-900 dark:text-white p-3.5 rounded-2xl hover:scale-105 active:scale-95 transition-all shadow-xl disabled:opacity-50 shrink-0"
               title="Relancer le scan réel dans AutoCAD"
             >
               {isScanning ? <Loader2 size={18} className="animate-spin" /> : <RefreshCw size={18} />}
@@ -599,7 +599,7 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
           onClick={handleExport}
           disabled={isExporting || filteredAndSortedData.length === 0}
           title="Choisir l'emplacement du classeur XLSX"
-          className="px-8 py-3.5 bg-slate-900 dark:bg-emerald-500 text-white dark:text-slate-950 rounded-2xl font-black text-[11px] uppercase tracking-widest transition-all shadow-xl active:scale-95 flex items-center gap-3 w-full md:w-auto justify-center disabled:opacity-50"
+          className="px-8 py-3.5 bg-emerald-500 hover:bg-emerald-600 dark:hover:bg-emerald-400 text-white dark:text-slate-950 rounded-2xl font-black text-[11px] uppercase tracking-widest transition-all shadow-xl active:scale-95 flex items-center gap-3 w-full md:w-auto justify-center disabled:opacity-50"
         >
           {isExporting ? <Loader2 size={18} className="animate-spin" /> : <FileSpreadsheet size={18} />}
           {isExporting ? "Préparation XLSX..." : "Export XLSX"}

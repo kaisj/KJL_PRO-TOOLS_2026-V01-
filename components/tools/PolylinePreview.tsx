@@ -16,9 +16,10 @@ interface Point {
 interface PolylinePreviewProps {
   activeFile?: string;
   isActive?: boolean;
+  isDarkMode: boolean;
 }
 
-const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isActive = false }) => {
+const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isActive = false, isDarkMode }) => {
   const { addToast } = useToast();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [coords, setCoords] = useState<Point[]>([]);
@@ -235,11 +236,11 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     
     // Background
-    ctx.fillStyle = '#020202';
+    ctx.fillStyle = isDarkMode ? '#020202' : '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     // Minor Grid
-    ctx.strokeStyle = '#0a0a0a';
+    ctx.strokeStyle = isDarkMode ? '#0a0a0a' : '#e8ecef';
     ctx.lineWidth = 1;
     const minorStep = 10 * scale;
     ctx.beginPath();
@@ -252,7 +253,7 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
     ctx.stroke();
 
     // Major Grid
-    ctx.strokeStyle = '#141414';
+    ctx.strokeStyle = isDarkMode ? '#141414' : '#d5dde3';
     ctx.lineWidth = 1;
     const majorStep = 50 * scale;
     ctx.beginPath();
@@ -272,7 +273,7 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
     ctx.strokeStyle = '#22c55e';
     ctx.beginPath(); ctx.moveTo(ucsX, ucsY); ctx.lineTo(ucsX, ucsY - 30); ctx.stroke();
     ctx.fillStyle = '#22c55e'; ctx.fillText('Y', ucsX - 5, ucsY - 40);
-    ctx.strokeStyle = 'white';
+    ctx.strokeStyle = isDarkMode ? '#ffffff' : '#0f172a';
     ctx.strokeRect(ucsX - 3, ucsY - 3, 6, 6);
 
     if (coords.length > 0) {
@@ -304,7 +305,7 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
         ctx.beginPath(); ctx.moveTo(s.x-r, s.y+r); ctx.lineTo(s.x+r, s.y-r); ctx.stroke();
 
         if (showNumbers) {
-          ctx.fillStyle = 'white';
+          ctx.fillStyle = isDarkMode ? '#ffffff' : '#0f172a';
           ctx.font = 'bold 10px Inter';
           ctx.fillText(`${i + 1}`, s.x + 10, s.y - 10);
         }
@@ -332,11 +333,11 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
         const midX = (measureStart.screen.x + target.x) / 2;
         const midY = (measureStart.screen.y + target.y) / 2;
         
-        ctx.fillStyle = '#0f172a';
+        ctx.fillStyle = isDarkMode ? '#0f172a' : '#ffffff';
         ctx.fillRect(midX - 30, midY - 10, 60, 20);
         ctx.strokeStyle = '#10b981';
         ctx.strokeRect(midX - 30, midY - 10, 60, 20);
-        ctx.fillStyle = '#10b981';
+        ctx.fillStyle = isDarkMode ? '#10b981' : '#047857';
         ctx.font = 'bold 10px JetBrains Mono';
         ctx.textAlign = 'center';
         ctx.fillText(d.toFixed(3), midX, midY + 4);
@@ -345,7 +346,7 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
 
     // Crosshairs
     if (!isPanning && mousePos.x > 0 && mousePos.y > 0) {
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.15)';
+      ctx.strokeStyle = isDarkMode ? 'rgba(255, 255, 255, 0.15)' : 'rgba(15, 23, 42, 0.15)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(mousePos.x, 0);
@@ -355,7 +356,7 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
       ctx.stroke();
       
       // Center square (pickbox)
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
+      ctx.strokeStyle = isDarkMode ? 'rgba(255, 255, 255, 0.4)' : 'rgba(15, 23, 42, 0.4)';
       ctx.strokeRect(mousePos.x - 5, mousePos.y - 5, 10, 10);
     }
   };
@@ -386,7 +387,7 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
     }
     
     return () => window.removeEventListener('resize', handleResize);
-  }, [coords, isClosed, scale, offset, showNumbers, measureMode, measureStart, snapPoint, mousePos, isActive]);
+  }, [coords, isClosed, scale, offset, showNumbers, measureMode, measureStart, snapPoint, mousePos, isActive, isDarkMode]);
 
   const handleMouseDown = (e: React.MouseEvent) => {
     const rect = canvasRef.current?.getBoundingClientRect();
@@ -458,18 +459,18 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
     <div className="relative w-full h-[calc(100vh-64px)] bg-[#020202] overflow-hidden group/canvas">
       
       <div 
-        className={`absolute top-6 left-1/2 flex items-center gap-1 p-1.5 bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-2xl shadow-2xl z-30 ${isDraggingToolbar ? '' : 'transition-all duration-500'} ${showToolbar ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
+        className={`absolute top-6 left-1/2 flex items-center gap-1 p-1.5 bg-white/90 dark:bg-slate-900/80 backdrop-blur-xl border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl z-30 ${isDraggingToolbar ? '' : 'transition-all duration-500'} ${showToolbar ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
         style={{ 
           transform: `translate(calc(-50% + ${toolbarOffset.x}px), ${showToolbar ? toolbarOffset.y : toolbarOffset.y - 16}px)`
         }}
       >
         <div 
-          className="px-2 text-slate-500 cursor-grab active:cursor-grabbing"
+          className="px-2 text-slate-500 dark:text-slate-400 cursor-grab active:cursor-grabbing"
           onMouseDown={handleToolbarMouseDown}
         >
           <GripVertical size={16} />
         </div>
-        <button onClick={() => setShowToolbar(false)} className="p-2 text-slate-400 hover:text-white hover:bg-slate-800 rounded-xl transition-all" title="Close Toolbar">
+        <button onClick={() => setShowToolbar(false)} className="p-2 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-all" title="Close Toolbar">
           <X size={16} />
         </button>
       </div>
@@ -484,10 +485,10 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
         className="w-full h-full cursor-none"
       />
 
-      <div className="absolute top-6 left-6 flex items-center gap-3 p-3 pl-4 bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-2xl shadow-2xl z-20">
+      <div className="absolute top-6 left-6 flex items-center gap-3 p-3 pl-4 bg-white/90 dark:bg-slate-900/80 backdrop-blur-xl border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl z-20">
         <div className={`w-2 h-2 rounded-full ${syncStatus === 'synced' ? 'bg-emerald-500 animate-pulse' : syncStatus === 'modified' ? 'bg-red-500' : 'bg-slate-500'}`} />
         <div className="flex flex-col">
-          <span className="text-[10px] font-black text-slate-100 tracking-widest uppercase">Polyline.Engine</span>
+          <span className="text-[10px] font-black text-slate-900 dark:text-slate-100 tracking-widest uppercase">Polyline.Engine</span>
           <span className={`text-[9px] font-mono uppercase tracking-tighter ${syncStatus === 'synced' ? 'text-emerald-400' : syncStatus === 'modified' ? 'text-red-400' : 'text-slate-400'}`}>
             {coords.length > 0 ? `Active: ${coords.length} pts | Closed: ${isClosed ? 'Yes' : 'No'}` : 'No Data Loaded'}
           </span>
@@ -497,30 +498,30 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
       <div className="absolute top-6 left-1/2 -translate-x-1/2 z-20 w-[400px]">
         <button 
           onClick={() => setShowToolbar(!showToolbar)}
-          className={`w-full py-2.5 rounded-2xl text-[10px] font-black transition-all border shadow-2xl tracking-widest ${showToolbar ? 'bg-emerald-500 text-slate-950 border-emerald-400' : 'bg-slate-900/90 backdrop-blur-xl text-slate-100 border-slate-700 hover:border-emerald-500/50'}`}
+          className={`w-full py-2.5 rounded-2xl text-[10px] font-black transition-all border shadow-2xl tracking-widest ${showToolbar ? 'bg-emerald-500 text-slate-950 border-emerald-400' : 'bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl text-slate-900 dark:text-slate-100 border-slate-200 dark:border-slate-700 hover:border-emerald-500/50'}`}
         >
           {showToolbar ? 'CLOSE TOOLBAR' : 'DRAWING TOOLBAR'}
         </button>
       </div>
 
-      <div className="absolute top-6 right-6 w-56 p-5 bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-3xl shadow-2xl z-20 flex flex-col gap-5">
-        <div className="flex items-center justify-between border-b border-slate-800/50 pb-3">
+      <div className="absolute top-6 right-6 w-56 p-5 bg-white/90 dark:bg-slate-900/80 backdrop-blur-xl border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl z-20 flex flex-col gap-5">
+        <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800/50 pb-3">
            <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest">View Params</span>
-           <Layers size={14} className="text-slate-600" />
+           <Layers size={14} className="text-slate-400 dark:text-slate-600" />
         </div>
         
         <div className="flex items-center justify-between group">
-          <span className="text-[11px] font-bold text-slate-400 group-hover:text-slate-200 transition-colors">Show Numbers</span>
+          <span className="text-[11px] font-bold text-slate-600 dark:text-slate-400 group-hover:text-slate-900 dark:group-hover:text-slate-200 transition-colors">Show Numbers</span>
           <button 
             onClick={() => setShowNumbers(!showNumbers)}
-            className={`w-10 h-5 rounded-full relative transition-all ${showNumbers ? 'bg-emerald-500' : 'bg-slate-800'}`}
+            className={`w-10 h-5 rounded-full relative transition-all ${showNumbers ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-800'}`}
           >
             <div className={`absolute top-1 w-3 h-3 bg-white rounded-full transition-all ${showNumbers ? 'right-1' : 'left-1'}`} />
           </button>
         </div>
 
         <div className="flex items-center justify-between group">
-          <span className="text-[11px] font-bold text-slate-400 group-hover:text-slate-200 transition-colors">Polyligne Fermée</span>
+          <span className="text-[11px] font-bold text-slate-600 dark:text-slate-400 group-hover:text-slate-900 dark:group-hover:text-slate-200 transition-colors">Polyligne Fermée</span>
           <button 
             onClick={() => {
               const newClosedStatus = !isClosed;
@@ -531,7 +532,7 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
                 writeCachedJSON(cacheKeyPolyline, { ...parsed, isClosed: newClosedStatus });
               }
             }}
-            className={`w-10 h-5 rounded-full relative transition-all ${isClosed ? 'bg-emerald-500' : 'bg-slate-800'}`}
+            className={`w-10 h-5 rounded-full relative transition-all ${isClosed ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-800'}`}
           >
             <div className={`absolute top-1 w-3 h-3 bg-white rounded-full transition-all ${isClosed ? 'right-1' : 'left-1'}`} />
           </button>
@@ -539,17 +540,17 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
 
         <button 
           onClick={() => setMeasureMode(!measureMode)}
-          className={`w-full py-2.5 rounded-xl text-[10px] font-black transition-all flex items-center justify-center gap-2 border ${measureMode ? 'bg-emerald-500 text-slate-950 border-emerald-400' : 'bg-slate-950 text-slate-400 border-slate-800 hover:border-emerald-500/50 hover:text-slate-200'}`}
+          className={`w-full py-2.5 rounded-xl text-[10px] font-black transition-all flex items-center justify-center gap-2 border ${measureMode ? 'bg-emerald-500 text-slate-950 border-emerald-400' : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-800 hover:border-emerald-500/50 hover:text-slate-900 dark:hover:text-slate-200'}`}
         >
           <Ruler size={14} />
           {measureMode ? 'STOP MEASURE' : 'MEASURE TOOL'}
         </button>
       </div>
 
-      <div className="absolute bottom-28 left-6 p-1 bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-2xl shadow-2xl z-20 flex divide-x divide-slate-800">
+      <div className="absolute bottom-28 left-6 p-1 bg-white/90 dark:bg-slate-900/80 backdrop-blur-xl border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl z-20 flex divide-x divide-slate-200 dark:divide-slate-800">
         <div className="px-5 py-3 flex flex-col items-center">
           <span className="text-[8px] font-black text-slate-500 uppercase mb-1">Elements</span>
-          <span className="text-sm font-black text-slate-100 mono">{coords.length.toString().padStart(2, '0')}</span>
+          <span className="text-sm font-black text-slate-900 dark:text-slate-100 mono">{coords.length.toString().padStart(2, '0')}</span>
         </div>
         <div className="px-5 py-3 flex flex-col items-center">
           <span className="text-[8px] font-black text-slate-500 uppercase mb-1">Total Length</span>
@@ -564,13 +565,13 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
       </div>
 
       <div className="absolute bottom-28 right-6 flex flex-col gap-2 z-20">
-        <button onClick={() => setScale(prev => prev * 1.2)} className="p-3 bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-xl text-slate-400 hover:text-emerald-400 hover:border-emerald-500 transition-all shadow-xl"><ZoomIn size={18} /></button>
-        <button onClick={() => setScale(prev => prev * 0.8)} className="p-3 bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-xl text-slate-400 hover:text-emerald-400 hover:border-emerald-500 transition-all shadow-xl"><ZoomOut size={18} /></button>
-        <button onClick={resetView} className="p-3 bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-xl text-slate-400 hover:text-emerald-400 hover:border-emerald-500 transition-all shadow-xl"><Maximize2 size={18} /></button>
+        <button onClick={() => setScale(prev => prev * 1.2)} className="p-3 bg-white/90 dark:bg-slate-900/80 backdrop-blur-xl border border-slate-200 dark:border-slate-800 rounded-xl text-slate-500 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:border-emerald-500 transition-all shadow-xl"><ZoomIn size={18} /></button>
+        <button onClick={() => setScale(prev => prev * 0.8)} className="p-3 bg-white/90 dark:bg-slate-900/80 backdrop-blur-xl border border-slate-200 dark:border-slate-800 rounded-xl text-slate-500 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:border-emerald-500 transition-all shadow-xl"><ZoomOut size={18} /></button>
+        <button onClick={resetView} className="p-3 bg-white/90 dark:bg-slate-900/80 backdrop-blur-xl border border-slate-200 dark:border-slate-800 rounded-xl text-slate-500 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:border-emerald-500 transition-all shadow-xl"><Maximize2 size={18} /></button>
       </div>
 
-      <div className="absolute bottom-6 left-1/2 -translate-x-1/2 w-[90%] max-w-4xl p-3 bg-slate-900/90 backdrop-blur-xl border border-slate-700 rounded-3xl flex items-center justify-between gap-4 z-40 shadow-2xl">
-        <div className="pl-3 text-[9px] font-mono text-slate-500 truncate">{activeFile || 'Aucun dessin actif'}</div>
+      <div className="absolute bottom-6 left-1/2 -translate-x-1/2 w-[90%] max-w-4xl p-3 bg-white/95 dark:bg-slate-900/90 backdrop-blur-xl border border-slate-200 dark:border-slate-700 rounded-3xl flex items-center justify-between gap-4 z-40 shadow-2xl">
+        <div className="pl-3 text-[9px] font-mono text-slate-500 dark:text-slate-400 truncate">{activeFile || 'Aucun dessin actif'}</div>
         <button 
           onClick={handleSync} 
           className={`rounded-2xl font-black text-[11px] tracking-widest px-6 py-3 transition-all shadow-lg flex items-center gap-2 active:scale-95 border ${
@@ -578,7 +579,7 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
               ? 'bg-red-600 border-red-500 text-white animate-pulse shadow-[0_0_30px_rgba(220,38,38,0.5)]' 
               : syncStatus === 'synced'
                 ? 'bg-emerald-500 border-emerald-400 text-slate-950 shadow-emerald-500/20 hover:bg-emerald-400'
-                : 'bg-slate-800 border-slate-700 text-slate-200 hover:border-emerald-500/50'
+                : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-emerald-500/50'
           }`}
         >
           {syncStatus === 'modified' ? <AlertOctagon size={16} /> : <RefreshCw size={16} className={syncStatus === 'none' ? 'animate-spin' : ''} />}

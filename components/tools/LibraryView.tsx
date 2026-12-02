@@ -49,7 +49,7 @@ interface TrashItem {
   extension: string;
 }
 
-const LibraryView: React.FC = () => {
+const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
   const { addToast } = useToast();
   
   // Navigation & Tabs
@@ -1489,7 +1489,7 @@ const LibraryView: React.FC = () => {
                 <div className="aspect-square bg-slate-950 rounded-2xl border border-slate-850 relative shadow-inner overflow-hidden flex items-center justify-center">
                   {isCAD ? (
                     /* Real dynamic 3D geometry engine */
-                    <AssetVisualizer assetId={current.id} autoRotateInit={true} />
+                    <AssetVisualizer assetId={current.id} autoRotateInit={true} isDarkMode={isDarkMode} />
                   ) : (
                     /* Elegant description match real documents preview metadata panels */
                     <div className="p-6 w-full h-full flex flex-col justify-between text-left">
