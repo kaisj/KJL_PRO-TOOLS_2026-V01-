@@ -20,9 +20,10 @@ const ACI_SAMPLES = [
 interface ColorizerPanelProps {
   activeFile: string;
   isConnected: boolean;
+  targetBlockNames?: string[];
 }
 
-const ColorizerPanel: React.FC<ColorizerPanelProps> = ({ activeFile, isConnected }) => {
+const ColorizerPanel: React.FC<ColorizerPanelProps> = ({ activeFile, isConnected, targetBlockNames }) => {
   const [mode, setMode] = useState<ColorMode>('aci');
   const [aci, setAci] = useState(1);
   const [rgb, setRgb] = useState('#ff0000');
@@ -39,14 +40,18 @@ const ColorizerPanel: React.FC<ColorizerPanelProps> = ({ activeFile, isConnected
     setIsApplying(true);
     setLastResult(null);
     try {
-      const payload = mode === 'aci'
-        ? { mode, aci }
-        : {
+      const payload = {
+        ...(mode === 'aci'
+          ? { mode, aci }
+          : {
             mode,
             red: Number.parseInt(rgb.slice(1, 3), 16),
             green: Number.parseInt(rgb.slice(3, 5), 16),
             blue: Number.parseInt(rgb.slice(5, 7), 16),
-          };
+          }),
+        expectedDocument: activeFile,
+        ...(targetBlockNames ? { names: targetBlockNames } : {}),
+      };
       const result = await CADService.colorizeSelectedBlocks(payload);
       if (result?.success !== true || typeof result.applied !== 'number' || typeof result.modifiedEntities !== 'number') {
         throw new Error(result?.error || 'Le bridge n’a pas confirmé la coloration.');
@@ -57,7 +62,7 @@ const ColorizerPanel: React.FC<ColorizerPanelProps> = ({ activeFile, isConnected
         modifiedEntities: result.modifiedEntities,
         skippedXrefs: result.skippedXrefs || 0,
       });
-      addToast(`${result.modifiedEntities} entité(s) recolorée(s) dans les définitions de blocs.`, 'success');
+      addToast(`${result.applied} occurrence(s) recolorée(s) · ${result.modifiedEntities} entité(s) modifiée(s).`, 'success');
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       addToast(`Coloration impossible : ${message}`, 'error');
@@ -74,7 +79,9 @@ const ColorizerPanel: React.FC<ColorizerPanelProps> = ({ activeFile, isConnected
             <Palette size={22} />
           </div>
           <div>
-            <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100">Couleur des blocs sélectionnés</h3>
+            <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+              {targetBlockNames ? 'Colorer les types cochés dans Block Counter' : 'Couleur des blocs sélectionnés'}
+            </h3>
             <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
               Dessin actif : <span className="font-semibold text-slate-700 dark:text-slate-200">{activeFile || 'aucun'}</span>
             </p>
@@ -147,11 +154,20 @@ const ColorizerPanel: React.FC<ColorizerPanelProps> = ({ activeFile, isConnected
           <button
             type="button"
             onClick={applyColor}
-            disabled={isApplying || !isConnected || (mode === 'aci' && (aci < 1 || aci > 255))}
+            disabled={
+              isApplying
+              || !isConnected
+              || (targetBlockNames !== undefined && targetBlockNames.length === 0)
+              || (mode === 'aci' && (aci < 1 || aci > 255))
+            }
             className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-bold text-white shadow-md shadow-emerald-500/20 transition hover:bg-emerald-600 disabled:cursor-not-allowed disabled:opacity-50 dark:text-slate-950"
           >
             {isApplying ? <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-r-transparent" /> : <WandSparkles size={17} />}
-            {isApplying ? 'Sélection AutoCAD en cours…' : 'Sélectionner et colorer'}
+            {isApplying
+              ? 'Coloration en cours…'
+              : targetBlockNames
+                ? `Colorer les types cochés (${targetBlockNames.length})`
+                : 'Sélectionner et colorer'}
           </button>
           {lastResult && (
             <span className="inline-flex items-center gap-2 text-sm font-semibold text-emerald-700 dark:text-emerald-400">
@@ -164,7 +180,10 @@ const ColorizerPanel: React.FC<ColorizerPanelProps> = ({ activeFile, isConnected
       </div>
 
       <div className="rounded-xl border border-amber-300/70 bg-amber-50 p-4 text-sm leading-relaxed text-amber-900 dark:border-amber-500/20 dark:bg-amber-500/5 dark:text-amber-200">
-        AutoCAD réutilise la sélection active ou vous demande de sélectionner des blocs. La définition des blocs sélectionnés et leurs sous-blocs sont recolorés récursivement : toutes les occurrences qui partagent ces définitions changent aussi. Les XRefs sont ignorées. Utilisez <strong>UNDO</strong> dans AutoCAD pour annuler.
+        {targetBlockNames
+          ? 'Les occurrences des types cochés dans Block Counter sont retrouvées dans le dessin actif. Leurs définitions et sous-blocs sont recolorés récursivement, donc toutes les occurrences partageant ces définitions peuvent changer.'
+          : 'AutoCAD réutilise la sélection active ou vous demande de sélectionner des blocs. Les définitions et sous-blocs sont recolorés récursivement.'}{' '}
+        Les XRefs sont ignorées. Utilisez <strong>UNDO</strong> dans AutoCAD pour annuler.
       </div>
     </section>
   );

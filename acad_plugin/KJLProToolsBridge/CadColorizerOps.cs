@@ -1,6 +1,7 @@
 using Autodesk.AutoCAD.Colors;
 using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.AutoCAD.EditorInput;
+using System.IO;
 using System.Text.Json;
 
 namespace KJLProToolsBridge;
@@ -24,16 +25,29 @@ public sealed class CadColorizerOps
     {
         var color = ParseColor(body);
         var mode = CadHelpers.GetString(body, "mode").Trim().ToLowerInvariant();
+        var targetNames = ParseTargetNames(body);
+        var expectedDocument = CadHelpers.GetString(body, "expectedDocument").Trim();
 
         return _runtime.ExecuteInCommandContextAsync<object>(doc =>
         {
-            var selectedIds = SelectBlocks(doc.Editor, "\nSélectionnez les insertions de blocs à colorer : ");
+            if (!string.IsNullOrEmpty(expectedDocument)
+                && !Path.GetFileName(doc.Name).Equals(expectedDocument, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ApiException(409, "Le dessin actif a changé depuis le scan. Relancez le scan avant la coloration.");
+            }
+
+            var promptedSelection = targetNames is null
+                ? SelectBlocks(doc.Editor, "\nSélectionnez les insertions de blocs à colorer : ")
+                : null;
             int applied = 0;
             int skippedXrefs = 0;
             int modifiedEntities = 0;
 
             using (var tr = doc.Database.TransactionManager.StartTransaction())
             {
+                var selectedIds = targetNames is null
+                    ? promptedSelection!
+                    : FindBlockReferencesByNames(doc.Database, tr, targetNames);
                 var processedDefinitions = new HashSet<ObjectId>();
                 foreach (var id in selectedIds)
                 {
@@ -76,6 +90,7 @@ public sealed class CadColorizerOps
                 applied,
                 modifiedEntities,
                 skippedXrefs,
+                targetNames = targetNames?.ToArray(),
                 mode,
                 colorIndex = mode == "aci" ? CadHelpers.GetInt(body, "aci") : (int?)null,
                 rgb = mode == "rgb"
@@ -88,6 +103,46 @@ public sealed class CadColorizerOps
                     : null
             };
         }, timeoutMs: 180000);
+    }
+
+    private static HashSet<string>? ParseTargetNames(JsonElement body)
+    {
+        if (!body.TryGetProperty("names", out var namesElement))
+            return null;
+        if (namesElement.ValueKind != JsonValueKind.Array)
+            throw new ApiException(400, "La liste des noms de blocs est invalide.");
+
+        var names = namesElement.EnumerateArray()
+            .Where(item => item.ValueKind == JsonValueKind.String)
+            .Select(item => item.GetString()?.Trim() ?? "")
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (names.Count == 0)
+            throw new ApiException(400, "Sélectionnez au moins une ligne de bloc à colorer.");
+        return names;
+    }
+
+    private static ObjectId[] FindBlockReferencesByNames(
+        Database database,
+        Transaction transaction,
+        HashSet<string> targetNames)
+    {
+        var matches = new List<ObjectId>();
+        foreach (var layoutBtrId in CadHelpers.GetAllLayoutBlockIds(database, transaction))
+        {
+            var layout = (BlockTableRecord)transaction.GetObject(layoutBtrId, OpenMode.ForRead);
+            foreach (ObjectId entityId in layout)
+            {
+                if (transaction.GetObject(entityId, OpenMode.ForRead) is not BlockReference blockReference)
+                    continue;
+
+                var effectiveName = CadHelpers.GetEffectiveBlockName(blockReference, transaction, out var rawName);
+                if (targetNames.Contains(effectiveName) || targetNames.Contains(rawName))
+                    matches.Add(entityId);
+            }
+        }
+
+        return matches.ToArray();
     }
 
     public Task<object> ScanXRaySelectionAsync()

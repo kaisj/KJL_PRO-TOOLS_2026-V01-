@@ -516,6 +516,8 @@ export const CADService = {
     red?: number;
     green?: number;
     blue?: number;
+    names?: string[];
+    expectedDocument?: string;
   }) {
     return requestAPI("colorize_selected_blocks", color, 180000);
   },

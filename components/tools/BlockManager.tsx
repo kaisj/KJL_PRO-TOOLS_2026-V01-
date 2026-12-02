@@ -20,6 +20,9 @@ interface BlockDefinition {
   path: string;
 }
 
+type BlockSortKey = 'name' | 'type' | 'count' | 'isUsed' | 'insertionPoint' | 'path';
+type BlockSortDirection = 'asc' | 'desc';
+
 const BLOCKS_PAGE_SIZE = 60;
 
 // Custom high-density CAD vectors specific to block taxonomy
@@ -167,6 +170,10 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
   const [currentPage, setCurrentPage] = useState(0);
   const [searchQuery, setSearchQuery] = useState('');
+  const [sortConfig, setSortConfig] = useState<{ key: BlockSortKey; direction: BlockSortDirection }>({
+    key: 'name',
+    direction: 'asc'
+  });
   const [definitionsReady, setDefinitionsReady] = useState(false);
   const [definitionsFile, setDefinitionsFile] = useState('');
   const [insertionPointsReady, setInsertionPointsReady] = useState(false);
@@ -389,8 +396,40 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
   }, [activeFile, activeBlockName, blocks, definitionsFile, definitionsReady, insertionPointsReady]);
 
   const filteredBlocks = useMemo(() => {
-    return (blocks || []).filter(b => b.name.toLowerCase().includes(searchQuery.toLowerCase()));
-  }, [blocks, searchQuery]);
+    const result = (blocks || []).filter(b => b.name.toLowerCase().includes(searchQuery.toLowerCase()));
+    result.sort((left, right) => {
+      let comparison = 0;
+      switch (sortConfig.key) {
+        case 'name':
+          comparison = left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: 'base' });
+          break;
+        case 'type':
+          comparison = left.type.localeCompare(right.type);
+          break;
+        case 'count':
+          comparison = left.count - right.count;
+          break;
+        case 'isUsed':
+          comparison = Number(left.isUsed) - Number(right.isUsed);
+          break;
+        case 'insertionPoint': {
+          const leftPoint = insertionPoints[left.name] || { x: 0, y: 0, z: 0 };
+          const rightPoint = insertionPoints[right.name] || { x: 0, y: 0, z: 0 };
+          comparison = leftPoint.x - rightPoint.x || leftPoint.y - rightPoint.y;
+          break;
+        }
+        case 'path':
+          comparison = left.path.localeCompare(right.path, undefined, { numeric: true, sensitivity: 'base' });
+          break;
+      }
+
+      if (comparison === 0) {
+        comparison = left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: 'base' });
+      }
+      return sortConfig.direction === 'asc' ? comparison : -comparison;
+    });
+    return result;
+  }, [blocks, searchQuery, sortConfig, insertionPoints]);
 
   const pageCount = Math.max(1, Math.ceil(filteredBlocks.length / BLOCKS_PAGE_SIZE));
   const currentPageIndex = Math.min(currentPage, pageCount - 1);
@@ -402,6 +441,33 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     [filteredBlocks, currentPageIndex]
   );
   const selectedBlockNameSet = useMemo(() => new Set(selectedBlockNames), [selectedBlockNames]);
+
+  const toggleSort = (key: BlockSortKey) => {
+    setSortConfig((current) => ({
+      key,
+      direction: current.key === key && current.direction === 'asc' ? 'desc' : 'asc'
+    }));
+  };
+
+  const renderSortHeader = (key: BlockSortKey, label: string, alignment = '') => (
+    <th
+      scope="col"
+      aria-sort={sortConfig.key === key ? (sortConfig.direction === 'asc' ? 'ascending' : 'descending') : 'none'}
+      className={`px-6 py-4 border-b border-slate-100 dark:border-slate-800 ${alignment}`}
+    >
+      <button
+        type="button"
+        onClick={() => toggleSort(key)}
+        className="inline-flex items-center gap-1.5 hover:text-emerald-500 transition-colors"
+        aria-label={`Trier par ${label}`}
+      >
+        {label}
+        {sortConfig.key === key
+          ? sortConfig.direction === 'asc' ? <ChevronUp size={12} /> : <ChevronDown size={12} />
+          : <ArrowUpDown size={12} />}
+      </button>
+    </th>
+  );
 
   useEffect(() => {
     setCurrentPage(0);
@@ -468,11 +534,21 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
       if (res?.success) {
         setHighlightInfo(res);
         const partial = res.skipped > 0 || res.truncated;
+        const matched = Number(res.matched) || 0;
         addToast(
-          `${res.framed} cadres créés sur ${selectedBlockNames.length} bloc(s) sélectionné(s)` +
-            (partial ? ' (certaines occurrences ont été ignorées ou la limite atteinte).' : '.'),
+          `${res.framed} cadre(s) créé(s) pour ${matched} occurrence(s) de ${selectedBlockNames.length} type(s)` +
+            (partial ? ` · ${res.skipped} ignorée(s)${res.truncated ? ' · limite atteinte' : ''}.` : '.'),
           partial ? "error" : "success"
         );
+        if (res.fallbackFrames > 0) {
+          addToast(
+            `${res.fallbackFrames} cadre(s) ont été ajustés car les étendues sont dégénérées ou indisponibles.`,
+            "info"
+          );
+        }
+        if (partial && Array.isArray(res.errors) && res.errors[0]) {
+          addToast(`Détail du premier problème : ${res.errors[0]}`, "info");
+        }
         if (res.unmanagedExisting > 0) {
           addToast(
             `${res.unmanagedExisting} ancienne(s) entité(s) non identifiée(s) sur le calque ont été préservées.`,
@@ -1304,7 +1380,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
               </Tooltip>
 
               {/* Highlight only the user's selected blocks, without zooming. */}
-              <Tooltip content="Encadrer uniquement les blocs sélectionnés dans AutoCAD (couleur par bloc)" position="bottom">
+              <Tooltip content="Encadrer toutes les occurrences des types de bloc cochés" position="bottom">
                 <button
                   onClick={handleHighlightSelected}
                   disabled={loading || selectedBlockNames.length === 0}
@@ -1446,13 +1522,13 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                <table className="w-full text-left border-collapse">
                  <thead>
                    <tr className="bg-slate-50 dark:bg-slate-950/20 text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-widest">
-                     <th className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 w-12 text-center">Sel</th>
-                     <th className="px-6 py-4 border-b border-slate-100 dark:border-slate-800">Block Name</th>
-                     <th className="px-6 py-4 border-b border-slate-100 dark:border-slate-800">Type</th>
-                     <th className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 text-center">Instances Count</th>
-                     <th className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 text-center">Is Used</th>
-                     <th className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 text-center">Insertion Point (X,Y)</th>
-                     <th className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 text-right">Path</th>
+                     <th scope="col" className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 w-12 text-center">Sel</th>
+                     {renderSortHeader('name', 'Block Name')}
+                     {renderSortHeader('type', 'Type')}
+                     {renderSortHeader('count', 'Instances Count', 'text-center')}
+                     {renderSortHeader('isUsed', 'Is Used', 'text-center')}
+                     {renderSortHeader('insertionPoint', 'Insertion Point (X,Y)', 'text-center')}
+                     {renderSortHeader('path', 'Path', 'text-right')}
                    </tr>
                  </thead>
                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/50 text-xs">

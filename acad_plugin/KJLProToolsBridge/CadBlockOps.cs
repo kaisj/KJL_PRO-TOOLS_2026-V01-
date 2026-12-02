@@ -399,10 +399,7 @@ public sealed class CadBlockOps
             var layerId = EnsureHighlightLayer(db, tr);
             var cleanup = ClearHighlightFramesInTx(db, tr);
 
-            var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
-            var ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
-
-            var matching = new List<(BlockReference br, string name)>();
+            var matching = new List<(BlockReference br, string name, ObjectId layoutId)>();
             foreach (var layoutBtrId in CadHelpers.GetAllLayoutBlockIds(db, tr))
             {
                 var layoutBtr = (BlockTableRecord)tr.GetObject(layoutBtrId, OpenMode.ForRead);
@@ -411,7 +408,7 @@ public sealed class CadBlockOps
                     if (tr.GetObject(entId, OpenMode.ForRead) is not BlockReference br) continue;
                     var name = CadHelpers.GetEffectiveBlockName(br, tr, out _);
                     if (colors.ContainsKey(name))
-                        matching.Add((br, name));
+                        matching.Add((br, name, layoutBtrId));
                 }
             }
 
@@ -419,8 +416,9 @@ public sealed class CadBlockOps
                 throw new ApiException(404, "Aucune occurrence correspondant aux types choisis n'a été trouvée dans le dessin actif.");
 
             byte alpha = (byte)Math.Clamp((int)Math.Round((100 - transparency) * 2.55), 0, 255);
+            int fallbackFrames = 0;
 
-            foreach (var (br, name) in matching)
+            foreach (var (br, name, layoutId) in matching)
             {
                 if (framed >= maxFrames)
                 {
@@ -429,18 +427,36 @@ public sealed class CadBlockOps
                 }
 
                 Polyline? frame = null;
+                BlockTableRecord? targetLayout = null;
                 try
                 {
-                    var ext = br.GeometricExtents;
-                    double minX = ext.MinPoint.X, minY = ext.MinPoint.Y;
-                    double maxX = ext.MaxPoint.X, maxY = ext.MaxPoint.Y;
-                    if (maxX <= minX || maxY <= minY)
+                    var bounds = GetHighlightBounds(br);
+                    double minX = bounds.minX, minY = bounds.minY;
+                    double maxX = bounds.maxX, maxY = bounds.maxY;
+                    double width = maxX - minX;
+                    double height = maxY - minY;
+                    double span = Math.Max(width, height);
+                    double minSpan = Math.Max(span * 0.01, 0.01);
+                    bool usedFallback = bounds.usedFallback;
+                    if (width < minSpan)
                     {
-                        skipped++;
-                        continue;
+                        double centerX = (minX + maxX) / 2;
+                        minX = centerX - minSpan / 2;
+                        maxX = centerX + minSpan / 2;
+                        usedFallback = true;
+                    }
+                    if (height < minSpan)
+                    {
+                        double centerY = (minY + maxY) / 2;
+                        minY = centerY - minSpan / 2;
+                        maxY = centerY + minSpan / 2;
+                        usedFallback = true;
                     }
 
-                    double pad = Math.Max(maxX - minX, maxY - minY) * (paddingPercent / 100.0);
+                    if (usedFallback) fallbackFrames++;
+                    if (bounds.fallbackReason is not null && errors.Count < 10)
+                        errors.Add($"Étendues de bloc approximées : {bounds.fallbackReason}");
+                    double pad = Math.Max(Math.Max(maxX - minX, maxY - minY) * (paddingPercent / 100.0), minSpan * 0.1);
                     frame = new Polyline(4) { Closed = true, LayerId = layerId, ColorIndex = colors[name] };
                     frame.AddVertexAt(0, new Point2d(minX - pad, minY - pad), 0, 0, 0);
                     frame.AddVertexAt(1, new Point2d(maxX + pad, minY - pad), 0, 0, 0);
@@ -448,7 +464,8 @@ public sealed class CadBlockOps
                     frame.AddVertexAt(3, new Point2d(minX - pad, maxY + pad), 0, 0, 0);
                     TagHighlightEntity(frame);
 
-                    ms.AppendEntity(frame);
+                    targetLayout = (BlockTableRecord)tr.GetObject(layoutId, OpenMode.ForWrite);
+                    targetLayout.AppendEntity(frame);
                     tr.AddNewlyCreatedDBObject(frame, true);
                 }
                 catch (Exception ex)
@@ -458,7 +475,7 @@ public sealed class CadBlockOps
                     continue;
                 }
 
-                if (fillHatch && frame != null)
+                if (fillHatch && frame != null && targetLayout != null)
                 {
                     try
                     {
@@ -471,7 +488,7 @@ public sealed class CadBlockOps
                         };
                         hatch.SetHatchPattern(HatchPatternType.PreDefined, "SOLID");
                         TagHighlightEntity(hatch);
-                        ms.AppendEntity(hatch);
+                        targetLayout.AppendEntity(hatch);
                         tr.AddNewlyCreatedDBObject(hatch, true);
                         hatch.AppendLoop(HatchLoopTypes.Outermost, new ObjectIdCollection { frame.ObjectId });
                         hatch.EvaluateHatch(true);
@@ -486,6 +503,12 @@ public sealed class CadBlockOps
                 framed++;
             }
 
+            if (framed == 0)
+            {
+                var reason = errors.Count > 0 ? $" Détail : {errors[0]}" : "";
+                throw new ApiException(422, $"Aucun cadre n'a pu être créé sur {matching.Count} occurrence(s).{reason}");
+            }
+
             tr.Commit();
             doc.Editor.Regen();
 
@@ -494,8 +517,10 @@ public sealed class CadBlockOps
                 success = true,
                 layer = CadHelpers.HighlightLayer,
                 framed,
+                matched = matching.Count,
                 colors,
                 skipped,
+                fallbackFrames,
                 hatchCreated,
                 hatchSkipped,
                 truncated,
@@ -504,6 +529,41 @@ public sealed class CadBlockOps
                 errors
             };
         });
+    }
+
+    private static (double minX, double minY, double maxX, double maxY, bool usedFallback, string? fallbackReason) GetHighlightBounds(BlockReference blockReference)
+    {
+        string? fallbackReason = null;
+        try
+        {
+            var extents = blockReference.GeometricExtents;
+            var minX = extents.MinPoint.X;
+            var minY = extents.MinPoint.Y;
+            var maxX = extents.MaxPoint.X;
+            var maxY = extents.MaxPoint.Y;
+            if (double.IsFinite(minX) && double.IsFinite(minY)
+                && double.IsFinite(maxX) && double.IsFinite(maxY)
+                && maxX >= minX && maxY >= minY)
+            {
+                return (minX, minY, maxX, maxY, false, null);
+            }
+            fallbackReason = "Les étendues géométriques retournées sont invalides.";
+        }
+        catch (Autodesk.AutoCAD.Runtime.Exception ex)
+        {
+            fallbackReason = ex.Message;
+        }
+
+        var position = blockReference.Position;
+        var scale = Math.Max(Math.Abs(blockReference.ScaleFactors.X), Math.Abs(blockReference.ScaleFactors.Y));
+        var halfSize = Math.Max(scale, 1.0) / 2;
+        return (
+            position.X - halfSize,
+            position.Y - halfSize,
+            position.X + halfSize,
+            position.Y + halfSize,
+            true,
+            fallbackReason);
     }
 
     public Task<object> ClearBlockHighlightsAsync(JsonElement body)

@@ -14,10 +14,13 @@ import {
   Timer,
   Activity,
   Paintbrush,
-  Eraser
+  Eraser,
+  Palette,
+  X
 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, ResponsiveContainer, Cell } from 'recharts';
 import { CADService, CADHeartbeat } from '../../bridge';
+import ColorizerPanel from './block-colorizer/ColorizerPanel';
 import { aciHex } from '../../utils/blockHighlightColors';
 import { useToast } from '../ToastContext';
 import { readCachedJSON, writeCachedJSON } from '../../utils/localCache';
@@ -110,6 +113,7 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
   const [lastScanDocument, setLastScanDocument] = useState('');
   const [selectedBlockNames, setSelectedBlockNames] = useState<string[]>([]);
   const [isHighlighting, setIsHighlighting] = useState(false);
+  const [isColorizerOpen, setIsColorizerOpen] = useState(false);
   const [highlightInfo, setHighlightInfo] = useState<HighlightInfo | null>(null);
   const [paddingPercent, setPaddingPercent] = useState(5);
   const [transparency, setTransparency] = useState(65);
@@ -355,6 +359,7 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
     lastScanType === 'fresh' &&
     lastScanDocument === activeFile &&
     Boolean(activeFile);
+  const canColorize = canHighlight && selectedBlockNames.length > 0;
 
   const toggleFilteredSelection = (checked: boolean) => {
     const filteredNameSet = new Set(filteredNames);
@@ -677,6 +682,17 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
           </button>
           <button
             type="button"
+            onClick={() => setIsColorizerOpen((open) => !open)}
+            disabled={!canColorize}
+            aria-expanded={isColorizerOpen}
+            title="Choisir une couleur pour les types de blocs cochés"
+            className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white dark:text-slate-950 text-[10px] font-black uppercase tracking-wider flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            <Palette size={14} />
+            Block Colorizer ({selectedBlockNames.length})
+          </button>
+          <button
+            type="button"
             onClick={handleClearHighlights}
             disabled={!connected || !activeFile || isHighlighting}
             title="Effacer uniquement les cadres et hachures générés par l’application dans le dessin actif"
@@ -731,6 +747,24 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
           </div>
         )}
       </div>
+
+      {isColorizerOpen && (
+        <div className="relative">
+          <button
+            type="button"
+            onClick={() => setIsColorizerOpen(false)}
+            aria-label="Fermer Block Colorizer"
+            className="absolute right-3 top-3 z-10 rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <X size={16} />
+          </button>
+          <ColorizerPanel
+            activeFile={activeFile}
+            isConnected={connected}
+            targetBlockNames={selectedBlockNames}
+          />
+        </div>
+      )}
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
         <div className="xl:col-span-8 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-[2.5rem] overflow-hidden flex flex-col shadow-xl">
