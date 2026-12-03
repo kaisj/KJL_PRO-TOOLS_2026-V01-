@@ -11,6 +11,7 @@ import { Tooltip } from '../Tooltip';
 import { useToast } from '../ToastContext';
 import { readCachedJSON, writeCachedJSON, pruneOversizedCache } from '../../utils/localCache';
 import BlockLabelerPanel from './BlockLabelerPanel';
+import BlockInstanceEditor from './BlockInstanceEditor';
 
 interface BlockDefinition {
   name: string;
@@ -186,6 +187,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
   const defsStartedAt = useRef<number>(0);
   const [blockDetails, setBlockDetails] = useState<any>(null);
   const [detailsLoading, setDetailsLoading] = useState(false);
+  const [instanceEditorBlock, setInstanceEditorBlock] = useState<string | null>(null);
   const [highlightInfo, setHighlightInfo] = useState<any>(null);
   const [purgeCandidates, setPurgeCandidates] = useState<string[]>([]);
   const [selectedPurgeNames, setSelectedPurgeNames] = useState<string[]>([]);
@@ -315,6 +317,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
 
   useEffect(() => {
     invalidateDefinitions();
+    setInstanceEditorBlock(null);
     setLoading(false);
     setDefsProgress({ running: false, phase: '', processed: 0, total: 0, elapsedMs: 0 });
   }, [activeFile, cacheKeyDefs]);
@@ -381,7 +384,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
       return;
     }
     setDetailsLoading(true);
-    CADService.getBlockDetails(activeBlockName)
+    CADService.getBlockDetails(activeBlockName, 5000, activeFile)
       .then((details: any) => {
         if (!alive) return;
         setBlockDetails(details?.success ? details : null);
@@ -674,6 +677,40 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     setSidebarTab('inspector');
   };
 
+  const handleOpenInstanceEditor = (name: string) => {
+    if (!activeFile) {
+      addToast('Ouvrez un dessin AutoCAD avant de modifier les occurrences.', 'error');
+      return;
+    }
+    handleSelectBlockCard(name);
+    setInstanceEditorBlock(name);
+  };
+
+  const handleInstanceUpdated = (instance: {
+    handle: string;
+    x: number;
+    y: number;
+    z: number;
+    layer: string;
+    scaleX: number;
+    scaleY: number;
+    scaleZ: number;
+    rotation: number;
+  }) => {
+    setBlockDetails((previous: any) => previous
+      ? {
+        ...previous,
+        instances: previous.instances?.map((item: any) => item.handle === instance.handle ? { ...item, ...instance } : item),
+      }
+      : previous);
+    if (instanceEditorBlock && blockDetails?.instances?.[0]?.handle === instance.handle) {
+      setInsertionPoints((previous) => ({
+        ...previous,
+        [instanceEditorBlock]: { x: instance.x, y: instance.y, z: instance.z },
+      }));
+    }
+  };
+
   const computeRenamed = (name: string) => {
     let next = name;
     if (renameFind) next = next.split(renameFind).join(renameReplace);
@@ -767,6 +804,15 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 h-[calc(100vh-160px)] animate-in fade-in duration-500">
+      {instanceEditorBlock && (
+        <BlockInstanceEditor
+          key={`${activeFile}:${instanceEditorBlock}`}
+          blockName={instanceEditorBlock}
+          activeFile={activeFile}
+          onClose={() => setInstanceEditorBlock(null)}
+          onInstanceUpdated={handleInstanceUpdated}
+        />
+      )}
       {labelTargetName && (
         <BlockLabelerPanel
           blockName={labelTargetName}
@@ -1502,6 +1548,8 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                     <div 
                       key={i} 
                       onClick={() => handleSelectBlockCard(block.name)} 
+                      onDoubleClick={() => handleOpenInstanceEditor(block.name)}
+                      title="Double-cliquer pour ouvrir les occurrences éditables"
                       className={`bg-white dark:bg-slate-950 border rounded-[2rem] p-6 group transition-all flex flex-col shadow-md cursor-pointer relative overflow-hidden ${
                         isActive 
                           ? 'border-cyan-500 dark:border-cyan-500 ring-2 ring-cyan-500/20 bg-slate-50/50 dark:bg-slate-900/40 shadow-cyan-500/5' 
@@ -1573,7 +1621,11 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                              {isSelected ? <CheckSquare size={16} className="text-emerald-500" /> : <Square size={16} className="text-slate-300 dark:text-slate-700 hover:text-emerald-500 animate-in spin-in-1" />}
                            </div>
                          </td>
-                         <td className="px-6 py-3 font-bold text-slate-900 dark:text-slate-100 group-hover:text-emerald-500 transition-colors uppercase">
+                         <td
+                           className="px-6 py-3 font-bold text-slate-900 dark:text-slate-100 group-hover:text-emerald-500 transition-colors uppercase"
+                           onDoubleClick={() => handleOpenInstanceEditor(block.name)}
+                           title="Double-cliquer pour modifier les occurrences de ce type"
+                         >
                            {block.name}
                          </td>
                          <td className="px-6 py-3 font-semibold">

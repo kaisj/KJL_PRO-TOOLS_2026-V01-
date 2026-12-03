@@ -1,4 +1,5 @@
 using System.IO;
+using System.Globalization;
 using System.Text.Json;
 using Autodesk.AutoCAD.Colors;
 using Autodesk.AutoCAD.DatabaseServices;
@@ -240,9 +241,11 @@ public sealed class CadBlockOps
         if (string.IsNullOrEmpty(name))
             throw new ApiException(400, "Nom de bloc manquant.");
         int maxInstances = Math.Clamp(CadHelpers.GetInt(body, "maxInstances", 5000), 1, 20000);
+        string expectedDocument = CadHelpers.GetString(body, "expectedDocument").Trim();
 
         return _runtime.InvokeOnCadThreadAsync<object>(doc =>
         {
+            CadHelpers.EnsureExpectedDocument(doc, expectedDocument);
             var db = doc.Database;
             using var tr = db.TransactionManager.StartTransaction();
             var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
@@ -286,25 +289,17 @@ public sealed class CadBlockOps
                         layer = br.Layer ?? "",
                         scaleX = br.ScaleFactors.X,
                         scaleY = br.ScaleFactors.Y,
+                        scaleZ = br.ScaleFactors.Z,
                         rotation = br.Rotation,
-                        dynamicName = raw.StartsWith("*U", StringComparison.Ordinal) ? raw : ""
+                        dynamicName = raw.StartsWith("*U", StringComparison.Ordinal) ? raw : "",
+                        attributes = ReadBlockAttributes(br, tr)
                     });
                 }
             }
 
             if (firstRef != null)
             {
-                foreach (ObjectId attId in firstRef.AttributeCollection)
-                {
-                    if (tr.GetObject(attId, OpenMode.ForRead) is AttributeReference att)
-                    {
-                        attributes.Add(new
-                        {
-                            tag = att.Tag ?? "",
-                            text = att.TextString ?? ""
-                        });
-                    }
-                }
+                attributes.AddRange(ReadBlockAttributes(firstRef, tr));
 
                 try
                 {
@@ -347,6 +342,276 @@ public sealed class CadBlockOps
                 truncated = matched > instances.Count
             };
         });
+    }
+
+    public Task<object> ZoomBlockInstanceAsync(JsonElement body)
+    {
+        var name = CadHelpers.GetString(body, "name").Trim();
+        var handle = CadHelpers.GetString(body, "handle").Trim();
+        var expectedDocument = CadHelpers.GetString(body, "expectedDocument").Trim();
+        if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(handle))
+            throw new ApiException(400, "Le bloc et l'occurrence cible sont requis.");
+
+        return _runtime.ExecuteInCommandContextAsync<object>(doc =>
+        {
+            CadHelpers.EnsureExpectedDocument(doc, expectedDocument, required: true);
+            var db = doc.Database;
+            ObjectId instanceId;
+            Point3d position;
+            Extents3d? extents = null;
+            using (var tr = db.TransactionManager.StartTransaction())
+            {
+                if (!CadHelpers.TryResolveHandle(db, handle, out instanceId))
+                    throw new ApiException(404, "Cette occurrence n'existe plus. Actualisez la liste.");
+                if (tr.GetObject(instanceId, OpenMode.ForRead) is not BlockReference blockReference)
+                    throw new ApiException(409, "L'entité ciblée n'est plus une insertion de bloc.");
+                var effectiveName = CadHelpers.GetEffectiveBlockName(blockReference, tr, out _);
+                if (!string.Equals(effectiveName, name, StringComparison.Ordinal))
+                    throw new ApiException(409, "Cette occurrence ne correspond plus au type de bloc affiché.");
+
+                position = blockReference.Position;
+                try
+                {
+                    extents = blockReference.GeometricExtents;
+                }
+                catch (Autodesk.AutoCAD.Runtime.Exception)
+                {
+                    // Some valid references have no computable extents; zoom around their insertion point.
+                }
+                tr.Commit();
+            }
+
+            var center = extents.HasValue
+                ? new Point3d(
+                    (extents.Value.MinPoint.X + extents.Value.MaxPoint.X) / 2,
+                    (extents.Value.MinPoint.Y + extents.Value.MaxPoint.Y) / 2,
+                    (extents.Value.MinPoint.Z + extents.Value.MaxPoint.Z) / 2)
+                : position;
+            var width = extents.HasValue ? extents.Value.MaxPoint.X - extents.Value.MinPoint.X : 0;
+            var height = extents.HasValue ? extents.Value.MaxPoint.Y - extents.Value.MinPoint.Y : 0;
+            var halfSize = Math.Max(Math.Max(width, height) * 0.7, 1.0);
+            var minimum = new Point3d(center.X - halfSize, center.Y - halfSize, center.Z);
+            var maximum = new Point3d(center.X + halfSize, center.Y + halfSize, center.Z);
+
+            doc.Editor.SetImpliedSelection(new[] { instanceId });
+            doc.Editor.Command("_.ZOOM", "_W", minimum, maximum);
+            doc.Editor.Regen();
+            return new { success = true, handle };
+        });
+    }
+
+    public Task<object> UpdateBlockInstanceAsync(JsonElement body)
+    {
+        var name = CadHelpers.GetString(body, "name").Trim();
+        var handle = CadHelpers.GetString(body, "handle").Trim();
+        var expectedDocument = CadHelpers.GetString(body, "expectedDocument").Trim();
+        var layerName = CadHelpers.GetString(body, "layer").Trim();
+        if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(handle))
+            throw new ApiException(400, "Le bloc et l'occurrence cible sont requis.");
+        if (string.IsNullOrEmpty(layerName))
+            throw new ApiException(400, "Le calque de l'occurrence ne peut pas être vide.");
+
+        var x = GetRequiredFiniteDouble(body, "x");
+        var y = GetRequiredFiniteDouble(body, "y");
+        var z = GetRequiredFiniteDouble(body, "z");
+        var rotationDegrees = GetRequiredFiniteDouble(body, "rotationDegrees");
+        var scaleX = GetRequiredFiniteDouble(body, "scaleX");
+        var scaleY = GetRequiredFiniteDouble(body, "scaleY");
+        var scaleZ = GetRequiredFiniteDouble(body, "scaleZ");
+        if (Math.Abs(scaleX) < 1e-12 || Math.Abs(scaleY) < 1e-12 || Math.Abs(scaleZ) < 1e-12)
+            throw new ApiException(400, "Les facteurs d'échelle doivent être différents de zéro.");
+
+        return _runtime.InvokeOnCadThreadAsync<object>(doc =>
+        {
+            CadHelpers.EnsureExpectedDocument(doc, expectedDocument, required: true);
+            var db = doc.Database;
+            using var tr = db.TransactionManager.StartTransaction();
+            if (!CadHelpers.TryResolveHandle(db, handle, out var instanceId))
+                throw new ApiException(404, "Cette occurrence n'existe plus. Actualisez la liste.");
+            if (tr.GetObject(instanceId, OpenMode.ForWrite) is not BlockReference blockReference)
+                throw new ApiException(409, "L'entité ciblée n'est plus une insertion de bloc.");
+
+            var effectiveName = CadHelpers.GetEffectiveBlockName(blockReference, tr, out _);
+            if (!string.Equals(effectiveName, name, StringComparison.Ordinal))
+                throw new ApiException(409, "Cette occurrence ne correspond plus au type de bloc affiché.");
+            if (tr.GetObject(blockReference.BlockTableRecord, OpenMode.ForRead) is BlockTableRecord definition
+                && definition.IsFromExternalReference)
+                throw new ApiException(409, "Les occurrences de XRef ne peuvent pas être modifiées.");
+            var layers = (LayerTable)tr.GetObject(db.LayerTableId, OpenMode.ForRead);
+            if (!layers.Has(layerName))
+                throw new ApiException(400, $"Le calque « {layerName} » n'existe pas dans ce dessin.");
+
+            blockReference.Layer = layerName;
+            blockReference.Position = new Point3d(x, y, z);
+            blockReference.Rotation = rotationDegrees * Math.PI / 180.0;
+            blockReference.ScaleFactors = new Scale3d(scaleX, scaleY, scaleZ);
+
+            var updatedInstance = new
+            {
+                handle = blockReference.Handle.ToString(),
+                x = blockReference.Position.X,
+                y = blockReference.Position.Y,
+                z = blockReference.Position.Z,
+                layer = blockReference.Layer ?? "",
+                scaleX = blockReference.ScaleFactors.X,
+                scaleY = blockReference.ScaleFactors.Y,
+                scaleZ = blockReference.ScaleFactors.Z,
+                rotation = blockReference.Rotation
+            };
+            tr.Commit();
+            doc.Editor.Regen();
+            return new { success = true, instance = updatedInstance };
+        });
+    }
+
+    public Task<object> UpdateBlockInstancesAsync(JsonElement body)
+    {
+        var name = CadHelpers.GetString(body, "name").Trim();
+        var expectedDocument = CadHelpers.GetString(body, "expectedDocument").Trim();
+        if (string.IsNullOrEmpty(name))
+            throw new ApiException(400, "Nom de bloc manquant.");
+        if (!body.TryGetProperty("handles", out var handlesElement) || handlesElement.ValueKind != JsonValueKind.Array)
+            throw new ApiException(400, "Sélectionnez les occurrences à modifier.");
+
+        var handles = handlesElement.EnumerateArray()
+            .Where(item => item.ValueKind == JsonValueKind.String)
+            .Select(item => item.GetString()?.Trim() ?? "")
+            .Where(handle => !string.IsNullOrEmpty(handle))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (handles.Length == 0 || handles.Length > 5000)
+            throw new ApiException(400, "La sélection doit contenir entre 1 et 5 000 occurrences.");
+
+        var rotationDegrees = GetOptionalFiniteDouble(body, "rotationDegrees");
+        var scaleX = GetOptionalFiniteDouble(body, "scaleX");
+        var scaleY = GetOptionalFiniteDouble(body, "scaleY");
+        var scaleZ = GetOptionalFiniteDouble(body, "scaleZ");
+        if (rotationDegrees is null && scaleX is null && scaleY is null && scaleZ is null)
+            throw new ApiException(400, "Indiquez au moins une rotation ou une échelle à appliquer.");
+        if (new[] { scaleX, scaleY, scaleZ }.Any(value => value.HasValue && Math.Abs(value.Value) < 1e-12))
+            throw new ApiException(400, "Les facteurs d'échelle doivent être différents de zéro.");
+
+        return _runtime.InvokeOnCadThreadAsync<object>(doc =>
+        {
+            CadHelpers.EnsureExpectedDocument(doc, expectedDocument, required: true);
+            var db = doc.Database;
+            var updatedInstances = new List<object>(handles.Length);
+            using var tr = db.TransactionManager.StartTransaction();
+            foreach (var handle in handles)
+            {
+                if (!CadHelpers.TryResolveHandle(db, handle, out var instanceId))
+                    throw new ApiException(404, $"L'occurrence {handle} n'existe plus. Actualisez la liste.");
+                if (tr.GetObject(instanceId, OpenMode.ForWrite) is not BlockReference blockReference)
+                    throw new ApiException(409, $"L'entité {handle} n'est plus une insertion de bloc.");
+                var effectiveName = CadHelpers.GetEffectiveBlockName(blockReference, tr, out _);
+                if (!string.Equals(effectiveName, name, StringComparison.Ordinal))
+                    throw new ApiException(409, $"L'occurrence {handle} ne correspond plus au type affiché.");
+                if (tr.GetObject(blockReference.BlockTableRecord, OpenMode.ForRead) is BlockTableRecord definition
+                    && definition.IsFromExternalReference)
+                    throw new ApiException(409, "Les occurrences de XRef ne peuvent pas être modifiées.");
+
+                if (rotationDegrees.HasValue)
+                    blockReference.Rotation = rotationDegrees.Value * Math.PI / 180.0;
+                if (scaleX.HasValue || scaleY.HasValue || scaleZ.HasValue)
+                {
+                    var currentScale = blockReference.ScaleFactors;
+                    blockReference.ScaleFactors = new Scale3d(
+                        scaleX ?? currentScale.X,
+                        scaleY ?? currentScale.Y,
+                        scaleZ ?? currentScale.Z);
+                }
+
+                updatedInstances.Add(new
+                {
+                    handle = blockReference.Handle.ToString(),
+                    x = blockReference.Position.X,
+                    y = blockReference.Position.Y,
+                    z = blockReference.Position.Z,
+                    layer = blockReference.Layer ?? "",
+                    scaleX = blockReference.ScaleFactors.X,
+                    scaleY = blockReference.ScaleFactors.Y,
+                    scaleZ = blockReference.ScaleFactors.Z,
+                    rotation = blockReference.Rotation
+                });
+            }
+
+            tr.Commit();
+            doc.Editor.Regen();
+            return new { success = true, updated = updatedInstances.Count, instances = updatedInstances };
+        });
+    }
+
+    public Task<object> ColorBlockInstanceAsync(JsonElement body)
+    {
+        var name = CadHelpers.GetString(body, "name").Trim();
+        var handle = CadHelpers.GetString(body, "handle").Trim();
+        var expectedDocument = CadHelpers.GetString(body, "expectedDocument").Trim();
+        var red = CadHelpers.GetInt(body, "red", -1);
+        var green = CadHelpers.GetInt(body, "green", -1);
+        var blue = CadHelpers.GetInt(body, "blue", -1);
+        if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(handle))
+            throw new ApiException(400, "Le bloc et l'occurrence cible sont requis.");
+        if (red is < 0 or > 255 || green is < 0 or > 255 || blue is < 0 or > 255)
+            throw new ApiException(400, "Chaque composante RGB doit être comprise entre 0 et 255.");
+
+        return _runtime.InvokeOnCadThreadAsync<object>(doc =>
+        {
+            CadHelpers.EnsureExpectedDocument(doc, expectedDocument, required: true);
+            var db = doc.Database;
+            using var tr = db.TransactionManager.StartTransaction();
+            if (!CadHelpers.TryResolveHandle(db, handle, out var instanceId))
+                throw new ApiException(404, "Cette occurrence n'existe plus. Actualisez la liste.");
+            if (tr.GetObject(instanceId, OpenMode.ForWrite) is not BlockReference blockReference)
+                throw new ApiException(409, "L'entité ciblée n'est plus une insertion de bloc.");
+            var effectiveName = CadHelpers.GetEffectiveBlockName(blockReference, tr, out _);
+            if (!string.Equals(effectiveName, name, StringComparison.Ordinal))
+                throw new ApiException(409, "Cette occurrence ne correspond plus au type de bloc affiché.");
+            if (tr.GetObject(blockReference.BlockTableRecord, OpenMode.ForRead) is BlockTableRecord definition
+                && definition.IsFromExternalReference)
+                throw new ApiException(409, "Les occurrences de XRef ne peuvent pas être modifiées.");
+
+            var color = Color.FromRgb((byte)red, (byte)green, (byte)blue);
+            blockReference.Color = color;
+
+            tr.Commit();
+            doc.Editor.Regen();
+            return new { success = true, handle, red, green, blue };
+        });
+    }
+
+    private static double GetRequiredFiniteDouble(JsonElement body, string key)
+    {
+        var value = CadHelpers.GetDouble(body, key, double.NaN);
+        if (!double.IsFinite(value))
+            throw new ApiException(400, $"La valeur « {key} » doit être un nombre fini.");
+        return value;
+    }
+
+    private static double? GetOptionalFiniteDouble(JsonElement body, string key)
+    {
+        if (!body.TryGetProperty(key, out var element))
+            return null;
+        var value = CadHelpers.GetDouble(body, key, double.NaN);
+        if (!double.IsFinite(value))
+            throw new ApiException(400, $"La valeur « {key} » doit être un nombre fini.");
+        return value;
+    }
+
+    private static List<object> ReadBlockAttributes(BlockReference blockReference, Transaction tr)
+    {
+        var attributes = new List<object>();
+        foreach (ObjectId attributeId in blockReference.AttributeCollection)
+        {
+            if (tr.GetObject(attributeId, OpenMode.ForRead) is AttributeReference attribute)
+            {
+                attributes.Add(new
+                {
+                    tag = attribute.Tag ?? "",
+                    text = attribute.TextString ?? ""
+                });
+            }
+        }
+        return attributes;
     }
 
     public Task<object> HighlightBlocksAsync(JsonElement body)

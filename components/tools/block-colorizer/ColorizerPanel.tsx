@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { Check, Palette, WandSparkles } from 'lucide-react';
 import { CADService } from '../../../bridge';
 import { useToast } from '../../ToastContext';
+import { useColorManager } from '../../shared/ColorManagerContext';
+import RgbColorPicker from '../../shared/RgbColorPicker';
 
 type ColorMode = 'aci' | 'rgb';
 
@@ -26,7 +28,7 @@ interface ColorizerPanelProps {
 const ColorizerPanel: React.FC<ColorizerPanelProps> = ({ activeFile, isConnected, targetBlockNames }) => {
   const [mode, setMode] = useState<ColorMode>('aci');
   const [aci, setAci] = useState(1);
-  const [rgb, setRgb] = useState('#ff0000');
+  const { rgb, setRgb } = useColorManager();
   const [isApplying, setIsApplying] = useState(false);
   const [lastResult, setLastResult] = useState<{ applied: number; modifiedEntities: number; skippedXrefs: number } | null>(null);
   const { addToast } = useToast();
@@ -138,16 +140,11 @@ const ColorizerPanel: React.FC<ColorizerPanelProps> = ({ activeFile, isConnected
             </label>
           </div>
         ) : (
-          <label className="inline-flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs font-semibold text-slate-600 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300">
-            Choisir une couleur RGB
-            <input
-              type="color"
-              value={rgb}
-              onChange={(event) => setRgb(event.target.value)}
-              className="h-10 w-14 cursor-pointer rounded border-0 bg-transparent p-0"
-            />
-            <span className="font-mono uppercase">{rgb}</span>
-          </label>
+          <RgbColorPicker
+            color={rgb}
+            onChange={setRgb}
+            onError={(message) => addToast(message, 'error')}
+          />
         )}
 
         <div className="mt-7 flex flex-wrap items-center gap-4">

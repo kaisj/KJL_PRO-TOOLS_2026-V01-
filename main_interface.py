@@ -1714,6 +1714,44 @@ def api_get_block_details():
     return jsonify(cad_proxy("cad/get_block_details", req_data, error_prefix="Lecture des détails du bloc impossible"))
 
 
+@app.route('/api/zoom_block_instance', methods=['POST'])
+def api_zoom_block_instance():
+    req_data = request.json or {}
+    return jsonify(cad_proxy("cad/zoom_block_instance", req_data, error_prefix="Zoom sur l'occurrence impossible"))
+
+
+@app.route('/api/update_block_instance', methods=['POST'])
+def api_update_block_instance():
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/update_block_instance",
+        req_data,
+        timeout=120.0,
+        error_prefix="Mise à jour de l'occurrence impossible"
+    ))
+
+
+@app.route('/api/update_block_instances', methods=['POST'])
+def api_update_block_instances():
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/update_block_instances",
+        req_data,
+        timeout=180.0,
+        error_prefix="Mise à jour groupée des occurrences impossible"
+    ))
+
+
+@app.route('/api/color_block_instance', methods=['POST'])
+def api_color_block_instance():
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/color_block_instance",
+        req_data,
+        error_prefix="Coloration de l'occurrence impossible"
+    ))
+
+
 @app.route('/api/highlight_blocks', methods=['GET', 'POST'])
 def api_highlight_blocks():
     req_data = request.json or {}
@@ -1828,6 +1866,77 @@ def api_export_blocks_xlsx():
         return jsonify({"success": True, "path": save_path, "rows": len(rows)})
     except Exception as err:
         return api_error(f"Export XLSX impossible : {err}")
+
+
+@app.route('/api/export_block_instances_xlsx', methods=['POST'])
+def api_export_block_instances_xlsx():
+    req_data = request.json or {}
+    rows = req_data.get("rows") or []
+    block_name = str(req_data.get("blockName") or "").strip()
+    save_path = str(req_data.get("savePath") or "").strip()
+    if not isinstance(rows, list) or not block_name:
+        return api_error("Type de bloc ou données d'export invalides.", 400)
+    if not save_path or not save_path.lower().endswith(".xlsx"):
+        return api_error("Choisissez un emplacement de fichier .xlsx.", 400)
+    parent = os.path.dirname(os.path.abspath(save_path))
+    if not os.path.isdir(parent):
+        return api_error(f"Dossier d'enregistrement introuvable : {parent}", 400)
+
+    def safe_excel_text(value):
+        text = str(value or "")
+        return f"'{text}" if text.startswith(("=", "+", "-", "@")) else text
+
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Font, PatternFill
+
+        headers = [
+            "Handle", "Calque", "X", "Y", "Z", "Rotation (degrés)",
+            "Échelle X", "Échelle Y", "Échelle Z",
+        ]
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "Occurrences"
+        sheet.append(headers)
+        for cell in sheet[1]:
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="0F766E")
+
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            sheet.append([
+                safe_excel_text(row.get("handle")),
+                safe_excel_text(row.get("layer")),
+                row.get("x", 0),
+                row.get("y", 0),
+                row.get("z", 0),
+                float(row.get("rotation") or 0) * 180 / 3.141592653589793,
+                row.get("scaleX", 1),
+                row.get("scaleY", 1),
+                row.get("scaleZ", 1),
+            ])
+
+        sheet.freeze_panes = "A2"
+        sheet.auto_filter.ref = sheet.dimensions
+        for column in sheet.columns:
+            column_letter = column[0].column_letter
+            sheet.column_dimensions[column_letter].width = min(
+                max(max(len(str(cell.value or "")) for cell in column) + 2, 12),
+                40,
+            )
+
+        summary = workbook.create_sheet("Résumé")
+        summary.append(["Dessin", safe_excel_text(req_data.get("activeFile"))])
+        summary.append(["Bloc", safe_excel_text(block_name)])
+        summary.append(["Occurrences exportées", sum(1 for row in rows if isinstance(row, dict))])
+        for cell in summary["A"]:
+            cell.font = Font(bold=True)
+
+        workbook.save(save_path)
+        return jsonify({"success": True, "path": save_path, "rows": len(rows)})
+    except Exception as err:
+        return api_error(f"Export des occurrences impossible : {err}")
 
 
 @app.route('/api/export_counter_xlsx', methods=['GET', 'POST'])

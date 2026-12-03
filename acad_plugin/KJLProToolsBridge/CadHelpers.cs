@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Autodesk.AutoCAD.ApplicationServices;
 using Autodesk.AutoCAD.DatabaseServices;
 
 namespace KJLProToolsBridge;
@@ -66,6 +67,28 @@ public static class CadHelpers
         if (!long.TryParse(handleStr.Trim(), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out long val))
             return false;
         return db.TryGetObjectId(new Handle(val), out objectId) && !objectId.IsNull && !objectId.IsErased;
+    }
+
+    public static void EnsureExpectedDocument(Document doc, string expectedDocument, bool required = false)
+    {
+        if (string.IsNullOrWhiteSpace(expectedDocument))
+        {
+            if (required)
+                throw new ApiException(400, "Le dessin cible est manquant. Actualisez le Block Manager.");
+            return;
+        }
+
+        var actualPath = doc.Database.Filename;
+        var hasExpectedPath = Path.IsPathRooted(expectedDocument)
+            || expectedDocument.Contains(Path.DirectorySeparatorChar)
+            || expectedDocument.Contains(Path.AltDirectorySeparatorChar);
+        var matches = hasExpectedPath
+            ? NormalizePathKey(actualPath).Equals(
+                NormalizePathKey(expectedDocument), StringComparison.OrdinalIgnoreCase)
+            : Path.GetFileName(doc.Name).Equals(
+                Path.GetFileName(expectedDocument), StringComparison.OrdinalIgnoreCase);
+        if (!matches)
+            throw new ApiException(409, "Le dessin actif a changé. Sélectionnez de nouveau le bloc cible.");
     }
 
     public static string ComputeLibraryVersion(string path)

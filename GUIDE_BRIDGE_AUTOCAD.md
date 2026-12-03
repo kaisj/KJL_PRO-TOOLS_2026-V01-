@@ -26,11 +26,11 @@ Pour reconstruire le plugin .NET, il faut aussi le SDK .NET correspondant et
 les assemblies managées de la version complète d'AutoCAD installée. Les cibles
 du projet sont :
 
-| AutoCAD visé | Cible .NET | État de validation |
-| --- | --- | --- |
-| 2025 | .NET 8 | Validé sur la machine d'origine |
-| 2026 | .NET 8 | Déclaré dans le bundle, mais à valider sur une installation 2026 |
-| 2027 | .NET 10 | Bundle dédié |
+| AutoCAD visé | Cible .NET | État de validation                                                 |
+| ------------- | ---------- | ------------------------------------------------------------------- |
+| 2025          | .NET 8     | Validé sur la machine d'origine                                    |
+| 2026          | .NET 8     | Déclaré dans le bundle, mais à valider sur une installation 2026 |
+| 2027          | .NET 10    | Bundle dédié                                                      |
 
 Le SDK .NET n'est pas nécessaire pour lancer une DLL déjà construite. Il est
 nécessaire pour reconstruire le plugin. AutoCAD LT ne remplace pas AutoCAD
@@ -48,19 +48,22 @@ dotnet build .\acad_plugin\KJLProToolsBridge\KJLProToolsBridge.csproj -c Release
 
 Avant de copier ou mettre à jour les bundles, enregistrez les dessins puis
 fermez toutes les instances d'AutoCAD. Une DLL déjà chargée est verrouillée par
-Windows et l'installation échouera si AutoCAD l'utilise encore. Lancez ensuite :
+Windows et l'installation échouera si AutoCAD l'utilise encore. Lancez ensuite : place vous dan le dossier (PS C:\Users\jlass\PycharmProjects\KJ_Tools\kjl-pro-tools-2026_LY\kjl-pro-tools-2026\acad_plugin>) et taper la commande ci dessous
 
 ```powershell
 .\acad_plugin\install_bundle.ps1
+#
 ```
+
+
 
 Le script installe les bundles dans
 `%APPDATA%\Autodesk\ApplicationPlugins` :
 
-| Version d'AutoCAD | Bundle installé |
-| --- | --- |
-| 2025 et 2026 | `KJLProTools2026.bundle` (.NET 8) |
-| 2027 | `KJLProTools2027.bundle` (.NET 10) |
+| Version d'AutoCAD | Bundle installé                     |
+| ----------------- | ------------------------------------ |
+| 2025 et 2026      | `KJLProTools2026.bundle` (.NET 8)  |
+| 2027              | `KJLProTools2027.bundle` (.NET 10) |
 
 Redémarrez AutoCAD après l'installation; le bundle correspondant est chargé
 au démarrage. Pour un premier chargement manuel ou si le chargement automatique
@@ -93,14 +96,14 @@ C:\Users\jlass\PycharmProjects\KJ_Tools\kjl-pro-tools-2026_LY\kjl-pro-tools-2026
 Sur une autre machine, le profil utilisateur et le chemin parent peuvent
 différer. Les chemins importants sont :
 
-| Chemin | À quoi il sert | À conserver ? |
-| --- | --- | --- |
-| Dossier racine du dépôt | Frontend, backend Python, dépendances, scripts et source du plugin | Oui, ou recloner le dépôt Git |
-| `library_source\` dans le dépôt | Blocs DWG/DXF, documents et préférences de bibliothèque | Oui, sauvegarder séparément |
-| `%APPDATA%\Autodesk\ApplicationPlugins\KJLProTools2026.bundle\` | Plugin .NET pour AutoCAD 2025/2026 | Oui pour ces versions |
-| `%APPDATA%\Autodesk\ApplicationPlugins\KJLProTools2027.bundle\` | Plugin .NET pour AutoCAD 2027 | Oui pour cette version |
-| `.env.local` à la racine | Configuration locale, notamment la clé Gemini si utilisée | Sauvegarder de façon privée, ne pas publier |
-| Dossiers contenant les dessins DWG de travail | Dessins AutoCAD, souvent en dehors du dépôt | Sauvegarder séparément |
+| Chemin                                                            | À quoi il sert                                                     | À conserver ?                                |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------- | --------------------------------------------- |
+| Dossier racine du dépôt                                         | Frontend, backend Python, dépendances, scripts et source du plugin | Oui, ou recloner le dépôt Git               |
+| `library_source\` dans le dépôt                               | Blocs DWG/DXF, documents et préférences de bibliothèque          | Oui, sauvegarder séparément                 |
+| `%APPDATA%\Autodesk\ApplicationPlugins\KJLProTools2026.bundle\` | Plugin .NET pour AutoCAD 2025/2026                                  | Oui pour ces versions                         |
+| `%APPDATA%\Autodesk\ApplicationPlugins\KJLProTools2027.bundle\` | Plugin .NET pour AutoCAD 2027                                       | Oui pour cette version                        |
+| `.env.local` à la racine                                       | Configuration locale, notamment la clé Gemini si utilisée         | Sauvegarder de façon privée, ne pas publier |
+| Dossiers contenant les dessins DWG de travail                     | Dessins AutoCAD, souvent en dehors du dépôt                       | Sauvegarder séparément                      |
 
 `library_source\` contient des fichiers et états locaux qui ne sont pas tous
 versionnés par Git. Une copie du dépôt depuis GitHub ne remplace donc pas une
@@ -130,13 +133,11 @@ bundles installés sous `%APPDATA%` sont distincts du dépôt : le script
    La commande `python --version` doit afficher Python 3.12.x. Utilisez un
    nouveau dossier d'environnement si `.venv` existe déjà avec une autre
    version de Python.
-
 3. Installez les dépendances du frontend :
 
    ```powershell
    npm install
    ```
-
 4. Si les fonctions d'IA sont utilisées, configurez localement la clé
    `GEMINI_API_KEY` dans `.env.local`. Ne copiez pas cette clé dans le dépôt.
 5. Si vous devez reconstruire ou installer le plugin, suivez la section
@@ -177,12 +178,15 @@ bundles installés sous `%APPDATA%` sont distincts du dépôt : le script
    `cad_state` peut être momentanément `busy` pendant une commande AutoCAD
    active, notamment pendant l'exécution de `KJLBRIDGE`. Vérifiez à nouveau
    l'endpoint après la fin de la commande.
-
 5. Pour un diagnostic supplémentaire, AutoCAD étant ouvert, lancez à la racine :
 
    ```powershell
    python .\connection-test.py
    ```
+
+Après une mise à jour des routes Flask, redémarrez `main_interface.py` :
+elles ne sont pas rechargées automatiquement. Après une compilation du plugin,
+rechargez la DLL du bundle correspondant avec `NETLOAD` ou redémarrez AutoCAD.
 
 ## Onglet Block Colorizer
 
@@ -203,6 +207,39 @@ pas sur AutoCAD COM. Il regroupe trois outils :
 Les outils de sélection réutilisent la sélection AutoCAD active si elle
 contient des insertions de blocs; sinon AutoCAD demande de sélectionner des blocs. La
 Heatmap lit le dessin sans le modifier.
+
+## Édition des occurrences dans Block Manager
+
+Après le scan des définitions, double-cliquez sur le nom d'un bloc dans la
+liste ou sur sa carte pour ouvrir ses occurrences dans le dessin actif. La
+fenêtre affiche une ligne par insertion avec son Handle, son calque, le point
+d'insertion, la rotation en degrés et les échelles X/Y/Z.
+
+Cliquez sur une ligne (ou sur **Zoom**) pour sélectionner l'insertion et
+zoomer dessus dans AutoCAD. Le point d'insertion, le calque, la rotation et
+les échelles sont modifiables directement et se synchronisent sans modifier
+les références d'attributs. Les noms de calque doivent déjà exister dans le
+dessin et les facteurs d'échelle ne peuvent pas être nuls. Les XRefs restent
+consultables et zoomables, mais sont en lecture seule. Les propriétés
+dynamiques du bloc sont affichées à titre d'information et ne sont pas
+modifiables dans cette fenêtre.
+
+Les cases à cocher permettent d'appliquer une rotation et/ou une échelle
+uniforme à toutes les occurrences chargées ou seulement à celles cochées;
+le point d'insertion est préservé. Pour identifier une insertion,
+cochez-en exactement une puis utilisez **Colorer l'occurrence**. Cette
+commande modifie la couleur de l'insertion uniquement; les entités internes
+à couleur explicite ou réglées **ByLayer** peuvent conserver leur apparence.
+Les attributs sont volontairement exclus de cet éditeur et seront gérés dans
+un outil distinct. **Excel** exporte le point d'insertion, la rotation et les
+échelles de toutes les occurrences chargées (5 000 au maximum par scan).
+
+Les champs d'occurrence se synchronisent automatiquement après une courte
+pause de saisie (ou dès que le champ perd le focus); le dessin AutoCAD est
+redessiné à la confirmation et la liste reçoit les valeurs renvoyées par le
+bridge, sans actualisation manuelle. Le sélecteur RGB anneau/pipette est un
+composant partagé entre COLORIZER, Block Manager et Layer Manager; sa dernière
+couleur RGB choisie est conservée lors du passage d'un onglet à l'autre.
 
 ## Libellés automatiques des blocs
 
@@ -252,12 +289,12 @@ après la désinstallation d'AutoCAD.
 
 ## Dépannage rapide
 
-| Symptôme | Vérification |
-| --- | --- |
-| Le navigateur ne peut pas joindre le port 5055 | Vérifiez qu'AutoCAD est ouvert, qu'un dessin est actif et que `KJLBRIDGE` confirme le port 5055. Si nécessaire, chargez la DLL avec `NETLOAD`. |
-| AutoCAD affiche une erreur de chargement .NET | Vérifiez que vous utilisez le bundle de la bonne version d'AutoCAD et que le plugin a été compilé contre les assemblies Autodesk correspondantes. |
-| L'interface ne démarre pas ou Flask échoue | Vérifiez que l'environnement `.venv` est activé, que `pip install -r requirements.txt` a réussi et consultez les messages du terminal et `flask.log`. |
-| Le plugin disparaît après une mise à jour d'AutoCAD | Fermez AutoCAD, reconstruisez et réinstallez le bundle pour la nouvelle version, puis redémarrez AutoCAD. |
+| Symptôme                                              | Vérification                                                                                                                                                  |
+| ------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Le navigateur ne peut pas joindre le port 5055         | Vérifiez qu'AutoCAD est ouvert, qu'un dessin est actif et que `KJLBRIDGE` confirme le port 5055. Si nécessaire, chargez la DLL avec `NETLOAD`.           |
+| AutoCAD affiche une erreur de chargement .NET          | Vérifiez que vous utilisez le bundle de la bonne version d'AutoCAD et que le plugin a été compilé contre les assemblies Autodesk correspondantes.          |
+| L'interface ne démarre pas ou Flask échoue           | Vérifiez que l'environnement `.venv` est activé, que `pip install -r requirements.txt` a réussi et consultez les messages du terminal et `flask.log`. |
+| Le plugin disparaît après une mise à jour d'AutoCAD | Fermez AutoCAD, reconstruisez et réinstallez le bundle pour la nouvelle version, puis redémarrez AutoCAD.                                                    |
 
 Ne contournez pas un avertissement de sécurité AutoCAD ou Windows pour charger
 un plugin dont la provenance n'est pas vérifiée.

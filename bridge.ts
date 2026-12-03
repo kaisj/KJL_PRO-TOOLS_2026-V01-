@@ -582,11 +582,11 @@ export const CADService = {
       }
     }
   },
-  async getBlockDetails(name: string, maxInstances = 5000) {
-    const key = `${name}\u0000${maxInstances}`;
+  async getBlockDetails(name: string, maxInstances = 5000, expectedDocument?: string) {
+    const key = `${name}\u0000${maxInstances}\u0000${expectedDocument || ''}`;
     let pending = blockDetailsPromises.get(key);
     if (!pending) {
-      pending = requestAPI("get_block_details", { name, maxInstances }, 120000);
+      pending = requestAPI("get_block_details", { name, maxInstances, expectedDocument }, 120000);
       blockDetailsPromises.set(key, pending);
     }
     try {
@@ -596,6 +596,41 @@ export const CADService = {
         blockDetailsPromises.delete(key);
       }
     }
+  },
+  async zoomBlockInstance(name: string, handle: string, expectedDocument: string) {
+    return requestAPI("zoom_block_instance", { name, handle, expectedDocument }, 30000);
+  },
+  async updateBlockInstance(instance: {
+    name: string;
+    handle: string;
+    expectedDocument: string;
+    layer: string;
+    x: number;
+    y: number;
+    z: number;
+    rotationDegrees: number;
+    scaleX: number;
+    scaleY: number;
+    scaleZ: number;
+  }) {
+    return requestAPI("update_block_instance", instance, 120000);
+  },
+  async updateBlockInstances(update: {
+    name: string;
+    expectedDocument: string;
+    handles: string[];
+    rotationDegrees?: number;
+    scaleX?: number;
+    scaleY?: number;
+    scaleZ?: number;
+  }) {
+    return requestAPI("update_block_instances", update, 180000);
+  },
+  async colorBlockInstance(name: string, handle: string, expectedDocument: string, color: { red: number; green: number; blue: number }) {
+    return requestAPI("color_block_instance", { name, handle, expectedDocument, ...color }, 30000);
+  },
+  async exportBlockInstancesXlsx(blockName: string, rows: any[], savePath: string, activeFile?: string) {
+    return requestAPI("export_block_instances_xlsx", { blockName, rows, savePath, activeFile }, 120000);
   },
   async highlightBlocks(
     names: string[],

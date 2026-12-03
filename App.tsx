@@ -21,6 +21,7 @@ import type { OpenDrawing } from './bridge.ts';
 // Importation des types et du ToastContext
 import { ToolType } from './types.ts';
 import { useToast } from './components/ToastContext.tsx';
+import { ColorManagerProvider } from './components/shared/ColorManagerContext.tsx';
 import { useTheme } from './useTheme.ts';
 
 function App() {
@@ -159,6 +160,7 @@ function App() {
   };
 
   return (
+    <ColorManagerProvider>
     <div className="flex h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden font-sans">
       <Sidebar activeTool={activeTool} onNavigate={setActiveTool} />
       
@@ -253,6 +255,7 @@ function App() {
         </div>
       </div>
     </div>
+    </ColorManagerProvider>
   );
 }
 
