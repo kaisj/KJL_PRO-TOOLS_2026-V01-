@@ -3,6 +3,7 @@ import React, { useRef, useEffect, useState, useMemo } from 'react';
 import { Maximize2, ZoomIn, ZoomOut, Ruler, RefreshCw, GripVertical, Layers, AlertOctagon, X } from 'lucide-react';
 import { CADService } from '../../bridge';
 import { useToast } from '../ToastContext';
+import { readCachedJSON, writeCachedJSON } from '../../utils/localCache';
 
 interface Point {
   x: number;
@@ -15,11 +16,18 @@ interface Point {
 interface PolylinePreviewProps {
   activeFile?: string;
   isActive?: boolean;
+  isDarkMode: boolean;
 }
 
-const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isActive = false }) => {
+const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isActive = false, isDarkMode }) => {
   const { addToast } = useToast();
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
+  const overlayFrameRef = useRef<number | null>(null);
+  const pointerInsideRef = useRef(false);
+  const mousePosRef = useRef({ x: 0, y: 0 });
+  const snapPointRef = useRef<Point | null>(null);
+  const lastMouseRef = useRef({ x: 0, y: 0 });
   const [coords, setCoords] = useState<Point[]>([]);
   const [isClosed, setIsClosed] = useState(false);
   const [showNumbers, setShowNumbers] = useState(true);
@@ -32,19 +40,12 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
   // Real-time synchronization when tab becomes active
   useEffect(() => {
     if (isActive) {
-      const saved = localStorage.getItem(cacheKeyPolyline);
-      if (saved) {
-        try {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed.coords)) {
-            setCoords(parsed.coords);
-            setIsClosed(!!parsed.isClosed);
-            setSyncStatus('none');
-            return;
-          }
-        } catch (e) {
-          console.error("Error reading cached polyline in preview on activate:", e);
-        }
+      const parsed = readCachedJSON<any>(cacheKeyPolyline);
+      if (parsed && Array.isArray(parsed.coords)) {
+        setCoords(parsed.coords);
+        setIsClosed(!!parsed.isClosed);
+        setSyncStatus('none');
+        return;
       }
     }
   }, [isActive, cacheKeyPolyline]);
@@ -53,11 +54,9 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
   const [scale, setScale] = useState(1.0);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [isPanning, setIsPanning] = useState(false);
-  const [lastMouse, setLastMouse] = useState({ x: 0, y: 0 });
   
   // Measurement State
   const [measureStart, setMeasureStart] = useState<{ screen: {x:number, y:number}, world: {x:number, y:number} } | null>(null);
-  const [mousePos, setMousePos] = useState({ x: 0, y: 0 });
   const [snapPoint, setSnapPoint] = useState<Point | null>(null);
 
   // Toolbar Drag State
@@ -140,7 +139,10 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
         activeType: null,
         syncStatus: 'none'
       };
-      localStorage.setItem(cacheKeyPolyline, JSON.stringify(dataToSave));
+      const write = writeCachedJSON(cacheKeyPolyline, dataToSave);
+      if (!write.ok) {
+        addToast(`Cache polyligne non enregistré : ${write.error}`, "error");
+      }
     } catch (e: any) {
       setSyncStatus('none');
       addToast(`Lecture de la polyligne impossible : ${e?.message || String(e)}`, "error");
@@ -148,19 +150,12 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
   };
 
   useEffect(() => {
-    const saved = localStorage.getItem(cacheKeyPolyline);
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed.coords)) {
-          setCoords(parsed.coords);
-          setIsClosed(!!parsed.isClosed);
-          setSyncStatus('none');
-          return;
-        }
-      } catch (e) {
-        console.error("Error reading cached polyline in preview:", e);
-      }
+    const parsed = readCachedJSON<any>(cacheKeyPolyline);
+    if (parsed && Array.isArray(parsed.coords)) {
+      setCoords(parsed.coords);
+      setIsClosed(!!parsed.isClosed);
+      setSyncStatus('none');
+      return;
     }
     fetchData();
   }, [cacheKeyPolyline]);
@@ -183,27 +178,50 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
     return () => { if (interval) clearInterval(interval); };
   }, [syncStatus, coords]);
 
-  const worldToScreen = (wx: number, wy: number) => {
+  const bounds = useMemo(() => {
+    if (coords.length === 0) return null;
+
+    let minX = coords[0].x;
+    let maxX = coords[0].x;
+    let minY = coords[0].y;
+    let maxY = coords[0].y;
+
+    for (let i = 1; i < coords.length; i++) {
+      const point = coords[i];
+      minX = Math.min(minX, point.x);
+      maxX = Math.max(maxX, point.x);
+      minY = Math.min(minY, point.y);
+      maxY = Math.max(maxY, point.y);
+    }
+
+    return {
+      centerX: (minX + maxX) / 2,
+      centerY: (minY + maxY) / 2,
+      rangeX: maxX - minX || 1,
+      rangeY: maxY - minY || 1
+    };
+  }, [coords]);
+
+  const getViewTransform = () => {
     const cw = canvasRef.current?.width || 800;
     const ch = canvasRef.current?.height || 600;
-    
-    if (coords.length === 0) return { x: cw/2, y: ch/2 };
-    
-    const minX = Math.min(...coords.map(p => p.x));
-    const maxX = Math.max(...coords.map(p => p.x));
-    const minY = Math.min(...coords.map(p => p.y));
-    const maxY = Math.max(...coords.map(p => p.y));
-    
-    const centerX = (minX + maxX) / 2;
-    const centerY = (minY + maxY) / 2;
-    
-    const baseScale = Math.min(
-      (cw - 200) / (maxX - minX || 1),
-      (ch - 200) / (maxY - minY || 1)
-    );
+    const baseScale = bounds
+      ? Math.min((cw - 200) / bounds.rangeX, (ch - 200) / bounds.rangeY)
+      : 1;
 
-    const finalScale = baseScale * scale;
-    
+    return {
+      cw,
+      ch,
+      centerX: bounds?.centerX || 0,
+      centerY: bounds?.centerY || 0,
+      finalScale: baseScale * scale
+    };
+  };
+
+  const worldToScreen = (wx: number, wy: number) => {
+    const { cw, ch, centerX, centerY, finalScale } = getViewTransform();
+    if (!bounds) return { x: cw / 2, y: ch / 2 };
+
     return {
       x: (cw / 2) + (wx - centerX) * finalScale + offset.x,
       y: (ch / 2) - (wy - centerY) * finalScale + offset.y
@@ -211,30 +229,19 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
   };
 
   const screenToWorld = (sx: number, sy: number) => {
-    const cw = canvasRef.current?.width || 800;
-    const ch = canvasRef.current?.height || 600;
-    
-    if (coords.length === 0) return { x: 0, y: 0 };
-    
-    const minX = Math.min(...coords.map(p => p.x));
-    const maxX = Math.max(...coords.map(p => p.x));
-    const minY = Math.min(...coords.map(p => p.y));
-    const maxY = Math.max(...coords.map(p => p.y));
-    
-    const centerX = (minX + maxX) / 2;
-    const centerY = (minY + maxY) / 2;
-    
-    const baseScale = Math.min(
-      (cw - 200) / (maxX - minX || 1),
-      (ch - 200) / (maxY - minY || 1)
-    );
-    const finalScale = baseScale * scale;
+    const { cw, ch, centerX, centerY, finalScale } = getViewTransform();
+    if (!bounds) return { x: 0, y: 0 };
 
     return {
       x: centerX + (sx - offset.x - cw / 2) / finalScale,
       y: centerY - (sy - offset.y - ch / 2) / finalScale
     };
   };
+
+  const worldToScreenRef = useRef(worldToScreen);
+  worldToScreenRef.current = worldToScreen;
+  const coordsRef = useRef(coords);
+  coordsRef.current = coords;
 
   const draw = () => {
     const canvas = canvasRef.current;
@@ -245,11 +252,11 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     
     // Background
-    ctx.fillStyle = '#020202';
+    ctx.fillStyle = isDarkMode ? '#020202' : '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     // Minor Grid
-    ctx.strokeStyle = '#0a0a0a';
+    ctx.strokeStyle = isDarkMode ? '#0a0a0a' : '#e8ecef';
     ctx.lineWidth = 1;
     const minorStep = 10 * scale;
     ctx.beginPath();
@@ -262,7 +269,7 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
     ctx.stroke();
 
     // Major Grid
-    ctx.strokeStyle = '#141414';
+    ctx.strokeStyle = isDarkMode ? '#141414' : '#d5dde3';
     ctx.lineWidth = 1;
     const majorStep = 50 * scale;
     ctx.beginPath();
@@ -282,7 +289,7 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
     ctx.strokeStyle = '#22c55e';
     ctx.beginPath(); ctx.moveTo(ucsX, ucsY); ctx.lineTo(ucsX, ucsY - 30); ctx.stroke();
     ctx.fillStyle = '#22c55e'; ctx.fillText('Y', ucsX - 5, ucsY - 40);
-    ctx.strokeStyle = 'white';
+    ctx.strokeStyle = isDarkMode ? '#ffffff' : '#0f172a';
     ctx.strokeRect(ucsX - 3, ucsY - 3, 6, 6);
 
     if (coords.length > 0) {
@@ -314,48 +321,67 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
         ctx.beginPath(); ctx.moveTo(s.x-r, s.y+r); ctx.lineTo(s.x+r, s.y-r); ctx.stroke();
 
         if (showNumbers) {
-          ctx.fillStyle = 'white';
+          ctx.fillStyle = isDarkMode ? '#ffffff' : '#0f172a';
           ctx.font = 'bold 10px Inter';
           ctx.fillText(`${i + 1}`, s.x + 10, s.y - 10);
         }
       });
     }
 
+  };
+
+  const drawOverlay = () => {
+    const canvas = overlayCanvasRef.current;
+    const ctx = canvas?.getContext('2d');
+    if (!canvas || !ctx) return;
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const mousePos = mousePosRef.current;
+    const currentSnapPoint = snapPointRef.current;
+
     if (measureMode) {
-      if (snapPoint) {
-        const s = worldToScreen(snapPoint.x, snapPoint.y);
+      if (currentSnapPoint) {
+        const s = worldToScreen(currentSnapPoint.x, currentSnapPoint.y);
         ctx.strokeStyle = '#22c55e';
         ctx.lineWidth = 2;
         ctx.strokeRect(s.x - 8, s.y - 8, 16, 16);
       }
 
       if (measureStart) {
-        const target = snapPoint ? worldToScreen(snapPoint.x, snapPoint.y) : mousePos;
+        const target = currentSnapPoint
+          ? worldToScreen(currentSnapPoint.x, currentSnapPoint.y)
+          : mousePos;
         ctx.setLineDash([5, 5]);
         ctx.strokeStyle = '#10b981';
-        ctx.beginPath(); ctx.moveTo(measureStart.screen.x, measureStart.screen.y); ctx.lineTo(target.x, target.y); ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(measureStart.screen.x, measureStart.screen.y);
+        ctx.lineTo(target.x, target.y);
+        ctx.stroke();
         ctx.setLineDash([]);
 
-        const worldTarget = snapPoint ? {x: snapPoint.x, y: snapPoint.y} : screenToWorld(mousePos.x, mousePos.y);
-        const d = Math.sqrt(Math.pow(worldTarget.x - measureStart.world.x, 2) + Math.pow(worldTarget.y - measureStart.world.y, 2));
-        
+        const worldTarget = currentSnapPoint
+          ? { x: currentSnapPoint.x, y: currentSnapPoint.y }
+          : screenToWorld(mousePos.x, mousePos.y);
+        const d = Math.hypot(
+          worldTarget.x - measureStart.world.x,
+          worldTarget.y - measureStart.world.y
+        );
         const midX = (measureStart.screen.x + target.x) / 2;
         const midY = (measureStart.screen.y + target.y) / 2;
-        
-        ctx.fillStyle = '#0f172a';
+
+        ctx.fillStyle = isDarkMode ? '#0f172a' : '#ffffff';
         ctx.fillRect(midX - 30, midY - 10, 60, 20);
         ctx.strokeStyle = '#10b981';
         ctx.strokeRect(midX - 30, midY - 10, 60, 20);
-        ctx.fillStyle = '#10b981';
+        ctx.fillStyle = isDarkMode ? '#10b981' : '#047857';
         ctx.font = 'bold 10px JetBrains Mono';
         ctx.textAlign = 'center';
         ctx.fillText(d.toFixed(3), midX, midY + 4);
       }
     }
 
-    // Crosshairs
     if (!isPanning && mousePos.x > 0 && mousePos.y > 0) {
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.15)';
+      ctx.strokeStyle = isDarkMode ? 'rgba(255, 255, 255, 0.15)' : 'rgba(15, 23, 42, 0.15)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(mousePos.x, 0);
@@ -363,11 +389,41 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
       ctx.moveTo(0, mousePos.y);
       ctx.lineTo(canvas.width, mousePos.y);
       ctx.stroke();
-      
-      // Center square (pickbox)
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
+
+      ctx.strokeStyle = isDarkMode ? 'rgba(255, 255, 255, 0.4)' : 'rgba(15, 23, 42, 0.4)';
       ctx.strokeRect(mousePos.x - 5, mousePos.y - 5, 10, 10);
     }
+  };
+
+  const drawOverlayRef = useRef(drawOverlay);
+  drawOverlayRef.current = drawOverlay;
+
+  const scheduleOverlayDraw = () => {
+    if (overlayFrameRef.current !== null) return;
+
+    overlayFrameRef.current = window.requestAnimationFrame(() => {
+      overlayFrameRef.current = null;
+      const { x, y } = mousePosRef.current;
+      let closest: Point | null = null;
+      let minDist = 20;
+
+      if (pointerInsideRef.current) {
+        coordsRef.current.forEach(point => {
+          const screenPoint = worldToScreenRef.current(point.x, point.y);
+          const distance = Math.hypot(screenPoint.x - x, screenPoint.y - y);
+          if (distance < minDist) {
+            minDist = distance;
+            closest = point;
+          }
+        });
+      }
+
+      if (closest !== snapPointRef.current) {
+        snapPointRef.current = closest;
+        setSnapPoint(closest);
+      }
+      drawOverlayRef.current();
+    });
   };
 
   useEffect(() => {
@@ -379,7 +435,12 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
         if (w > 0 && h > 0) {
           canvasRef.current.width = w;
           canvasRef.current.height = h;
+          if (overlayCanvasRef.current) {
+            overlayCanvasRef.current.width = w;
+            overlayCanvasRef.current.height = h;
+          }
           draw();
+          drawOverlay();
         }
       }
     };
@@ -396,7 +457,19 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
     }
     
     return () => window.removeEventListener('resize', handleResize);
-  }, [coords, isClosed, scale, offset, showNumbers, measureMode, measureStart, snapPoint, mousePos, isActive]);
+  }, [coords, isClosed, scale, offset, showNumbers, isActive, isDarkMode]);
+
+  useEffect(() => {
+    drawOverlay();
+  }, [measureMode, measureStart, snapPoint, isPanning, isDarkMode]);
+
+  useEffect(() => {
+    return () => {
+      if (overlayFrameRef.current !== null) {
+        window.cancelAnimationFrame(overlayFrameRef.current);
+      }
+    };
+  }, []);
 
   const handleMouseDown = (e: React.MouseEvent) => {
     const rect = canvasRef.current?.getBoundingClientRect();
@@ -406,8 +479,9 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
 
     if (measureMode) {
       const world = screenToWorld(x, y);
-      const targetWorld = snapPoint ? {x: snapPoint.x, y: snapPoint.y} : world;
-      const targetScreen = snapPoint ? worldToScreen(snapPoint.x, snapPoint.y) : {x, y};
+      const currentSnapPoint = snapPointRef.current;
+      const targetWorld = currentSnapPoint ? {x: currentSnapPoint.x, y: currentSnapPoint.y} : world;
+      const targetScreen = currentSnapPoint ? worldToScreen(currentSnapPoint.x, currentSnapPoint.y) : {x, y};
 
       if (!measureStart) {
         setMeasureStart({ screen: targetScreen, world: targetWorld });
@@ -416,7 +490,7 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
       }
     } else {
       setIsPanning(true);
-      setLastMouse({ x: e.clientX, y: e.clientY });
+      lastMouseRef.current = { x: e.clientX, y: e.clientY };
     }
   };
 
@@ -425,30 +499,28 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
     if (!rect) return;
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
-    setMousePos({ x, y });
+    pointerInsideRef.current = true;
+    mousePosRef.current = { x, y };
 
     if (isPanning) {
       setOffset(prev => ({
-        x: prev.x + (e.clientX - lastMouse.x),
-        y: prev.y + (e.clientY - lastMouse.y)
+        x: prev.x + (e.clientX - lastMouseRef.current.x),
+        y: prev.y + (e.clientY - lastMouseRef.current.y)
       }));
-      setLastMouse({ x: e.clientX, y: e.clientY });
+      lastMouseRef.current = { x: e.clientX, y: e.clientY };
     }
 
-    let closest: Point | null = null;
-    let minDist = 20;
-    coords.forEach(p => {
-      const s = worldToScreen(p.x, p.y);
-      const d = Math.sqrt(Math.pow(s.x - x, 2) + Math.pow(s.y - y, 2));
-      if (d < minDist) {
-        minDist = d;
-        closest = p;
-      }
-    });
-    setSnapPoint(closest);
+    scheduleOverlayDraw();
   };
 
   const handleMouseUp = () => setIsPanning(false);
+
+  const handleMouseLeave = () => {
+    handleMouseUp();
+    pointerInsideRef.current = false;
+    mousePosRef.current = { x: 0, y: 0 };
+    scheduleOverlayDraw();
+  };
 
   const handleWheel = (e: React.WheelEvent) => {
     const factor = e.deltaY < 0 ? 1.1 : 0.9;
@@ -465,21 +537,21 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
   };
 
   return (
-    <div className="relative w-full h-[calc(100vh-64px)] bg-[#020202] overflow-hidden group/canvas">
+    <div className="relative w-full h-[calc(100vh-64px)] bg-white dark:bg-[#020202] overflow-hidden group/canvas">
       
       <div 
-        className={`absolute top-6 left-1/2 flex items-center gap-1 p-1.5 bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-2xl shadow-2xl z-30 ${isDraggingToolbar ? '' : 'transition-all duration-500'} ${showToolbar ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
+        className={`absolute top-6 left-1/2 flex items-center gap-1 p-1.5 bg-white/90 dark:bg-slate-900/80 backdrop-blur-xl border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl z-30 ${isDraggingToolbar ? '' : 'transition-all duration-500'} ${showToolbar ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
         style={{ 
           transform: `translate(calc(-50% + ${toolbarOffset.x}px), ${showToolbar ? toolbarOffset.y : toolbarOffset.y - 16}px)`
         }}
       >
         <div 
-          className="px-2 text-slate-500 cursor-grab active:cursor-grabbing"
+          className="px-2 text-slate-500 dark:text-slate-400 cursor-grab active:cursor-grabbing"
           onMouseDown={handleToolbarMouseDown}
         >
           <GripVertical size={16} />
         </div>
-        <button onClick={() => setShowToolbar(false)} className="p-2 text-slate-400 hover:text-white hover:bg-slate-800 rounded-xl transition-all" title="Close Toolbar">
+        <button onClick={() => setShowToolbar(false)} className="p-2 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-xl transition-all" title="Close Toolbar">
           <X size={16} />
         </button>
       </div>
@@ -489,15 +561,20 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
-        onMouseLeave={handleMouseUp}
+        onMouseLeave={handleMouseLeave}
         onWheel={handleWheel}
-        className="w-full h-full cursor-none"
+        className="absolute inset-0 w-full h-full cursor-none"
+      />
+      <canvas
+        ref={overlayCanvasRef}
+        aria-hidden="true"
+        className="absolute inset-0 w-full h-full pointer-events-none"
       />
 
-      <div className="absolute top-6 left-6 flex items-center gap-3 p-3 pl-4 bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-2xl shadow-2xl z-20">
+      <div className="absolute top-6 left-6 flex items-center gap-3 p-3 pl-4 bg-white/90 dark:bg-slate-900/80 backdrop-blur-xl border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl z-20">
         <div className={`w-2 h-2 rounded-full ${syncStatus === 'synced' ? 'bg-emerald-500 animate-pulse' : syncStatus === 'modified' ? 'bg-red-500' : 'bg-slate-500'}`} />
         <div className="flex flex-col">
-          <span className="text-[10px] font-black text-slate-100 tracking-widest uppercase">Polyline.Engine</span>
+          <span className="text-[10px] font-black text-slate-900 dark:text-slate-100 tracking-widest uppercase">Polyline.Engine</span>
           <span className={`text-[9px] font-mono uppercase tracking-tighter ${syncStatus === 'synced' ? 'text-emerald-400' : syncStatus === 'modified' ? 'text-red-400' : 'text-slate-400'}`}>
             {coords.length > 0 ? `Active: ${coords.length} pts | Closed: ${isClosed ? 'Yes' : 'No'}` : 'No Data Loaded'}
           </span>
@@ -507,47 +584,41 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
       <div className="absolute top-6 left-1/2 -translate-x-1/2 z-20 w-[400px]">
         <button 
           onClick={() => setShowToolbar(!showToolbar)}
-          className={`w-full py-2.5 rounded-2xl text-[10px] font-black transition-all border shadow-2xl tracking-widest ${showToolbar ? 'bg-emerald-500 text-slate-950 border-emerald-400' : 'bg-slate-900/90 backdrop-blur-xl text-slate-100 border-slate-700 hover:border-emerald-500/50'}`}
+          className={`w-full py-2.5 rounded-2xl text-[10px] font-black transition-all border shadow-2xl tracking-widest ${showToolbar ? 'bg-emerald-500 text-slate-950 border-emerald-400' : 'bg-white/90 dark:bg-slate-900/90 backdrop-blur-xl text-slate-900 dark:text-slate-100 border-slate-200 dark:border-slate-700 hover:border-emerald-500/50'}`}
         >
           {showToolbar ? 'CLOSE TOOLBAR' : 'DRAWING TOOLBAR'}
         </button>
       </div>
 
-      <div className="absolute top-6 right-6 w-56 p-5 bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-3xl shadow-2xl z-20 flex flex-col gap-5">
-        <div className="flex items-center justify-between border-b border-slate-800/50 pb-3">
+      <div className="absolute top-6 right-6 w-56 p-5 bg-white/95 dark:bg-slate-900/80 backdrop-blur-xl border border-slate-200 dark:border-slate-800 rounded-3xl shadow-2xl z-20 flex flex-col gap-5">
+        <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800/50 pb-3">
            <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest">View Params</span>
-           <Layers size={14} className="text-slate-600" />
+           <Layers size={14} className="text-slate-400 dark:text-slate-600" />
         </div>
         
         <div className="flex items-center justify-between group">
-          <span className="text-[11px] font-bold text-slate-400 group-hover:text-slate-200 transition-colors">Show Numbers</span>
+          <span className="text-[11px] font-bold text-slate-600 dark:text-slate-400 group-hover:text-slate-900 dark:group-hover:text-slate-200 transition-colors">Show Numbers</span>
           <button 
             onClick={() => setShowNumbers(!showNumbers)}
-            className={`w-10 h-5 rounded-full relative transition-all ${showNumbers ? 'bg-emerald-500' : 'bg-slate-800'}`}
+            className={`w-10 h-5 rounded-full relative transition-all ${showNumbers ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-800'}`}
           >
             <div className={`absolute top-1 w-3 h-3 bg-white rounded-full transition-all ${showNumbers ? 'right-1' : 'left-1'}`} />
           </button>
         </div>
 
         <div className="flex items-center justify-between group">
-          <span className="text-[11px] font-bold text-slate-400 group-hover:text-slate-200 transition-colors">Polyligne Fermée</span>
+          <span className="text-[11px] font-bold text-slate-600 dark:text-slate-400 group-hover:text-slate-900 dark:group-hover:text-slate-200 transition-colors">Polyligne Fermée</span>
           <button 
             onClick={() => {
               const newClosedStatus = !isClosed;
               setIsClosed(newClosedStatus);
               // Save to cache as well to sync across tabs
-              const saved = localStorage.getItem(cacheKeyPolyline);
-              if (saved) {
-                try {
-                  const parsed = JSON.parse(saved);
-                  parsed.isClosed = newClosedStatus;
-                  localStorage.setItem(cacheKeyPolyline, JSON.stringify(parsed));
-                } catch (e) {
-                  console.error(e);
-                }
+              const parsed = readCachedJSON<any>(cacheKeyPolyline);
+              if (parsed) {
+                writeCachedJSON(cacheKeyPolyline, { ...parsed, isClosed: newClosedStatus });
               }
             }}
-            className={`w-10 h-5 rounded-full relative transition-all ${isClosed ? 'bg-emerald-500' : 'bg-slate-800'}`}
+            className={`w-10 h-5 rounded-full relative transition-all ${isClosed ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-800'}`}
           >
             <div className={`absolute top-1 w-3 h-3 bg-white rounded-full transition-all ${isClosed ? 'right-1' : 'left-1'}`} />
           </button>
@@ -555,17 +626,17 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
 
         <button 
           onClick={() => setMeasureMode(!measureMode)}
-          className={`w-full py-2.5 rounded-xl text-[10px] font-black transition-all flex items-center justify-center gap-2 border ${measureMode ? 'bg-emerald-500 text-slate-950 border-emerald-400' : 'bg-slate-950 text-slate-400 border-slate-800 hover:border-emerald-500/50 hover:text-slate-200'}`}
+          className={`w-full py-2.5 rounded-xl text-[10px] font-black transition-all flex items-center justify-center gap-2 border ${measureMode ? 'bg-emerald-500 text-slate-950 border-emerald-400' : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-800 hover:border-emerald-500/50 hover:text-slate-900 dark:hover:text-slate-200'}`}
         >
           <Ruler size={14} />
           {measureMode ? 'STOP MEASURE' : 'MEASURE TOOL'}
         </button>
       </div>
 
-      <div className="absolute bottom-28 left-6 p-1 bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-2xl shadow-2xl z-20 flex divide-x divide-slate-800">
+      <div className="absolute bottom-28 left-6 p-1 bg-white/90 dark:bg-slate-900/80 backdrop-blur-xl border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl z-20 flex divide-x divide-slate-200 dark:divide-slate-800">
         <div className="px-5 py-3 flex flex-col items-center">
           <span className="text-[8px] font-black text-slate-500 uppercase mb-1">Elements</span>
-          <span className="text-sm font-black text-slate-100 mono">{coords.length.toString().padStart(2, '0')}</span>
+          <span className="text-sm font-black text-slate-900 dark:text-slate-100 mono">{coords.length.toString().padStart(2, '0')}</span>
         </div>
         <div className="px-5 py-3 flex flex-col items-center">
           <span className="text-[8px] font-black text-slate-500 uppercase mb-1">Total Length</span>
@@ -580,13 +651,13 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
       </div>
 
       <div className="absolute bottom-28 right-6 flex flex-col gap-2 z-20">
-        <button onClick={() => setScale(prev => prev * 1.2)} className="p-3 bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-xl text-slate-400 hover:text-emerald-400 hover:border-emerald-500 transition-all shadow-xl"><ZoomIn size={18} /></button>
-        <button onClick={() => setScale(prev => prev * 0.8)} className="p-3 bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-xl text-slate-400 hover:text-emerald-400 hover:border-emerald-500 transition-all shadow-xl"><ZoomOut size={18} /></button>
-        <button onClick={resetView} className="p-3 bg-slate-900/80 backdrop-blur-xl border border-slate-800 rounded-xl text-slate-400 hover:text-emerald-400 hover:border-emerald-500 transition-all shadow-xl"><Maximize2 size={18} /></button>
+        <button onClick={() => setScale(prev => prev * 1.2)} className="p-3 bg-white/90 dark:bg-slate-900/80 backdrop-blur-xl border border-slate-200 dark:border-slate-800 rounded-xl text-slate-500 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:border-emerald-500 transition-all shadow-xl"><ZoomIn size={18} /></button>
+        <button onClick={() => setScale(prev => prev * 0.8)} className="p-3 bg-white/90 dark:bg-slate-900/80 backdrop-blur-xl border border-slate-200 dark:border-slate-800 rounded-xl text-slate-500 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:border-emerald-500 transition-all shadow-xl"><ZoomOut size={18} /></button>
+        <button onClick={resetView} className="p-3 bg-white/90 dark:bg-slate-900/80 backdrop-blur-xl border border-slate-200 dark:border-slate-800 rounded-xl text-slate-500 dark:text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 hover:border-emerald-500 transition-all shadow-xl"><Maximize2 size={18} /></button>
       </div>
 
-      <div className="absolute bottom-6 left-1/2 -translate-x-1/2 w-[90%] max-w-4xl p-3 bg-slate-900/90 backdrop-blur-xl border border-slate-700 rounded-3xl flex items-center justify-between gap-4 z-40 shadow-2xl">
-        <div className="pl-3 text-[9px] font-mono text-slate-500 truncate">{activeFile || 'Aucun dessin actif'}</div>
+      <div className="absolute bottom-6 left-1/2 -translate-x-1/2 w-[90%] max-w-4xl p-3 bg-white/95 dark:bg-slate-900/90 backdrop-blur-xl border border-slate-200 dark:border-slate-700 rounded-3xl flex items-center justify-between gap-4 z-40 shadow-2xl">
+        <div className="pl-3 text-[9px] font-mono text-slate-500 dark:text-slate-400 truncate">{activeFile || 'Aucun dessin actif'}</div>
         <button 
           onClick={handleSync} 
           className={`rounded-2xl font-black text-[11px] tracking-widest px-6 py-3 transition-all shadow-lg flex items-center gap-2 active:scale-95 border ${
@@ -594,7 +665,7 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
               ? 'bg-red-600 border-red-500 text-white animate-pulse shadow-[0_0_30px_rgba(220,38,38,0.5)]' 
               : syncStatus === 'synced'
                 ? 'bg-emerald-500 border-emerald-400 text-slate-950 shadow-emerald-500/20 hover:bg-emerald-400'
-                : 'bg-slate-800 border-slate-700 text-slate-200 hover:border-emerald-500/50'
+                : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-emerald-500/50'
           }`}
         >
           {syncStatus === 'modified' ? <AlertOctagon size={16} /> : <RefreshCw size={16} className={syncStatus === 'none' ? 'animate-spin' : ''} />}

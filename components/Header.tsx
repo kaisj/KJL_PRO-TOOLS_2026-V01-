@@ -1,10 +1,11 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { RefreshCw, FileText, ChevronDown, Search, Sun, Moon, Check } from 'lucide-react';
+import type { OpenDrawing } from '../bridge';
 
 interface HeaderProps {
   isConnected: boolean;
   activeFile: string;
-  availableDrawings: string[];
+  availableDrawings: OpenDrawing[];
   onFileChange: (file: string) => void;
   onReconnect: () => void;
   isDarkMode: boolean;
@@ -35,7 +36,8 @@ const Header: React.FC<HeaderProps> = ({
   }, []);
 
   const filteredDrawings = availableDrawings.filter(name =>
-    name.toLowerCase().includes(search.trim().toLowerCase())
+    name.name.toLowerCase().includes(search.trim().toLowerCase())
+      || name.path.toLowerCase().includes(search.trim().toLowerCase())
   );
 
   return (
@@ -68,8 +70,8 @@ const Header: React.FC<HeaderProps> = ({
           </div>
 
           {showDropdown && (
-            <div className="absolute top-14 left-0 w-64 bg-slate-900/95 dark:bg-slate-950/95 border border-slate-800 rounded-2xl shadow-2xl p-3 z-[9999] backdrop-blur-xl animate-in fade-in slide-in-from-top-2 duration-150 font-sans">
-              <p className="text-[8px] font-black tracking-widest text-slate-500 uppercase px-3 py-2 border-b border-slate-800/60 mb-1">DESSINS OUVERTS DANS AUTOCAD</p>
+            <div className="absolute top-14 left-0 w-64 bg-white/95 dark:bg-slate-950/95 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl p-3 z-[9999] backdrop-blur-xl animate-in fade-in slide-in-from-top-2 duration-150 font-sans">
+              <p className="text-[8px] font-black tracking-widest text-slate-500 uppercase px-3 py-2 border-b border-slate-200 dark:border-slate-800/60 mb-1">DESSINS OUVERTS DANS AUTOCAD</p>
               <div className="space-y-0.5">
                 {!isConnected && (
                   <p className="px-3 py-2 text-[10px] font-bold text-rose-400">AutoCAD hors ligne : aucun dessin réel disponible.</p>
@@ -78,21 +80,21 @@ const Header: React.FC<HeaderProps> = ({
                   <p className="px-3 py-2 text-[10px] font-bold text-slate-400">Aucun dessin ouvert ou aucun résultat.</p>
                 )}
                 {isConnected && filteredDrawings.map((dwg) => {
-                  const isActive = dwg === activeFile;
+                  const isActive = dwg.is_active;
                   return (
                     <button
-                      key={dwg}
+                      key={dwg.path || dwg.name}
                       onClick={() => {
-                        onFileChange(dwg);
+                        onFileChange(dwg.path || dwg.name);
                         setShowDropdown(false);
                       }}
                       className={`w-full text-left px-3 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between transition-all ${
                         isActive
-                          ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/25'
-                          : 'text-slate-300 hover:bg-slate-800/60 hover:text-white border border-transparent'
+                          ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25'
+                          : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-white border border-transparent'
                       }`}
                     >
-                      <span className="truncate">{dwg}</span>
+                      <span className="truncate" title={dwg.path || dwg.name}>{dwg.name}</span>
                       {isActive && <Check size={14} className="text-emerald-400 shrink-0" />}
                     </button>
                   );
@@ -146,7 +148,7 @@ const Header: React.FC<HeaderProps> = ({
                   ? 'bg-orange-500/10 border-orange-500/30 text-orange-500 hover:bg-orange-500/20'
                   : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-500 hover:bg-emerald-500/20'
             }`}
-            title={isConnected ? "Forcer la déconnexion" : "Tenter une reconnexion réelle à AutoCAD"}
+            title="Actualiser la connexion réelle à AutoCAD"
           >
             <RefreshCw size={14} className={!isConnected ? 'animate-spin' : ''} />
           </button>

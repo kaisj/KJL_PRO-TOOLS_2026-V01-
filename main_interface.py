@@ -3,7 +3,7 @@
 KJL Pro Tools 2026 - AutoCAD Advanced Flask-based CAD Bridge 
 ===========================================================
 Highly robust Python backend replacement for the legacy Eel system,
-offering thread-safe win32com active polling and persistent watchdogs.
+using an in-process .NET AutoCAD plugin and a local HTTP bridge.
 No simulated data or fake CAD responses are produced by this bridge.
 
 Author: Senior CAD Automation Developer
@@ -12,7 +12,6 @@ Author: Senior CAD Automation Developer
 import os
 import sys
 import time
-import math
 import traceback
 import platform
 import subprocess
@@ -20,8 +19,15 @@ import shutil
 import hashlib
 import json
 import threading
-from contextlib import contextmanager
 from datetime import datetime
+
+from cad_plugin_client import (
+    CADPluginError,
+    DEFAULT_CAD_PLUGIN_URL,
+    call_cad_plugin,
+    fetch_plugin_state,
+    is_autocad_process_running,
+)
 
 # =========================================================================
 # GORGEOUS CONSOLE BANNER DESIGN
@@ -33,14 +39,14 @@ def print_banner():
  | ' <_  | | |__  |  _/ '_/ _ \ | || / _ \/ _` | ' \/ _` |_|
  |_|\_(_)|_|____| |_| |_| \___/  \__/\___/\__,_|_||_\__,_(_)
                                                             
-      --- HIGH-END AUTOMATION CORE FOR AUTOCAD 2026 ---
+      ---KJL_ HIGH-END AUTOMATION CORE FOR AUTOCAD 2026_KJL ---
       --- POWERED BY FLASK + ACTIVE VEHICLE WATCHDOG ---
     """
     print(banner)
     print(f" [*] Operating System : {platform.system()} ({platform.release()})")
     print(f" [*] Python Executable: {sys.executable}")
     print(f" [*] Workspace Root  : {os.getcwd()}")
-    print(" [*] Watchdog Status  : ACTIVATED & SECURED (3s Poll Rate)")
+    print(" [*] Watchdog Status  : IN-PROCESS .NET BRIDGE (500ms Lock-Free Snapshot, Zero COM)")
     print("=" * 70 + "\n")
 
 # =========================================================================
@@ -49,10 +55,11 @@ def print_banner():
 try:
     from flask import Flask, jsonify, request, send_from_directory, send_file
     from flask_cors import CORS
-    HAS_FLASK = True
-except ImportError:
-    HAS_FLASK = False
-    print(" [!] CRITICAL: flask and/or flask_cors is missing! Run 'pip install Flask flask-cors'")
+except ImportError as err:
+    raise SystemExit(
+        "Flask and Flask-Cors are required. Activate the intended Python "
+        "environment, then run 'python -m pip install -r requirements.txt'."
+    ) from err
 
 app = Flask(__name__, static_folder="dist")
 CORS(app)  # Allow seamless cross-origin calls during Vite (3000) dev sessions
@@ -64,11 +71,11 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 os.chdir(BASE_DIR)
 
 # =========================================================================
-# ADVANCED THREAD-SAFE CAD COM & SERIALIZATION LOGGER
+# THREAD-SAFE CAD BRIDGE & SERIALIZATION LOGGER
 # =========================================================================
 class CADLogger:
     """
-    Robust logging subsystem for all AutoCAD COM and bridge API interactions.
+    Robust logging subsystem for all AutoCAD bridge API interactions.
     Maintains persistent logs in autocad_com.log and cad_insertion.log,
     with an in-memory circular buffer exposed to frontend devtools.
     """
@@ -142,26 +149,6 @@ class CADLogger:
                 pass
 
 cad_logger = CADLogger()
-
-def retry_on_com_error(max_retries=3, delay=0.3):
-    """Decorator to retry AutoCAD COM calls when callee is busy or RPC fails (-2147418111)"""
-    def decorator(func):
-        def wrapper(*args, **kwargs):
-            last_err = None
-            for attempt in range(1, max_retries + 1):
-                try:
-                    return func(*args, **kwargs)
-                except Exception as e:
-                    last_err = e
-                    err_str = str(e)
-                    if "-2147418111" in err_str or "RPC" in err_str or "rejected" in err_str.lower():
-                        cad_logger.warn("COM", f"AutoCAD busy (attempt {attempt}/{max_retries}): {e}. Retrying in {delay}s...")
-                        time.sleep(delay)
-                        continue
-                    raise e
-            raise last_err
-        return wrapper
-    return decorator
 
 
 # The library contains only real files placed there by the user; the backend
@@ -275,148 +262,179 @@ def library_asset_records():
     return records
 
 
-# Serialises COM access between request threads and the watchdog thread.
-# AutoCAD rejects overlapping calls from different STA threads.
-CAD_COM_LOCK = threading.RLock()
-
-
-@contextmanager
-def autocad_document():
-    """ Yields the real active AutoCAD document; raises when unavailable. """
-    if platform.system() != "Windows":
-        raise RuntimeError("win32com n'est disponible que sous Windows.")
-
-    import gc
-    import pythoncom
-    import win32com.client
-
-    pythoncom.CoInitialize()
-    acad = None
-    doc = None
-    try:
-        with CAD_COM_LOCK:
-            acad = win32com.client.GetActiveObject("AutoCAD.Application")
-            try:
-                doc = acad.ActiveDocument
-            except Exception as err:
-                raise RuntimeError(
-                    "Aucun dessin AutoCAD actif (ou AutoCAD momentanément occupé). "
-                    "Ouvrez un dessin puis réessayez."
-                ) from err
-            yield doc
-    finally:
-        doc = None
-        acad = None
-        gc.collect()
-        pythoncom.CoUninitialize()
-
-
+# =========================================================================
+# IN-PROCESS AUTOCAD PLUGIN BRIDGE HELPERS (ZERO COM)
+# =========================================================================
 def api_error(message, status=503):
     return jsonify({"success": False, "error": str(message)}), status
 
 
-def as_block_reference(entity):
-    """
-    Early-bound AutoCAD typelibs return a generic IAcadEntity from selection
-    sets; block-specific properties only exist on IAcadBlockReference.
-    """
+def cad_proxy(route, payload=None, method="POST", timeout=120.0, error_prefix=""):
+    """Forwards a CAD request to the in-process .NET AutoCAD plugin."""
     try:
-        import win32com.client
-        return win32com.client.CastTo(entity, "IAcadBlockReference")
-    except Exception:
-        return entity
+        return call_cad_plugin(route, payload=payload, method=method, timeout=timeout)
+    except CADPluginError as err:
+        msg = f"{error_prefix} : {err}" if error_prefix else str(err)
+        raise CADPluginError(msg, status_code=err.status_code) from err
+
+
+@app.errorhandler(CADPluginError)
+def handle_cad_plugin_error(err):
+    return api_error(str(err), err.status_code)
+
+
+@app.errorhandler(Exception)
+def api_unexpected_error(err):
+    """ Always return JSON so the frontend can show a real error instead of a bare HTTP 500. """
+    from werkzeug.exceptions import HTTPException
+
+    if isinstance(err, HTTPException):
+        return jsonify({"success": False, "error": err.description}), err.code
+    traceback.print_exc()
+    return api_error(f"Erreur interne du bridge AutoCAD : {err}", 500)
+
+
+HIGHLIGHT_LAYER = "KJL_BLOCK_HIGHLIGHT"
+HIGHLIGHT_COLORS = [1, 3, 5, 2, 6, 4, 8, 30, 140, 210, 50, 20]
 
 
 # =========================================================================
-# SECURED AUTOCAD WATCHDOG (MULTI-THREADED DESPATCHER)
+# IN-PROCESS AUTOCAD WATCHDOG (LOCK-FREE SNAPSHOT, NO COM POLLING)
 # =========================================================================
 WATCHDOG_STATE = {
     "connected": False,
+    "cad_state": "offline",
+    "is_saving": False,
+    "active_commands": [],
+    "plugin_loaded": False,
+    "bridge_mode": "inprocess_dotnet",
     "active_document": "",
     "document_path": "",
     "active_layer": "",
     "selection_count": 0,
+    "open_documents": [],
     "last_healthy_heartbeat": "",
     "error_log": "AutoCAD non encore vérifié.",
     "last_scanned_blocks": [],
     "last_scanned_layers": [],
-    "last_fetched_layers": []
+    "last_fetched_layers": [],
 }
 
 STATE_LOCK = threading.Lock()
+WATCHDOG_POLL_INTERVAL_SECONDS = 1.0
+WATCHDOG_FAILURE_GRACE_SECONDS = 10.0
+WATCHDOG_STOP_EVENT = threading.Event()
+
+SCAN_LOCK = threading.Lock()
+SCAN_STATE = {
+    "running": False,
+    "processed": 0,
+    "total": 0,
+    "started_at": 0.0,
+    "last_result": None,
+    "last_error": None,
+}
 
 
-def read_autocad_state():
-    """ Reads the real active AutoCAD document through COM, or raises. """
-    if platform.system() != "Windows":
-        raise RuntimeError("win32com n'est disponible que sous Windows.")
-
-    import gc
-    import pythoncom
-    import win32com.client
-
-    pythoncom.CoInitialize()
-    acad = None
-    active_doc = None
+def scan_status_payload():
     try:
-        with CAD_COM_LOCK:
-            acad = win32com.client.GetActiveObject("AutoCAD.Application")
-            try:
-                active_doc = acad.ActiveDocument
-            except Exception as err:
-                raise RuntimeError(
-                    "Aucun dessin AutoCAD actif (ou AutoCAD momentanément occupé)."
-                ) from err
-            try:
-                active_layer = active_doc.ActiveLayer.Name
-            except Exception:
-                active_layer = ""
-            try:
-                selection_count = int(active_doc.ActiveSelectionSet.Count)
-            except Exception:
-                selection_count = 0
-            return {
-                "connected": True,
-                "active_document": str(active_doc.Name),
-                "document_path": str(active_doc.FullName),
-                "active_layer": str(active_layer),
-                "selection_count": selection_count,
-            }
-    finally:
-        active_doc = None
-        acad = None
-        gc.collect()
-        pythoncom.CoUninitialize()
+        return call_cad_plugin("cad/scan_status", method="GET", timeout=3.0)
+    except Exception:
+        with STATE_LOCK:
+            state = dict(SCAN_STATE)
+        state["elapsed_ms"] = (
+            int((time.time() - state["started_at"]) * 1000) if state["started_at"] else 0
+        )
+        state.pop("last_result", None)
+        return state
 
 
-def win32_autocad_monitor_thread():
-    """ Polls real AutoCAD state; never emulates a connected CAD session. """
+DEFS_SCAN_LOCK = threading.Lock()
+DEFS_SCAN_STATE = {
+    "running": False,
+    "phase": "",
+    "processed": 0,
+    "total": 0,
+    "started_at": 0.0,
+    "last_error": None,
+    "last_result": None,
+}
+
+
+def definition_scan_status_payload():
+    try:
+        return call_cad_plugin("cad/scan_definitions_status", method="GET", timeout=3.0)
+    except Exception:
+        with STATE_LOCK:
+            state = dict(DEFS_SCAN_STATE)
+        state["elapsed_ms"] = (
+            int((time.time() - state["started_at"]) * 1000) if state["started_at"] else 0
+        )
+        state.pop("last_result", None)
+        return state
+
+
+def plugin_monitor_thread():
+    """
+    Polls the in-process .NET plugin's lock-free memory snapshot.
+    Never touches COM or AutoCAD's UI thread: clicks and AUTOSAVE never drop the bridge.
+    """
     global WATCHDOG_STATE
-    while True:
+    last_healthy_at = None
+    while not WATCHDOG_STOP_EVENT.is_set():
         timestamp = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
         try:
-            state = read_autocad_state()
-            state.update({
+            snap = fetch_plugin_state(timeout=2.0)
+            last_healthy_at = time.monotonic()
+            state = {
+                "connected": bool(snap.get("connected", True)),
+                "cad_state": str(snap.get("cad_state") or "ready"),
+                "is_saving": bool(snap.get("is_saving", False)),
+                "active_commands": list(snap.get("active_commands") or []),
+                "plugin_loaded": True,
+                "bridge_mode": "inprocess_dotnet",
+                "active_document": str(snap.get("active_document") or ""),
+                "document_path": str(snap.get("document_path") or ""),
+                "active_layer": str(snap.get("active_layer") or ""),
+                "selection_count": int(snap.get("selection_count") or 0),
+                "open_documents": list(snap.get("open_documents") or []),
                 "last_healthy_heartbeat": timestamp,
                 "error_log": "",
-            })
-        except Exception as err:
-            state = {
-                "connected": False,
-                "active_document": "",
-                "document_path": "",
-                "active_layer": "",
-                "selection_count": 0,
-                "last_healthy_heartbeat": "",
-                "error_log": f"AutoCAD injoignable : {err}",
             }
+            with STATE_LOCK:
+                WATCHDOG_STATE.update(state)
+        except Exception as err:
+            with STATE_LOCK:
+                within_grace = (
+                    last_healthy_at is not None
+                    and time.monotonic() - last_healthy_at < WATCHDOG_FAILURE_GRACE_SECONDS
+                )
+                if within_grace:
+                    WATCHDOG_STATE.update({
+                        "connected": True,
+                        "cad_state": "busy",
+                    })
+                else:
+                    acad_running = is_autocad_process_running()
+                    cad_state = "plugin_not_loaded" if acad_running else "offline"
+                    WATCHDOG_STATE.update({
+                        "connected": False,
+                        "cad_state": cad_state,
+                        "is_saving": False,
+                        "active_commands": [],
+                        "plugin_loaded": False,
+                        "active_document": "",
+                        "document_path": "",
+                        "active_layer": "",
+                        "selection_count": 0,
+                        "open_documents": [],
+                        "error_log": str(err),
+                    })
+        WATCHDOG_STOP_EVENT.wait(WATCHDOG_POLL_INTERVAL_SECONDS)
 
-        with STATE_LOCK:
-            WATCHDOG_STATE.update(state)
-        time.sleep(3.0)
 
 # Spawn watchdog thread immediately as a daemon
-watchdog_daemon = threading.Thread(target=win32_autocad_monitor_thread, daemon=True)
+watchdog_daemon = threading.Thread(target=plugin_monitor_thread, daemon=True)
 watchdog_daemon.start()
 
 # =========================================================================
@@ -440,7 +458,7 @@ def health_endpoint():
 def watchdog_endpoint():
     """ Watchdog live stats endpoint """
     with STATE_LOCK:
-        return jsonify(WATCHDOG_STATE)
+        return jsonify(dict(WATCHDOG_STATE))
 
 @app.route('/api/get_library_assets', methods=['GET', 'POST'])
 def api_get_library_assets():
@@ -551,155 +569,36 @@ def api_add_to_collection():
 def api_get_styles():
     req_data = request.json or {}
     style_type = str(req_data.get("type", "texts")).lower()
-    res_list = []
+    return jsonify(cad_proxy("cad/get_styles", {"type": style_type}, error_prefix="Lecture des styles AutoCAD impossible"))
 
-    try:
-        with autocad_document() as doc:
-            if style_type in ("blocks", "block"):
-                res_list = [b.Name for b in doc.Blocks if not str(b.Name).startswith('*')]
-            elif style_type in ("mleaders", "mleader", "mleader_styles", "mleaderstyles"):
-                dictionary = doc.Dictionaries.Item("ACAD_MLEADERSTYLE")
-                res_list = [dictionary.Item(i).Name for i in range(dictionary.Count)]
-            elif style_type in ("dims", "dim", "dim_styles", "dimstyles"):
-                res_list = [ds.Name for ds in doc.DimStyles if not str(ds.Name).startswith('*')]
-            elif style_type in ("layers", "layer"):
-                res_list = [lyr.Name for lyr in doc.Layers]
-            else:
-                res_list = [ts.Name for ts in doc.TextStyles if not str(ts.Name).startswith('*')]
-    except Exception as err:
-        return api_error(f"Lecture des styles AutoCAD impossible : {err}")
-
-    return jsonify(sorted(set(str(name) for name in res_list)))
-
-# Real-time AutoCAD Polyline Tracking State
-LAST_SELECTED_POLYLINE_HANDLE = None
-LAST_SELECTED_POLYLINE_COORDINATES = []
 
 @app.route('/api/select_polyline', methods=['GET', 'POST'])
 def api_select_polyline():
-    global LAST_SELECTED_POLYLINE_HANDLE, LAST_SELECTED_POLYLINE_COORDINATES
-    coords = []
-    is_closed = False
+    return jsonify(cad_proxy("cad/select_polyline", {}, timeout=120.0, error_prefix="Sélection de polyligne impossible"))
 
-    try:
-        with autocad_document() as doc:
-            entity, _picked = doc.Utility.GetEntity(None, "\n[KJL Pro] Selectionnez une Polyline: ")
-            obj_name = str(getattr(entity, "ObjectName", ""))
-
-            if "Polyline" not in obj_name:
-                return jsonify({
-                    "coords": [], "isClosed": False,
-                    "error": "L'entité sélectionnée n'est pas une polyligne."
-                })
-
-            is_closed = bool(entity.Closed)
-            raw_coords = entity.Coordinates
-            LAST_SELECTED_POLYLINE_HANDLE = str(entity.Handle)
-            LAST_SELECTED_POLYLINE_COORDINATES = list(raw_coords)
-
-            is_3d = "3d" in obj_name.lower()
-            step = 3 if is_3d else 2
-            points = []
-            for i in range(0, len(raw_coords), step):
-                points.append((
-                    float(raw_coords[i]),
-                    float(raw_coords[i + 1]),
-                    float(raw_coords[i + 2]) if is_3d else 0.0,
-                ))
-
-            total = 0.0
-            for j, point in enumerate(points):
-                if j > 0:
-                    dx = point[0] - points[j - 1][0]
-                    dy = point[1] - points[j - 1][1]
-                    dz = point[2] - points[j - 1][2]
-                    total += math.sqrt(dx * dx + dy * dy + dz * dz)
-                coords.append({
-                    "id": j + 1, "x": point[0], "y": point[1], "z": point[2], "dist": total
-                })
-    except Exception as err:
-        return api_error(f"Sélection de polyligne impossible : {err}")
-
-    if not coords:
-        return jsonify({
-            "coords": [], "isClosed": False,
-            "error": "Aucune polyligne valide n'a été sélectionnée."
-        })
-    return jsonify({"coords": coords, "isClosed": is_closed})
 
 @app.route('/api/check_polyline_modified', methods=['GET', 'POST'])
 def api_check_polyline_modified():
-    global LAST_SELECTED_POLYLINE_HANDLE, LAST_SELECTED_POLYLINE_COORDINATES
-    if not LAST_SELECTED_POLYLINE_HANDLE:
-        return api_error("Aucune polyligne suivie par le bridge.", 400)
-
-    try:
-        with autocad_document() as doc:
-            entity = doc.HandleToObject(LAST_SELECTED_POLYLINE_HANDLE)
-            current = list(entity.Coordinates)
-    except Exception as err:
-        return api_error(f"Vérification de polyligne impossible : {err}")
-
-    if len(current) != len(LAST_SELECTED_POLYLINE_COORDINATES):
-        return jsonify(True)
-    for actual, previous in zip(current, LAST_SELECTED_POLYLINE_COORDINATES):
-        if abs(float(actual) - float(previous)) > 0.0001:
-            return jsonify(True)
-    return jsonify(False)
-
-
-def _matches_entity_type(object_name, entity_type):
-    name = str(object_name).lower()
-    if entity_type == "blocks":
-        return "blockreference" in name
-    if entity_type == "texts":
-        return "acdbtext" in name or "mtext" in name
-    if entity_type == "mleaders":
-        return "mleader" in name
-    if entity_type == "dims":
-        return "dimension" in name
-    return False
+    return jsonify(cad_proxy("cad/check_polyline_modified", {}, error_prefix="Vérification de polyligne impossible"))
 
 
 @app.route('/api/check_objects', methods=['GET', 'POST'])
 def api_check_objects():
-    counts = {"blocks": 0, "texts": 0, "mleaders": 0, "dims": 0}
-    try:
-        with autocad_document() as doc:
-            for entity in doc.ModelSpace:
-                name = str(getattr(entity, "ObjectName", ""))
-                for key in counts:
-                    if _matches_entity_type(name, key):
-                        counts[key] += 1
-    except Exception as err:
-        return api_error(f"Comptage des objets AutoCAD impossible : {err}")
-    return jsonify(counts)
+    return jsonify(cad_proxy("cad/check_objects", {}, error_prefix="Comptage des objets AutoCAD impossible"))
 
 
-@app.route('/api/delete_objects', methods=['GET', 'POST'])
+@app.route('/api/delete_objects', methods=['POST'])
 def api_delete_objects():
     req_data = request.json or {}
     entity_type = str(req_data.get("type") or "").strip().lower()
     if entity_type not in ("blocks", "texts", "mleaders", "dims"):
         return api_error("Type d'entité inconnu.", 400)
+    return jsonify(cad_proxy("cad/delete_objects", {"type": entity_type}, error_prefix="Suppression des entités impossible"))
 
-    handles = []
-    try:
-        with autocad_document() as doc:
-            for space in (doc.ModelSpace, doc.PaperSpace):
-                for entity in space:
-                    if _matches_entity_type(getattr(entity, "ObjectName", ""), entity_type):
-                        handles.append(str(entity.Handle))
-            for handle in handles:
-                doc.HandleToObject(handle).Delete()
-    except Exception as err:
-        return api_error(f"Suppression des entités impossible : {err}")
-
-    return jsonify({"success": True, "deleted": len(handles)})
 
 @app.route('/api/get_asset_geometry', methods=['GET', 'POST'])
 def api_get_asset_geometry():
-    """ Extracts real geometry from the library DWG/DXF via AutoCAD COM. """
+    """ Extracts real geometry from the library DWG/DXF via the in-process .NET plugin side-database reader. """
     req_data = request.json or {}
     asset_id = str(req_data.get("assetId", ""))
     record = next((r for r in library_asset_records()
@@ -708,73 +607,11 @@ def api_get_asset_geometry():
         return api_error("Asset CAO introuvable dans la bibliothèque.", 404)
 
     full_path = os.path.join(BASE_DIR, "library_source", record["path"])
-    points = []
-    edges = []
-    states = set()
-
-    def add_point(x, y, z):
-        if len(points) >= 400:
-            return None
-        points.append({"x": float(x), "y": float(y), "z": float(z)})
-        return len(points) - 1
-
-    try:
-        with autocad_document() as active_doc:
-            opened = active_doc.Application.Documents.Open(full_path, True)
-            try:
-                for entity in opened.ModelSpace:
-                    object_name = str(getattr(entity, "ObjectName", ""))
-                    if "Polyline" in object_name:
-                        raw = list(entity.Coordinates)
-                        step = 3 if "3d" in object_name.lower() else 2
-                        indices = []
-                        for i in range(0, len(raw), step):
-                            idx = add_point(raw[i], raw[i + 1], raw[i + 2] if step == 3 else 0.0)
-                            if idx is not None:
-                                indices.append(idx)
-                        edges.extend([indices[i], indices[i + 1]] for i in range(len(indices) - 1))
-                        if bool(getattr(entity, "Closed", False)) and len(indices) > 2:
-                            edges.append([indices[-1], indices[0]])
-                    elif "Line" in object_name:
-                        start = entity.StartPoint
-                        end = entity.EndPoint
-                        a = add_point(start[0], start[1], start[2])
-                        b = add_point(end[0], end[1], end[2])
-                        if a is not None and b is not None:
-                            edges.append([a, b])
-                    elif "Circle" in object_name or "Arc" in object_name:
-                        center = entity.Center
-                        radius = float(entity.Radius)
-                        idx = add_point(center[0], center[1], center[2])
-                        for angle in range(0, 360, 45):
-                            rad = math.radians(angle)
-                            other = add_point(
-                                center[0] + radius * math.cos(rad),
-                                center[1] + radius * math.sin(rad),
-                                center[2],
-                            )
-                            if idx is not None and other is not None:
-                                edges.append([idx, other])
-                    elif "BlockReference" in object_name:
-                        entity = as_block_reference(entity)
-                        insertion = entity.InsertionPoint
-                        add_point(insertion[0], insertion[1], insertion[2])
-                        states.add(str(entity.Name))
-            finally:
-                opened.Close(False)
-                active_doc.Activate()
-    except Exception as err:
-        return api_error(f"Lecture géométrie AutoCAD impossible : {err}")
-
-    if not points:
-        return api_error("Aucune géométrie exploitable dans ce dessin.", 404)
-
-    return jsonify({
-        "points": points,
-        "edges": edges,
-        "states": sorted(states),
-        "source": record["path"],
-    })
+    return jsonify(cad_proxy(
+        "cad/get_asset_geometry",
+        {"fullPath": full_path, "source": record["path"]},
+        error_prefix="Lecture géométrie AutoCAD impossible",
+    ))
 
 def resolve_document_path(filepath):
     """ Resolves a document inside the workspace; never serves arbitrary paths. """
@@ -1322,13 +1159,14 @@ def api_delete_virtual_collection():
         save_json_file(".kjl_collections.json", colls)
     return jsonify(colls)
 
-@app.route('/api/open_file_default', methods=['GET', 'POST'])
+@app.route('/api/open_file_default', methods=['POST'])
 def api_open_file_default():
     req_data = request.json or {}
-    filepath = os.path.abspath(req_data.get("filepath", ""))
-    if not os.path.exists(filepath):
-        return jsonify({"success": False, "error": f"Fichier introuvable: {filepath}"})
-        
+    try:
+        filepath = resolve_document_path(req_data.get("filepath", ""))
+    except Exception as err:
+        return jsonify({"success": False, "error": str(err)}), 400
+
     try:
         sys_platform = platform.system()
         if sys_platform == 'Windows':
@@ -1341,6 +1179,7 @@ def api_open_file_default():
     except Exception as e:
         return jsonify({"success": False, "error": str(e)})
 
+
 @app.route('/api/insert_cad_block', methods=['GET', 'POST'])
 def api_insert_cad_block():
     req_data = request.json or {}
@@ -1350,13 +1189,6 @@ def api_insert_cad_block():
     if not filepath:
         return api_error("Chemin de bloc manquant.", 400)
 
-    interactive = bool(req_data.get("interactive", False))
-    target_coords = req_data.get("coords") or {}
-    block_scale = float(req_data.get("scale", 1.0))
-    block_rot = float(req_data.get("rotation", 0.0))
-    filename = os.path.basename(filepath)
-    block_name = os.path.splitext(filename)[0].upper()
-
     abs_path = os.path.abspath(filepath)
     if not os.path.exists(abs_path):
         candidate = os.path.join(BASE_DIR, "library_source", filepath)
@@ -1365,253 +1197,28 @@ def api_insert_cad_block():
     if not os.path.exists(abs_path):
         return api_error(f"Fichier introuvable : {filepath}", 404)
 
-    tx = float(target_coords.get("x", 0.0))
-    ty = float(target_coords.get("y", 0.0))
-    tz = float(target_coords.get("z", 0.0))
-    handle = ""
-    strategy = ""
-
-    try:
-        with autocad_document() as doc:
-            import pythoncom
-            import win32com.client
-
-            def v_pt(x, y, z=0.0):
-                return win32com.client.VARIANT(
-                    pythoncom.VT_ARRAY | pythoncom.VT_R8, [float(x), float(y), float(z)]
-                )
-
-            if not interactive:
-                try:
-                    b_test = doc.Blocks.Item(block_name)
-                    _ = b_test.Name
-                    insert_target = block_name
-                except Exception:
-                    insert_target = abs_path
-
-                rot_rad = block_rot * math.pi / 180.0
-                block_ref = doc.ModelSpace.InsertBlock(
-                    v_pt(tx, ty, tz), insert_target, block_scale, block_scale, block_scale, rot_rad
-                )
-                handle = str(getattr(block_ref, "Handle", ""))
-                strategy = "COM_ModelSpace_InsertBlock"
-                cad_logger.success("COM", f"Block '{block_name}' inséré. Handle: {handle}", insert=True)
-            else:
-                doc.Activate()
-                time.sleep(0.1)
-                doc.SendCommand(f'_-INSERT "{abs_path}" ')
-                strategy = "SendCommand_Interactive"
-                cad_logger.info("COMMAND", f"Commande d'insertion interactive envoyée pour '{block_name}'.")
-
-            try:
-                doc.Utility.Prompt(f"\n[KJL Pro] Bloc '{block_name}' inséré via {strategy}.\n")
-            except Exception:
-                pass
-    except Exception as err:
-        cad_logger.error("COM", f"Insertion failed for '{block_name}': {err}",
-                         {"filepath": filepath, "traceback": traceback.format_exc()}, insert=True)
-        return api_error(f"Insertion AutoCAD impossible : {err}")
-
-    payload = {
-        "success": True,
-        "error": None,
-        "blockName": block_name,
-        "path": filepath,
-        "handle": handle,
-        "strategy": strategy,
-        "message": f"Bloc '{block_name}' inséré via {strategy}."
-                   + ("" if handle else " Handle non disponible (commande native)."),
-    }
-    cad_logger.serialize("api_insert_cad_block returning response", payload)
+    payload = cad_proxy(
+        "cad/insert_cad_block",
+        {
+            "filepath": abs_path,
+            "interactive": bool(req_data.get("interactive", False)),
+            "coords": req_data.get("coords") or {},
+            "scale": float(req_data.get("scale", 1.0)),
+            "rotation": float(req_data.get("rotation", 0.0)),
+        },
+        error_prefix="Insertion AutoCAD impossible",
+    )
+    payload["path"] = filepath
+    cad_logger.success("NET", f"Bloc '{payload.get('blockName', '')}' inséré ({payload.get('strategy', '')}).", insert=True)
     return jsonify(payload)
 
-# =========================================================================
-# ADDITIONAL ADVANCED CAD ENDPOINTS TO MIRROR EVERY SERVICE METHOD
-# =========================================================================
 
 @app.route('/api/insert_entities_with_handles', methods=['GET', 'POST'])
 def api_insert_entities_with_handles():
-    """ Creates real AutoCAD entities from submitted coordinates; no synthetic geometry. """
+    """ Creates real AutoCAD entities via the in-process .NET plugin. """
     req_data = request.json or {}
     cad_logger.serialize("api_insert_entities_with_handles payload", req_data)
-
-    ent_type = str(req_data.get("type") or "").strip().lower()
-    config = req_data.get("config") or {}
-    coords = config.get("coords") or []
-    if not coords:
-        return api_error("Aucune coordonnée fournie.", 400)
-
-    handles = []
-    errors = []
-
-    try:
-        with autocad_document() as doc:
-            import pythoncom
-            import win32com.client
-
-            model_space = doc.ModelSpace
-
-            def v_pt(x, y, z=0.0):
-                return win32com.client.VARIANT(
-                    pythoncom.VT_ARRAY | pythoncom.VT_R8, [float(x), float(y), float(z)]
-                )
-
-            def point_of(item):
-                return (float(item.get("x", 0.0)), float(item.get("y", 0.0)), float(item.get("z", 0.0)))
-
-            if ent_type in ("blocks", "block"):
-                block_name = str(config.get("blockName") or "").strip().upper()
-                if not block_name:
-                    return api_error("Nom de bloc manquant.", 400)
-                try:
-                    existing = doc.Blocks.Item(block_name)
-                    _ = existing.Name
-                except Exception:
-                    return api_error(
-                        f"Définition de bloc '{block_name}' introuvable dans le dessin actif.", 404
-                    )
-
-                scale = float(config.get("blockScale", 1.0))
-                rotation = float(config.get("blockRotation", 0.0)) * math.pi / 180.0
-                attr_tag = str(config.get("attrTag") or "NUM").upper()
-                auto_number = bool(config.get("autoNumber", False))
-
-                for index, item in enumerate(coords):
-                    try:
-                        reference = model_space.InsertBlock(
-                            v_pt(*point_of(item)), block_name, scale, scale, scale, rotation
-                        )
-                        handles.append(str(reference.Handle))
-                        if auto_number and getattr(reference, "HasAttributes", False):
-                            for attribute in reference.GetAttributes():
-                                if str(attribute.TagString).upper() == attr_tag:
-                                    attribute.TextString = str(index + 1)
-                                    attribute.Update()
-                                    break
-                    except Exception as err:
-                        errors.append(f"bloc #{index + 1}: {err}")
-
-            elif ent_type in ("texts", "text"):
-                height = float(config.get("textHeight", 2.5))
-                layer_name = str(config.get("textLayer") or "0")
-                rotation = float(config.get("textRotation", 0.0)) * math.pi / 180.0
-                offset_x = float(config.get("offsetX", 0.0))
-                offset_y = float(config.get("offsetY", 0.0))
-                template = str(config.get("textContent") or config.get("textTemplate") or "PT-{n}")
-
-                for index, item in enumerate(coords):
-                    try:
-                        x, y, z = point_of(item)
-                        text_obj = model_space.AddMText(
-                            v_pt(x + offset_x, y + offset_y, z), 0.0,
-                            template.replace("{n}", str(index + 1)),
-                        )
-                        try:
-                            text_obj.Height = height
-                        except Exception:
-                            pass
-                        try:
-                            text_obj.Layer = layer_name
-                        except Exception:
-                            pass
-                        try:
-                            text_obj.Rotation = rotation
-                        except Exception:
-                            pass
-                        handles.append(str(text_obj.Handle))
-                    except Exception as err:
-                        errors.append(f"texte #{index + 1}: {err}")
-
-            elif ent_type in ("mleaders", "mleader"):
-                scale = float(config.get("mleaderScale", 2.5))
-                layer_name = str(config.get("mleaderLayer") or "0")
-                style_name = str(config.get("selectedMLeaderStyle") or config.get("mleaderStyle") or "")
-                template = str(config.get("textContent") or config.get("textTemplate") or "PT-{n}")
-                supplied_ends = config.get("leaderEnds") or []
-
-                for index, item in enumerate(coords):
-                    try:
-                        start = point_of(item)
-                        if index < len(supplied_ends):
-                            end = point_of(supplied_ends[index])
-                        elif index + 1 < len(coords):
-                            end = point_of(coords[index + 1])
-                        elif index > 0:
-                            end = point_of(coords[index - 1])
-                        else:
-                            raise ValueError("Point d'ancrage du leader non défini.")
-
-                        leader = model_space.AddMLeader(
-                            win32com.client.VARIANT(
-                                pythoncom.VT_ARRAY | pythoncom.VT_R8,
-                                [start[0], start[1], start[2], end[0], end[1], end[2]],
-                            ),
-                            0,
-                        )
-                        leader.TextString = template.replace("{n}", str(index + 1))
-                        if style_name and style_name.lower() != "standard":
-                            leader.StyleName = style_name
-                        try:
-                            leader.Layer = layer_name
-                        except Exception:
-                            pass
-                        try:
-                            leader.ScaleFactor = scale
-                        except Exception:
-                            pass
-                        handles.append(str(leader.Handle))
-                    except Exception as err:
-                        errors.append(f"leader #{index + 1}: {err}")
-
-            elif ent_type in ("dims", "dim"):
-                offset = float(config.get("dimOffset", 2.0))
-                style_name = str(config.get("selectedDimStyle") or "Standard")
-
-                for index in range(len(coords) - 1):
-                    try:
-                        first = point_of(coords[index])
-                        second = point_of(coords[index + 1])
-                        dx = second[0] - first[0]
-                        dy = second[1] - first[1]
-                        length = math.sqrt(dx * dx + dy * dy)
-                        if length <= 0.001:
-                            raise ValueError("Segments de cotation de longueur nulle.")
-                        text_x = (first[0] + second[0]) / 2.0 - (dy / length) * offset
-                        text_y = (first[1] + second[1]) / 2.0 + (dx / length) * offset
-                        dimension = model_space.AddDimAligned(
-                            v_pt(*first), v_pt(*second), v_pt(text_x, text_y, first[2])
-                        )
-                        try:
-                            dimension.StyleName = style_name
-                        except Exception:
-                            pass
-                        handles.append(str(dimension.Handle))
-                    except Exception as err:
-                        errors.append(f"cotation #{index + 1}: {err}")
-            else:
-                return api_error(f"Type d'entité non pris en charge : {ent_type}", 400)
-
-    except Exception as err:
-        cad_logger.error("COM", f"Fatal error during '{ent_type}' insertion: {err}",
-                         {"traceback": traceback.format_exc()}, insert=True)
-        return api_error(f"Insertion AutoCAD impossible : {err}")
-
-    if errors:
-        payload = {
-            "success": False,
-            "error": "; ".join(errors),
-            "handles": handles,
-            "count": len(handles),
-            "strategy": "COM",
-        }
-    else:
-        payload = {
-            "success": len(handles) > 0,
-            "error": None if handles else "Aucune entité créée.",
-            "handles": handles,
-            "count": len(handles),
-            "strategy": "COM",
-        }
+    payload = cad_proxy("cad/insert_entities_with_handles", req_data, error_prefix="Insertion AutoCAD impossible")
     cad_logger.serialize("api_insert_entities_with_handles returning response", payload)
     return jsonify(payload)
 
@@ -1658,87 +1265,38 @@ def api_run_connection_test():
 @app.route('/api/update_entities_live', methods=['GET', 'POST'])
 def api_update_entities_live():
     req_data = request.json or {}
-    handles = req_data.get("handles") or []
-    params = req_data.get("params") or {}
-    if not handles:
-        return api_error("Aucun handle à mettre à jour.", 400)
+    return jsonify(cad_proxy("cad/update_entities_live", req_data, error_prefix="Mise à jour AutoCAD impossible"))
 
-    updated = []
-    failed = []
-    try:
-        with autocad_document() as doc:
-            for handle in handles:
-                try:
-                    obj = doc.HandleToObject(str(handle))
-                    obj_name = str(getattr(obj, "ObjectName", ""))
-
-                    if "BlockReference" in obj_name:
-                        obj = as_block_reference(obj)
-                        scale = float(params.get("blockScale", 1.0))
-                        obj.XScaleFactor = scale
-                        obj.YScaleFactor = scale
-                        obj.ZScaleFactor = scale
-                        obj.Rotation = float(params.get("blockRotation", 0.0)) * math.pi / 180.0
-                    elif "MText" in obj_name:
-                        obj.Height = float(params.get("textHeight", 2.5))
-                        obj.Rotation = float(params.get("textRotation", 0.0)) * math.pi / 180.0
-                    elif "MLeader" in obj_name:
-                        obj.ScaleFactor = float(params.get("mleaderScale", 2.5))
-
-                    obj.Update()
-                    updated.append(str(handle))
-                except Exception as err:
-                    failed.append({"handle": str(handle), "error": str(err)})
-            doc.Regen(1)
-    except Exception as err:
-        return api_error(f"Mise à jour AutoCAD impossible : {err}")
-
-    return jsonify({
-        "success": len(failed) == 0,
-        "error": None if not failed else f"{len(failed)} entité(s) non mise(s) à jour.",
-        "updated": updated,
-        "failed": failed,
-    })
 
 @app.route('/api/run_version_audit', methods=['GET', 'POST'])
 def api_run_version_audit():
-    """ Compares real drawing block attributes with the library file hash. """
+    """Compares the source hash stored on each block definition with the library file."""
     records = library_asset_records()
     by_name = {record["name"].upper(): record for record in records}
-
-    try:
-        with autocad_document() as doc:
-            counts = {}
-            versions = {}
-            for entity in doc.ModelSpace:
-                entity = as_block_reference(entity)
-                if "BlockReference" not in str(getattr(entity, "ObjectName", "")):
-                    continue
-                name = str(getattr(entity, "EffectiveName", getattr(entity, "Name", ""))).upper()
-                if not name:
-                    continue
-                counts[name] = counts.get(name, 0) + 1
-                if name not in versions and getattr(entity, "HasAttributes", False):
-                    for attribute in entity.GetAttributes():
-                        if str(attribute.TagString).upper() == "VERSION":
-                            versions[name] = str(attribute.TextString)
-                            break
-    except Exception as err:
-        return api_error(f"Audit des blocs impossible : {err}")
+    cad_items = cad_proxy("cad/run_version_audit", {}, error_prefix="Audit des blocs impossible")
 
     result = []
-    for name, count in sorted(counts.items()):
+    for item in cad_items:
+        name = str(item.get("name") or "").upper()
         record = by_name.get(name)
         library_version = ""
         if record:
             library_path = os.path.join(BASE_DIR, "library_source", record["path"])
-            library_version = get_file_md5(library_path)[:12]
+            library_version = get_file_sha256(library_path)[:12].upper()
+        current_version = str(item.get("current_version") or "").upper()
+        status = (
+            "unavailable" if not library_version
+            else "untracked" if not current_version
+            else "current" if current_version == library_version
+            else "outdated"
+        )
         result.append({
             "id": record["id"] if record else name,
             "name": name,
-            "current_version": versions.get(name, ""),
+            "current_version": current_version,
             "library_version": library_version,
-            "count": count,
+            "count": int(item.get("count") or 0),
+            "status": status,
         })
     return jsonify(result)
 
@@ -1754,109 +1312,26 @@ def api_update_asset():
         return api_error("Asset bibliothèque introuvable.", 404)
 
     source_path = os.path.join(BASE_DIR, "library_source", record["path"])
-    replaced = 0
-
-    try:
-        with autocad_document() as doc:
-            import pythoncom
-            import win32com.client
-
-            def v_pt(x, y, z=0.0):
-                return win32com.client.VARIANT(
-                    pythoncom.VT_ARRAY | pythoncom.VT_R8, [float(x), float(y), float(z)]
-                )
-
-            old_handles = []
-            placements = []
-            for entity in doc.ModelSpace:
-                entity = as_block_reference(entity)
-                if "BlockReference" not in str(getattr(entity, "ObjectName", "")):
-                    continue
-                entity_name = str(getattr(entity, "EffectiveName", getattr(entity, "Name", ""))).upper()
-                if entity_name != record["name"].upper():
-                    continue
-                insertion = entity.InsertionPoint
-                old_handles.append(str(entity.Handle))
-                placements.append((
-                    float(insertion[0]), float(insertion[1]), float(insertion[2]),
-                    float(entity.XScaleFactor), float(entity.YScaleFactor),
-                    float(entity.ZScaleFactor), float(entity.Rotation),
-                ))
-
-            if not old_handles:
-                return api_error("Aucune occurrence de ce bloc dans le dessin actif.", 404)
-
-            for x, y, z, sx, sy, sz, rotation in placements:
-                doc.ModelSpace.InsertBlock(v_pt(x, y, z), source_path, sx, sy, sz, rotation)
-            for handle in old_handles:
-                doc.HandleToObject(handle).Delete()
-            doc.Regen(1)
-            replaced = len(old_handles)
-    except Exception as err:
-        return api_error(f"Mise à jour du bloc impossible : {err}")
-
-    return jsonify({"success": True, "replaced": replaced})
+    return jsonify(cad_proxy(
+        "cad/update_asset",
+        {"blockName": record["name"], "sourcePath": source_path},
+        error_prefix="Mise à jour du bloc impossible",
+    ))
 
 
 @app.route('/api/merge_assets', methods=['GET', 'POST'])
 def api_merge_assets():
     return api_error("La fusion d'assets n'est pas implémentée dans ce bridge.", 501)
 
+
+@app.route('/api/scan_status', methods=['GET', 'POST'])
+def api_scan_status():
+    return jsonify(scan_status_payload())
+
+
 @app.route('/api/scan_blocks', methods=['GET', 'POST'])
 def api_scan_blocks():
-    """ Counts real INSERT references using AutoCAD's native selection filter. """
-    blocks = []
-    try:
-        import pythoncom
-        import win32com.client
-
-        with autocad_document() as doc:
-            ref_counts = {}
-            ss_name = "KJL_BlockScan"
-            try:
-                doc.SelectionSets.Item(ss_name).Delete()
-            except Exception:
-                pass
-            selection = doc.SelectionSets.Add(ss_name)
-            try:
-                filter_type = win32com.client.VARIANT(
-                    pythoncom.VT_ARRAY | pythoncom.VT_I2, [0]
-                )
-                filter_data = win32com.client.VARIANT(
-                    pythoncom.VT_ARRAY | pythoncom.VT_VARIANT, ["INSERT"]
-                )
-                selection.Select(5, None, None, filter_type, filter_data)
-                for i in range(int(selection.Count)):
-                    entity = as_block_reference(selection.Item(i))
-                    name = str(
-                        getattr(entity, "EffectiveName", "") or getattr(entity, "Name", "")
-                    )
-                    if not name or name.startswith('*'):
-                        continue
-                    ref_counts[name] = ref_counts.get(name, 0) + 1
-            finally:
-                try:
-                    selection.Delete()
-                except Exception:
-                    pass
-
-            definitions = {}
-            for block_def in doc.Blocks:
-                name = str(block_def.Name)
-                if name.startswith('*'):
-                    continue
-                definitions[name] = bool(getattr(block_def, "IsDynamicBlock", False))
-            blocks = [
-                {
-                    "name": name,
-                    "count": count,
-                    "type": "Dynamic" if definitions.get(name, False) else "Static",
-                }
-                for name, count in sorted(ref_counts.items())
-                if name in definitions
-            ]
-    except Exception as err:
-        return api_error(f"Comptage des blocs impossible : {err}")
+    blocks = cad_proxy("cad/scan_blocks", {}, timeout=120.0, error_prefix="Comptage des blocs impossible")
     with STATE_LOCK:
         WATCHDOG_STATE["last_scanned_blocks"] = list(blocks)
     return jsonify(blocks)
@@ -1883,82 +1358,44 @@ def api_export_to_excel():
 
 @app.route('/api/run_block_count_selection', methods=['GET', 'POST'])
 def api_run_block_count_selection():
-    blocks = []
-    try:
-        with autocad_document() as doc:
-            ref_counts = {}
-            selection_sets = []
-            for getter in (lambda: doc.ActiveSelectionSet, lambda: doc.PickfirstSelectionSet):
-                try:
-                    selection = getter()
-                    if selection and selection.Count > 0:
-                        selection_sets.append(selection)
-                except Exception:
-                    continue
+    return jsonify(cad_proxy("cad/run_block_count_selection", {}, error_prefix="Comptage de la sélection impossible"))
 
-            for selection in selection_sets:
-                for index in range(selection.Count):
-                    entity = as_block_reference(selection.Item(index))
-                    if "BlockReference" not in str(getattr(entity, "ObjectName", "")):
-                        continue
-                    name = str(getattr(entity, "EffectiveName", getattr(entity, "Name", "")))
-                    if name:
-                        ref_counts[name] = ref_counts.get(name, 0) + 1
 
-            if not ref_counts:
-                return api_error("Aucun bloc sélectionné dans AutoCAD.", 404)
+@app.route('/api/colorize_selected_blocks', methods=['GET', 'POST'])
+def api_colorize_selected_blocks():
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/colorize_selected_blocks",
+        req_data,
+        timeout=180.0,
+        error_prefix="Coloration des blocs sélectionnés impossible",
+    ))
 
-            for name, count in sorted(ref_counts.items()):
-                block_type = "Static"
-                try:
-                    block_def = doc.Blocks.Item(name)
-                    if getattr(block_def, "IsDynamicBlock", False):
-                        block_type = "Dynamic"
-                except Exception:
-                    pass
-                blocks.append({"name": name, "count": count, "type": block_type})
-    except Exception as err:
-        return api_error(f"Comptage de la sélection impossible : {err}")
-    return jsonify(blocks)
+
+@app.route('/api/scan_block_xray', methods=['GET', 'POST'])
+def api_scan_block_xray():
+    return jsonify(cad_proxy(
+        "cad/scan_block_xray",
+        {},
+        timeout=180.0,
+        error_prefix="Analyse X-Ray impossible",
+    ))
+
+
+@app.route('/api/get_block_heatmap', methods=['GET', 'POST'])
+def api_get_block_heatmap():
+    return jsonify(cad_proxy(
+        "cad/get_block_heatmap",
+        {},
+        timeout=120.0,
+        error_prefix="Analyse de densité des blocs impossible",
+    ))
+
 
 @app.route('/api/create_cad_table', methods=['GET', 'POST'])
 def api_create_cad_table():
     req_data = request.json or {}
-    counts_data = req_data.get("data", [])
-    settings = req_data.get("settings", {})
-    
-    title = settings.get("title", "Rapport de Comptage de Blocs")
-    header_name = settings.get("headerName", "Nom du Bloc")
-    header_count = settings.get("headerCount", "Quantité")
-    header_type = settings.get("headerType", "Type")
-    
-    try:
-        with autocad_document() as doc:
-            import array
-            model_space = doc.ModelSpace
-            num_rows = 2 + len(counts_data)
-
-            try:
-                center = doc.ActiveViewport.Center
-                insertion = array.array('d', [float(center[0]), float(center[1]), 0.0])
-            except Exception:
-                insertion = array.array('d', [0.0, 0.0, 0.0])
-
-            table = model_space.AddTable(insertion, num_rows, 3, 10.0, 40.0)
-            table.SetText(0, 0, str(title))
-            table.SetText(1, 0, str(header_name))
-            table.SetText(1, 1, str(header_count))
-            table.SetText(1, 2, str(header_type))
-            for index, item in enumerate(counts_data):
-                row = index + 2
-                table.SetText(row, 0, str(item.get('name', '')))
-                table.SetText(row, 1, str(item.get('count', '0')))
-                table.SetText(row, 2, str(item.get('type', 'Static')))
-            table.Update()
-    except Exception as err:
-        return api_error(f"Création de table AutoCAD impossible : {err}")
-
-    return jsonify({"success": True, "error": None})
+    return jsonify(cad_proxy("cad/create_cad_table", req_data, error_prefix="Création de table AutoCAD impossible"))
 
 @app.route('/api/export_counter_excel', methods=['GET', 'POST'])
 def api_export_counter_excel():
@@ -2000,66 +1437,21 @@ def api_export_counter_excel():
 
 @app.route('/api/fetch_layers', methods=['GET', 'POST'])
 def api_fetch_layers():
-    layers = []
-    try:
-        with autocad_document() as doc:
-            for layer in doc.Layers:
-                layers.append({
-                    'name': str(layer.Name),
-                    'color': str(layer.Color),
-                    'linetype': str(getattr(layer, 'Linetype', 'Continuous')),
-                    'lineweight': "Default",
-                    'isPlottable': bool(getattr(layer, 'Plottable', True)),
-                    'isFrozen': bool(layer.Freeze),
-                    'isLocked': bool(layer.Lock),
-                    'visible': bool(layer.LayerOn),
-                })
-        with STATE_LOCK:
-            WATCHDOG_STATE["last_fetched_layers"] = list(layers)
-    except Exception as err:
-        return api_error(f"Lecture des calques impossible : {err}")
+    layers = cad_proxy("cad/fetch_layers", {}, error_prefix="Lecture des calques impossible")
+    with STATE_LOCK:
+        WATCHDOG_STATE["last_fetched_layers"] = list(layers)
     return jsonify(layers)
 
 
 @app.route('/api/get_linetypes', methods=['GET', 'POST'])
 def api_get_linetypes():
-    try:
-        with autocad_document() as doc:
-            linetypes = [str(lt.Name) for lt in doc.Linetypes]
-    except Exception as err:
-        return api_error(f"Lecture des types de ligne impossible : {err}")
-    return jsonify(linetypes)
+    return jsonify(cad_proxy("cad/get_linetypes", {}, error_prefix="Lecture des types de ligne impossible"))
 
 
 @app.route('/api/apply_layers', methods=['GET', 'POST'])
 def api_apply_layers():
     req_data = request.json or {}
-    layers_data = req_data.get("layers") or []
-    if not layers_data:
-        return api_error("Aucun calque fourni.", 400)
-
-    applied = []
-    try:
-        with autocad_document() as doc:
-            for lay_def in layers_data:
-                name = lay_def.get("name")
-                if not name:
-                    continue
-                layer = doc.Layers.Add(str(name))
-                if "color" in lay_def:
-                    layer.Color = int(lay_def["color"])
-                if "linetype" in lay_def:
-                    layer.Linetype = str(lay_def["linetype"])
-                if "isFrozen" in lay_def:
-                    layer.Freeze = bool(lay_def["isFrozen"])
-                if "isLocked" in lay_def:
-                    layer.Lock = bool(lay_def["isLocked"])
-                if "visible" in lay_def:
-                    layer.LayerOn = bool(lay_def["visible"])
-                applied.append(str(name))
-    except Exception as err:
-        return api_error(f"Application des calques impossible : {err}")
-    return jsonify({"success": True, "applied": applied})
+    return jsonify(cad_proxy("cad/apply_layers", req_data, error_prefix="Application des calques impossible"))
 
 
 def _layer_export_path():
@@ -2098,71 +1490,65 @@ def api_import_layers():
     return api_error("L'import de calques depuis un fichier n'est pas implémenté dans ce bridge.", 501)
 
 
+@app.route('/api/scan_definitions_status', methods=['GET', 'POST'])
+def api_scan_definitions_status():
+    return jsonify(definition_scan_status_payload())
+
+
+@app.route('/api/scan_definitions_result', methods=['GET', 'POST'])
+def api_scan_definitions_result():
+    return jsonify(cad_proxy("cad/scan_definitions_result", {}, method="GET", error_prefix="Lecture des résultats impossible"))
+
+
 @app.route('/api/scan_block_definitions', methods=['GET', 'POST'])
 def api_scan_block_definitions():
-    blocks = []
-    try:
-        with autocad_document() as doc:
-            ref_counts = {}
-            for entity in doc.ModelSpace:
-                entity = as_block_reference(entity)
-                if "BlockReference" not in str(getattr(entity, "ObjectName", "")):
-                    continue
-                name = str(getattr(entity, "EffectiveName", getattr(entity, "Name", "")))
-                if name:
-                    ref_counts[name] = ref_counts.get(name, 0) + 1
-
-            for block_def in doc.Blocks:
-                name = str(block_def.Name)
-                if name.startswith('*'):
-                    continue
-                is_xref = bool(getattr(block_def, "IsXRef", False))
-                blocks.append({
-                    'name': name,
-                    'type': 'Dynamic' if getattr(block_def, "IsDynamicBlock", False) else 'Static',
-                    'count': ref_counts.get(name, 0),
-                    'isUsed': ref_counts.get(name, 0) > 0,
-                    'isXRef': is_xref,
-                    'path': str(getattr(block_def, "PathName", "")) if is_xref else 'Internal',
-                })
-    except Exception as err:
-        return api_error(f"Analyse des définitions de blocs impossible : {err}")
+    """Runs the in-memory .NET block-definition scan directly (completes in milliseconds)."""
+    blocks = cad_proxy(
+        "cad/scan_block_definitions",
+        {},
+        timeout=120.0,
+        error_prefix="Analyse des définitions de blocs impossible",
+    )
     with STATE_LOCK:
-        WATCHDOG_STATE["last_scanned_layers"] = list(blocks)
+        WATCHDOG_STATE["last_scanned_blocks"] = list(blocks)
     return jsonify(blocks)
 
 
-@app.route('/api/purge_unused_blocks', methods=['GET', 'POST'])
+@app.route('/api/preview_purge_blocks', methods=['GET', 'POST'])
+def api_preview_purge_blocks():
+    return jsonify(cad_proxy("cad/preview_purge_blocks", {}, error_prefix="Audit des blocs inutilisés impossible"))
+
+
+@app.route('/api/purge_unused_blocks', methods=['POST'])
 def api_purge_unused_blocks():
-    try:
-        with autocad_document() as doc:
-            before = len(doc.Blocks)
-            doc.SendCommand("-PURGE B * N\n")
-            purged = max(0, before - len(doc.Blocks))
-    except Exception as err:
-        return api_error(f"Purge des blocs impossible : {err}")
-    return jsonify({"success": True, "error": None, "purgedCount": purged})
+    req_data = request.json or {}
+    return jsonify(cad_proxy("cad/purge_unused_blocks", req_data, error_prefix="Purge des blocs impossible"))
 
 
 @app.route('/api/rename_block', methods=['GET', 'POST'])
 def api_rename_block():
     req_data = request.json or {}
-    old_name = str(req_data.get("oldName") or "").strip()
-    new_name = str(req_data.get("newName") or "").strip()
-    if not old_name or not new_name:
-        return api_error("Noms de bloc manquants.", 400)
-    try:
-        with autocad_document() as doc:
-            block = doc.Blocks.Item(old_name)
-            block.Name = new_name
-    except Exception as err:
-        return api_error(f"Renommage du bloc impossible : {err}")
-    return jsonify({"success": True})
+    return jsonify(cad_proxy("cad/rename_block", req_data, error_prefix="Renommage du bloc impossible"))
 
 
-def _wblock_export_path(block_name):
-    export_dir = os.path.join(BASE_DIR, "library_source", "exports")
-    os.makedirs(export_dir, exist_ok=True)
+@app.route('/api/batch_rename_blocks', methods=['GET', 'POST'])
+def api_batch_rename_blocks():
+    req_data = request.json or {}
+    return jsonify(cad_proxy("cad/batch_rename_blocks", req_data, error_prefix="Renommage par lot impossible"))
+
+
+def _wblock_export_path(block_name, export_dir=None):
+    """
+    Resolves a real user-selected export directory.
+
+    No silent fallback: when a path is supplied it must already exist and be a
+    directory. Only the no-path legacy call uses the project exports folder.
+    """
+    if export_dir is None:
+        export_dir = os.path.join(BASE_DIR, "library_source", "exports")
+    export_dir = os.path.abspath(str(export_dir))
+    if not os.path.isdir(export_dir):
+        raise ValueError(f"Dossier d'export introuvable : {export_dir}")
     safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in block_name)
     return os.path.join(export_dir, f"{safe_name}.dwg")
 
@@ -2173,13 +1559,15 @@ def api_export_wblock():
     block_name = str(req_data.get("blockName") or req_data.get("name") or "").strip()
     if not block_name:
         return api_error("Nom de bloc manquant.", 400)
-    output = _wblock_export_path(block_name)
     try:
-        with autocad_document() as doc:
-            doc.WBlock(output, block_name)
+        output = _wblock_export_path(block_name, req_data.get("path") or req_data.get("exportPath"))
     except Exception as err:
-        return api_error(f"Export WBlock impossible : {err}")
-    return jsonify({"success": True, "path": output})
+        return api_error(f"Chemin d'export invalide : {err}", 400)
+    return jsonify(cad_proxy(
+        "cad/export_wblock",
+        {"blockName": block_name, "outputPath": output},
+        error_prefix="Export WBlock impossible",
+    ))
 
 
 @app.route('/api/batch_export_wblocks', methods=['GET', 'POST'])
@@ -2188,24 +1576,28 @@ def api_batch_export_wblocks():
     block_names = req_data.get("blockNames") or req_data.get("names") or []
     if not block_names:
         return api_error("Aucun bloc à exporter.", 400)
-    exported = []
-    errors = []
+    export_dir = req_data.get("path") or req_data.get("exportPath")
     try:
-        with autocad_document() as doc:
-            for name in block_names:
-                name = str(name)
-                output = _wblock_export_path(name)
-                try:
-                    doc.WBlock(output, name)
-                    exported.append(output)
-                except Exception as err:
-                    errors.append(f"{name}: {err}")
+        if export_dir:
+            export_dir = os.path.abspath(str(export_dir))
+            if not os.path.isdir(export_dir):
+                return api_error(f"Dossier d'export introuvable : {export_dir}", 400)
+        else:
+            export_dir = os.path.join(BASE_DIR, "library_source", "exports")
+            os.makedirs(export_dir, exist_ok=True)
     except Exception as err:
-        return api_error(f"Export WBlock impossible : {err}")
-    return jsonify({
-        "success": not errors, "exported": exported,
-        "error": "; ".join(errors) if errors else None,
-    })
+        return api_error(f"Chemin d'export invalide : {err}", 400)
+
+    items = [
+        {"name": str(name), "outputPath": _wblock_export_path(str(name), export_dir)}
+        for name in block_names
+    ]
+    return jsonify(cad_proxy(
+        "cad/batch_export_wblocks",
+        {"items": items, "exportDir": export_dir},
+        timeout=300.0,
+        error_prefix="Export WBlock impossible",
+    ))
 
 
 @app.route('/api/analyze_duplicates', methods=['GET', 'POST'])
@@ -2226,199 +1618,417 @@ def api_analyze_duplicates():
     return jsonify(result)
 
 
-@app.route('/api/run_deep_purge', methods=['GET', 'POST'])
+@app.route('/api/run_deep_purge', methods=['POST'])
 def api_run_deep_purge():
-    try:
-        with autocad_document() as doc:
-            doc.SendCommand("-PURGE ALL * N\n")
-    except Exception as err:
-        return api_error(f"Purge profonde impossible : {err}")
-    return jsonify({"success": True})
+    return jsonify(cad_proxy("cad/run_deep_purge", {}, error_prefix="Purge profonde impossible"))
 
 
 @app.route('/api/get_block_insertion_points', methods=['GET', 'POST'])
 def api_get_block_insertion_points():
-    """ Reads the real insertion point of the first reference of each block. """
-    try:
-        import pythoncom
-        import win32com.client
-
-        with autocad_document() as doc:
-            points = {}
-            ss_name = "KJL_InsertScan"
-            try:
-                doc.SelectionSets.Item(ss_name).Delete()
-            except Exception:
-                pass
-            selection = doc.SelectionSets.Add(ss_name)
-            try:
-                # Let AutoCAD filter INSERT entities natively instead of walking
-                # every model/paper-space entity through COM one by one.
-                filter_type = win32com.client.VARIANT(
-                    pythoncom.VT_ARRAY | pythoncom.VT_I2, [0]
-                )
-                filter_data = win32com.client.VARIANT(
-                    pythoncom.VT_ARRAY | pythoncom.VT_VARIANT, ["INSERT"]
-                )
-                selection.Select(5, None, None, filter_type, filter_data)
-                for i in range(int(selection.Count)):
-                    entity = as_block_reference(selection.Item(i))
-                    try:
-                        name = str(entity.Name)
-                        if name in points:
-                            continue
-                        insertion = entity.InsertionPoint
-                        points[name] = {
-                            "x": float(insertion[0]),
-                            "y": float(insertion[1]),
-                            "z": float(insertion[2])
-                        }
-                    except Exception:
-                        continue
-            finally:
-                try:
-                    selection.Delete()
-                except Exception:
-                    pass
-            return jsonify(points)
-    except Exception as err:
-        return api_error(f"Lecture des points d'insertion impossible : {err}")
+    return jsonify(cad_proxy("cad/get_block_insertion_points", {}, error_prefix="Lecture des points d'insertion impossible"))
 
 
 @app.route('/api/get_open_documents', methods=['GET', 'POST'])
 def api_get_open_documents():
-    """ Lists the documents really open in the running AutoCAD session. """
-    try:
-        with autocad_document() as doc:
-            acad = doc.Application
-            documents = []
-            for i in range(int(acad.Documents.Count)):
-                item = acad.Documents.Item(i)
-                documents.append({
-                    "name": str(item.Name),
-                    "path": str(getattr(item, "FullName", "") or "")
-                })
-            return jsonify(documents)
-    except Exception as err:
-        return api_error(f"Liste des dessins ouverts impossible : {err}")
+    with STATE_LOCK:
+        return jsonify(list(WATCHDOG_STATE.get("open_documents") or []))
 
 
 @app.route('/api/activate_document', methods=['GET', 'POST'])
 def api_activate_document():
-    """ Activates an already-open AutoCAD document; never creates a fake one. """
     target = str(request.json.get("file", "") if request.json else "").strip()
     if not target:
         return api_error("Nom de dessin manquant.", 400)
+    res = cad_proxy("cad/activate_document", {"file": target}, error_prefix="Activation du dessin impossible")
     try:
-        with autocad_document() as doc:
-            acad = doc.Application
-            for i in range(int(acad.Documents.Count)):
-                item = acad.Documents.Item(i)
-                if target in (str(item.Name), str(getattr(item, "FullName", "") or "")):
-                    item.Activate()
-                    return jsonify({"success": True, "active_document": str(item.Name)})
-    except Exception as err:
-        return api_error(f"Activation du dessin impossible : {err}")
-    return api_error(f"Dessin ouvert introuvable : {target}", 404)
+        snap = fetch_plugin_state(timeout=2.0)
+        with STATE_LOCK:
+            WATCHDOG_STATE.update({
+                "connected": bool(snap.get("connected", True)),
+                "cad_state": str(snap.get("cad_state") or "ready"),
+                "active_document": str(snap.get("active_document") or res.get("active_document") or ""),
+                "document_path": str(snap.get("document_path") or res.get("document_path") or ""),
+                "active_layer": str(snap.get("active_layer") or ""),
+                "selection_count": int(snap.get("selection_count") or 0),
+                "open_documents": list(snap.get("open_documents") or []),
+                "last_healthy_heartbeat": datetime.now().strftime("%d/%m/%Y %H:%M:%S"),
+                "error_log": "",
+            })
+    except Exception:
+        pass
+    return jsonify(res)
 
 
 @app.route('/api/get_drawing_stats', methods=['GET', 'POST'])
 def api_get_drawing_stats():
-    """ Reads entity/block/XRef counts from the real active AutoCAD document. """
-    try:
-        with autocad_document() as doc:
-            entities = int(doc.ModelSpace.Count)
-            try:
-                for i in range(int(doc.Layouts.Count)):
-                    layout = doc.Layouts.Item(i)
-                    if str(layout.Name).strip().lower() != 'model':
-                        entities += int(layout.Block.Count)
-            except Exception:
-                pass
-
-            block_count = int(doc.Blocks.Count)
-            xrefs = []
-            for i in range(block_count):
-                block = doc.Blocks.Item(i)
-                try:
-                    if bool(block.IsXRef):
-                        xrefs.append({
-                            "name": str(block.Name),
-                            "path": str(getattr(block, "XRefPath", "") or "")
-                        })
-                except Exception:
-                    continue
-
-            return jsonify({
-                "success": True,
-                "drawing": str(getattr(doc, "Name", "") or ""),
-                "entities": entities,
-                "blocks": block_count,
-                "xrefs": xrefs
-            })
-    except Exception as err:
-        return api_error(f"Statistiques du dessin impossibles : {err}")
+    return jsonify(cad_proxy("cad/get_drawing_stats", {}, error_prefix="Statistiques du dessin impossibles"))
 
 
 @app.route('/api/fetch_mleader_styles', methods=['GET', 'POST'])
 def api_fetch_mleader_styles():
-    try:
-        with autocad_document() as doc:
-            dictionary = doc.Dictionaries.Item("ACAD_MLEADERSTYLE")
-            styles = [str(dictionary.Item(i).Name) for i in range(dictionary.Count)]
-    except Exception as err:
-        return api_error(f"Lecture des styles MLeader impossible : {err}")
-    return jsonify(sorted(set(styles)))
-
-
-COORDINATE_LABELS = {}
+    return jsonify(cad_proxy("cad/fetch_mleader_styles", {}, error_prefix="Lecture des styles MLeader impossible"))
 
 
 @app.route('/api/start_coordinate_labeling', methods=['GET', 'POST'])
 def api_start_coordinate_labeling():
     req_data = request.json or {}
-    coords = req_data.get("coords") or []
-    if not coords:
-        return api_error("Aucune coordonnée pour l'étiquetage.", 400)
-    COORDINATE_LABELS.clear()
-    handles = []
-    try:
-        with autocad_document() as doc:
-            import pythoncom
-            import win32com.client
-
-            def v_pt(x, y, z=0.0):
-                return win32com.client.VARIANT(
-                    pythoncom.VT_ARRAY | pythoncom.VT_R8, [float(x), float(y), float(z)]
-                )
-
-            for item in coords:
-                x, y, z = float(item.get("x", 0.0)), float(item.get("y", 0.0)), float(item.get("z", 0.0))
-                label = f"{x:.2f} / {y:.2f}"
-                text = doc.ModelSpace.AddMText(v_pt(x, y, z), 0.0, label)
-                handle = str(text.Handle)
-                handles.append(handle)
-                COORDINATE_LABELS[handle] = {"x": x, "y": y, "z": z}
-    except Exception as err:
-        return api_error(f"Étiquetage des coordonnées impossible : {err}")
-    return jsonify({"success": True, "handles": handles})
+    return jsonify(cad_proxy("cad/start_coordinate_labeling", req_data, error_prefix="Étiquetage des coordonnées impossible"))
 
 
 @app.route('/api/update_label_live', methods=['GET', 'POST'])
 def api_update_label_live():
     req_data = request.json or {}
-    handle = str(req_data.get("handle") or "").strip()
-    if not handle or handle not in COORDINATE_LABELS:
-        return api_error("Étiquette suivie introuvable.", 404)
+    return jsonify(cad_proxy("cad/update_label_live", req_data, error_prefix="Mise à jour de l'étiquette impossible"))
+
+
+@app.route('/api/get_block_label_set', methods=['POST'])
+def api_get_block_label_set():
+    req_data = request.json or {}
+    return jsonify(cad_proxy("cad/get_block_label_set", req_data, error_prefix="Lecture des libellés de blocs impossible"))
+
+
+@app.route('/api/create_block_labels', methods=['POST'])
+def api_create_block_labels():
+    req_data = request.json or {}
+    return jsonify(cad_proxy("cad/create_block_labels", req_data, timeout=120.0, error_prefix="Création des libellés impossible"))
+
+
+@app.route('/api/update_block_labels_live', methods=['POST'])
+def api_update_block_labels_live():
+    req_data = request.json or {}
+    return jsonify(cad_proxy("cad/update_block_labels_live", req_data, timeout=120.0, error_prefix="Mise à jour des libellés impossible"))
+
+
+@app.route('/api/delete_block_label_set', methods=['POST'])
+def api_delete_block_label_set():
+    req_data = request.json or {}
+    return jsonify(cad_proxy("cad/delete_block_label_set", req_data, timeout=120.0, error_prefix="Suppression des libellés impossible"))
+
+
+# =========================================================================
+# BLOCK MANAGER — REAL INSPECTOR, HIGHLIGHT, XLSX EXPORT
+# =========================================================================
+@app.route('/api/get_block_details', methods=['GET', 'POST'])
+def api_get_block_details():
+    req_data = request.json or {}
+    return jsonify(cad_proxy("cad/get_block_details", req_data, error_prefix="Lecture des détails du bloc impossible"))
+
+
+@app.route('/api/zoom_block_instance', methods=['POST'])
+def api_zoom_block_instance():
+    req_data = request.json or {}
+    return jsonify(cad_proxy("cad/zoom_block_instance", req_data, error_prefix="Zoom sur l'occurrence impossible"))
+
+
+@app.route('/api/update_block_instance', methods=['POST'])
+def api_update_block_instance():
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/update_block_instance",
+        req_data,
+        timeout=120.0,
+        error_prefix="Mise à jour de l'occurrence impossible"
+    ))
+
+
+@app.route('/api/update_block_instances', methods=['POST'])
+def api_update_block_instances():
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/update_block_instances",
+        req_data,
+        timeout=180.0,
+        error_prefix="Mise à jour groupée des occurrences impossible"
+    ))
+
+
+@app.route('/api/renumber_block_attributes', methods=['POST'])
+def api_renumber_block_attributes():
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/renumber_block_attributes",
+        req_data,
+        timeout=120.0,
+        error_prefix="Numérotation des attributs impossible"
+    ))
+
+
+@app.route('/api/realign_block_attributes', methods=['POST'])
+def api_realign_block_attributes():
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/realign_block_attributes",
+        req_data,
+        timeout=120.0,
+        error_prefix="Réalignement des attributs impossible"
+    ))
+
+
+@app.route('/api/color_block_instance', methods=['POST'])
+def api_color_block_instance():
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/color_block_instance",
+        req_data,
+        error_prefix="Coloration de l'occurrence impossible"
+    ))
+
+
+@app.route('/api/highlight_blocks', methods=['GET', 'POST'])
+def api_highlight_blocks():
+    req_data = request.json or {}
+    return jsonify(cad_proxy("cad/highlight_blocks", req_data, timeout=120.0, error_prefix="Surlignage des blocs impossible"))
+
+
+@app.route('/api/clear_block_highlights', methods=['GET', 'POST'])
+def api_clear_block_highlights():
+    req_data = request.json or {}
+    return jsonify(cad_proxy("cad/clear_block_highlights", req_data, error_prefix="Effacement des cadres impossible"))
+
+
+@app.route('/api/choose_save_path', methods=['GET', 'POST'])
+def api_choose_save_path():
+    """ Native Windows 'Save as' dialog. Cancellation is explicit, never a fallback. """
+    req_data = request.json or {}
+    default_name = str(req_data.get("defaultName") or "export.xlsx")
+    if not default_name.lower().endswith(".xlsx"):
+        default_name += ".xlsx"
+    initial_dir = str(req_data.get("initialDir") or "").strip()
+    if initial_dir and not os.path.isdir(initial_dir):
+        return api_error(f"Dossier initial introuvable : {initial_dir}", 400)
+
     try:
-        with autocad_document() as doc:
-            obj = doc.HandleToObject(handle)
-            point = COORDINATE_LABELS[handle]
-            obj.TextString = f"{float(point['x']):.2f} / {float(point['y']):.2f}"
-            obj.Update()
+        import win32con
+        import win32gui
+
+        flags = (
+            win32con.OFN_EXPLORER
+            | win32con.OFN_OVERWRITEPROMPT
+            | win32con.OFN_PATHMUSTEXIST
+            | win32con.OFN_HIDEREADONLY
+            | win32con.OFN_NOCHANGEDIR
+        )
+        try:
+            chosen, _custom_filter, _flags = win32gui.GetSaveFileNameW(
+                InitialDir=initial_dir,
+                Flags=flags,
+                File=default_name,
+                DefExt="xlsx",
+                Title=str(req_data.get("title") or "Enregistrer le classeur"),
+                Filter="Classeur Excel (*.xlsx)\0*.xlsx\0",
+                FilterIndex=1,
+            )
+        except Exception as err:
+            # pywin32 reports a cancelled common dialog as error(0, ...).
+            args = getattr(err, "args", ())
+            if len(args) >= 2 and args[0] == 0 and args[1] == "GetSaveFileNameW":
+                return jsonify({"success": True, "cancelled": True, "path": None})
+            raise
     except Exception as err:
-        return api_error(f"Mise à jour de l'étiquette impossible : {err}")
-    return jsonify({"success": True})
+        return api_error(f"Boîte d'enregistrement indisponible : {err}")
+
+    if not chosen:
+        return jsonify({"success": True, "cancelled": True, "path": None})
+    chosen = str(chosen)
+    if not chosen.lower().endswith(".xlsx"):
+        chosen += ".xlsx"
+    return jsonify({"success": True, "cancelled": False, "path": os.path.abspath(chosen)})
+
+
+@app.route('/api/export_blocks_xlsx', methods=['GET', 'POST'])
+def api_export_blocks_xlsx():
+    """ Writes the real block inventory to an explicitly chosen .xlsx file. """
+    req_data = request.json or {}
+    rows = req_data.get("rows") or []
+    save_path = str(req_data.get("savePath") or "").strip()
+    if not isinstance(rows, list):
+        return api_error("Données d'export invalides.", 400)
+    if not save_path:
+        return api_error("Aucun emplacement d'enregistrement fourni.", 400)
+    if not save_path.lower().endswith(".xlsx"):
+        return api_error("Le fichier doit porter l'extension .xlsx.", 400)
+    parent = os.path.dirname(os.path.abspath(save_path))
+    if not os.path.isdir(parent):
+        return api_error(f"Dossier d'enregistrement introuvable : {parent}", 400)
+
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Font
+
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "Blocs"
+        headers = ["Nom du bloc", "Type", "Instances", "Utilisé", "XRef", "Chemin"]
+        sheet.append(headers)
+        for cell in sheet[1]:
+            cell.font = Font(bold=True)
+
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            sheet.append([
+                str(row.get("name") or ""),
+                str(row.get("type") or ""),
+                row.get("count", 0),
+                "Oui" if row.get("isUsed") else "Non",
+                "Oui" if row.get("isXRef") else "Non",
+                str(row.get("path") or ""),
+            ])
+
+        summary = workbook.create_sheet("Résumé")
+        summary.append(["Dessin", str(req_data.get("activeFile") or "")])
+        summary.append(["Blocs exportés", len(rows)])
+        summary.append(["Instances", sum(int(r.get("count") or 0) for r in rows if isinstance(r, dict))])
+        summary.append(["Dynamiques", sum(1 for r in rows if isinstance(r, dict) and r.get("type") == "Dynamic")])
+        summary.append(["XRef", sum(1 for r in rows if isinstance(r, dict) and r.get("isXRef"))])
+        for cell in summary["A"]:
+            cell.font = Font(bold=True)
+
+        workbook.save(save_path)
+        return jsonify({"success": True, "path": save_path, "rows": len(rows)})
+    except Exception as err:
+        return api_error(f"Export XLSX impossible : {err}")
+
+
+@app.route('/api/export_block_instances_xlsx', methods=['POST'])
+def api_export_block_instances_xlsx():
+    req_data = request.json or {}
+    rows = req_data.get("rows") or []
+    block_name = str(req_data.get("blockName") or "").strip()
+    save_path = str(req_data.get("savePath") or "").strip()
+    if not isinstance(rows, list) or not block_name:
+        return api_error("Type de bloc ou données d'export invalides.", 400)
+    if not save_path or not save_path.lower().endswith(".xlsx"):
+        return api_error("Choisissez un emplacement de fichier .xlsx.", 400)
+    parent = os.path.dirname(os.path.abspath(save_path))
+    if not os.path.isdir(parent):
+        return api_error(f"Dossier d'enregistrement introuvable : {parent}", 400)
+
+    def safe_excel_text(value):
+        text = str(value or "")
+        return f"'{text}" if text.startswith(("=", "+", "-", "@")) else text
+
+    try:
+        from openpyxl import Workbook
+        from openpyxl.styles import Font, PatternFill
+
+        headers = [
+            "Handle", "Calque", "X", "Y", "Z", "Rotation (degrés)",
+            "Échelle X", "Échelle Y", "Échelle Z",
+        ]
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "Occurrences"
+        sheet.append(headers)
+        for cell in sheet[1]:
+            cell.font = Font(bold=True, color="FFFFFF")
+            cell.fill = PatternFill("solid", fgColor="0F766E")
+
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            sheet.append([
+                safe_excel_text(row.get("handle")),
+                safe_excel_text(row.get("layer")),
+                row.get("x", 0),
+                row.get("y", 0),
+                row.get("z", 0),
+                float(row.get("rotation") or 0) * 180 / 3.141592653589793,
+                row.get("scaleX", 1),
+                row.get("scaleY", 1),
+                row.get("scaleZ", 1),
+            ])
+
+        sheet.freeze_panes = "A2"
+        sheet.auto_filter.ref = sheet.dimensions
+        for column in sheet.columns:
+            column_letter = column[0].column_letter
+            sheet.column_dimensions[column_letter].width = min(
+                max(max(len(str(cell.value or "")) for cell in column) + 2, 12),
+                40,
+            )
+
+        summary = workbook.create_sheet("Résumé")
+        summary.append(["Dessin", safe_excel_text(req_data.get("activeFile"))])
+        summary.append(["Bloc", safe_excel_text(block_name)])
+        summary.append(["Occurrences exportées", sum(1 for row in rows if isinstance(row, dict))])
+        for cell in summary["A"]:
+            cell.font = Font(bold=True)
+
+        workbook.save(save_path)
+        return jsonify({"success": True, "path": save_path, "rows": len(rows)})
+    except Exception as err:
+        return api_error(f"Export des occurrences impossible : {err}")
+
+
+@app.route('/api/export_counter_xlsx', methods=['GET', 'POST'])
+def api_export_counter_xlsx():
+    """ Builds the Block Counter workbook and returns it as a downloadable file. """
+    req_data = request.json or {}
+    rows = req_data.get("rows") or []
+    if not isinstance(rows, list):
+        return api_error("Données de comptage invalides.", 400)
+
+    try:
+        from io import BytesIO
+        from openpyxl import Workbook
+        from openpyxl.styles import Font
+        from openpyxl.utils import get_column_letter
+
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "Comptage"
+        sheet.append(["Nom du bloc", "Quantité", "Type"])
+        for cell in sheet[1]:
+            cell.font = Font(bold=True)
+
+        total = 0
+        dynamic_count = 0
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            name = str(row.get("name") or "").strip()
+            if not name:
+                continue
+            try:
+                count = int(row.get("count") or 0)
+            except (TypeError, ValueError):
+                count = 0
+            block_type = "Dynamic" if row.get("type") == "Dynamic" else "Static"
+            sheet.append([name, count, block_type])
+            total += count
+            if block_type == "Dynamic":
+                dynamic_count += 1
+
+        sheet.freeze_panes = "A2"
+        sheet.auto_filter.ref = f"A1:C{sheet.max_row}"
+        for index, width in enumerate([60, 14, 16], start=1):
+            sheet.column_dimensions[get_column_letter(index)].width = width
+
+        summary = workbook.create_sheet("Résumé")
+        summary.append(["Dessin", str(req_data.get("activeFile") or "")])
+        summary.append(["Blocs exportés", sheet.max_row - 1])
+        summary.append(["Instances", total])
+        summary.append(["Dynamiques", dynamic_count])
+        summary.append(["Statiques", sheet.max_row - 1 - dynamic_count])
+        for cell in summary["A"]:
+            cell.font = Font(bold=True)
+
+        output = BytesIO()
+        workbook.save(output)
+        output.seek(0)
+        safe_name = os.path.splitext(os.path.basename(
+            str(req_data.get("activeFile") or "blocs")
+        ))[0]
+        safe_name = "".join(char if char.isalnum() or char in "-_" else "_" for char in safe_name)[:60]
+        return send_file(
+            output,
+            mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            as_attachment=True,
+            download_name=f"{safe_name or 'blocs'}_comptage_blocs.xlsx",
+        )
+    except Exception as err:
+        return api_error(f"Export XLSX du comptage impossible : {err}")
 
 
 # =========================================================================
@@ -2446,33 +2056,30 @@ def serve_react_app(path):
 # =========================================================================
 def main():
     print_banner()
-    if not HAS_FLASK:
-        print(" [!] Execution stopped: Flask framework was not found. Please install dependencies.")
-        print("     COMMAND: pip install Flask flask-cors")
-        sys.exit(1)
         
     print(" [*] Server listening on: http://127.0.0.1:5000")
-    print(" [*] Connection test URL: http://127.0.0.1:5000/api/health")
+    print(f" [*] CAD Plugin Endpoint : {DEFAULT_CAD_PLUGIN_URL}")
+    print(" [*] Connection test URL : http://127.0.0.1:5000/api/health")
     print(" [*] Watchdog Status URL : http://127.0.0.1:5000/api/watchdog")
     print("     ---------------------------------------------------------")
     print("     Vite frontend proxies /api to this server during development.")
-    print("     Ready for direct Windows CAD COM execution.")
+    print("     CAD execution is delegated to the in-process .NET plugin.")
     print("     ---------------------------------------------------------")
-    
-    # Attempt to host using Waitress WSGI server for rock-solid stability on Windows
+
+    host = os.environ.get("KJL_HOST", "127.0.0.1")
+
     try:
         from waitress import serve
         has_waitress = True
     except ImportError:
         has_waitress = False
-        
+
     if has_waitress:
         print(" [*] Launching via production-ready Waitress WSGI Server (reloader-free)...")
-        serve(app, host="0.0.0.0", port=5000, threads=6)
+        serve(app, host=host, port=5000, threads=16)
     else:
         print(" [!] Waitress package is missing. Falling back to default Flask dev runner.")
-        # Run server locally on standard port 5000
-        app.run(host="0.0.0.0", port=5000, debug=False)
+        app.run(host=host, port=5000, debug=False)
 
 if __name__ == '__main__':
     main()

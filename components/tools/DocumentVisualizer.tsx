@@ -496,10 +496,10 @@ const DocumentVisualizer: React.FC<DocumentVisualizerProps> = ({
                           return (
                             <ResponsiveContainer width="100%" height="100%">
                               <BarChart data={excelData}>
-                                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                                <CartesianGrid strokeDasharray="3 3" stroke="var(--border-color)" />
                                 <XAxis dataKey={categoryKey} stroke="#64748b" tick={{ fontSize: 9 }} />
                                 <YAxis stroke="#64748b" tick={{ fontSize: 9 }} />
-                                <Tooltip contentStyle={{ background: '#0f172a', border: '1px solid #1e293b' }} />
+                                <Tooltip contentStyle={{ background: 'var(--bg-card)', border: '1px solid var(--border-color)', color: 'var(--text-primary)' }} />
                                 <Bar dataKey={numericKey} fill="#10b981" radius={[4, 4, 0, 0]} name={numericKey} />
                               </BarChart>
                             </ResponsiveContainer>
@@ -683,7 +683,7 @@ const DocumentVisualizer: React.FC<DocumentVisualizerProps> = ({
                 </div>
 
                 {/* Inspect Canvas Image viewport */}
-                <div className="flex-grow flex items-center justify-center border border-slate-300/40 bg-slate-950 rounded-2xl overflow-hidden max-h-[460px] w-full min-h-[300px] relative shadow-inner">
+                <div className="flex-grow flex items-center justify-center border border-slate-300/40 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 rounded-2xl overflow-hidden max-h-[460px] w-full min-h-[300px] relative shadow-inner">
                   
                   <div 
                     className="transition-all duration-100 ease-out flex items-center justify-center"
@@ -700,9 +700,9 @@ const DocumentVisualizer: React.FC<DocumentVisualizerProps> = ({
                   </div>
 
                   {/* Color Pipette HUD Overlay */}
-                  <div className="absolute top-4 left-4 bg-slate-900/90 backdrop-blur-md rounded-xl border border-slate-800 p-3 flex flex-col gap-1.5 text-[9px] text-left">
-                    <span className="font-black text-slate-400 uppercase tracking-widest block">PIPETTE COULEUR CAD</span>
-                    <div className="flex items-center gap-2 font-mono font-black text-slate-200 uppercase">
+                  <div className="absolute top-4 left-4 bg-white/95 dark:bg-slate-900/90 backdrop-blur-md rounded-xl border border-slate-200 dark:border-slate-800 p-3 flex flex-col gap-1.5 text-[9px] text-left">
+                    <span className="font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest block">PIPETTE COULEUR CAD</span>
+                    <div className="flex items-center gap-2 font-mono font-black text-slate-800 dark:text-slate-200 uppercase">
                       <div className="w-5 h-5 rounded border border-white/20 shadow-sm" style={{ backgroundColor: imgCursorColor.hex }} />
                       <div className="space-y-0.2 select-all">
                         <div>HEXA : {imgCursorColor.hex}</div>
@@ -711,7 +711,7 @@ const DocumentVisualizer: React.FC<DocumentVisualizerProps> = ({
                     </div>
                   </div>
 
-                  <span className="absolute bottom-4 text-[9px] font-black text-slate-500 bg-slate-900/80 p-1.5 rounded-lg border border-slate-800 tracking-wider">IMAGE RÉELLE : {imageDataUrl ? 'chargée depuis le disque local' : 'en attente de lecture'}</span>
+                  <span className="absolute bottom-4 text-[9px] font-black text-slate-600 dark:text-slate-400 bg-white/95 dark:bg-slate-900/80 p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 tracking-wider">IMAGE RÉELLE : {imageDataUrl ? 'chargée depuis le disque local' : 'en attente de lecture'}</span>
 
                 </div>
 

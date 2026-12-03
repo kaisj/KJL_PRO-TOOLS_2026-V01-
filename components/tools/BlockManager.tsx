@@ -3,11 +3,15 @@ import {
   Package, Download, Edit3, Trash2, FolderSync, Box, Search, Filter, RefreshCw, Loader2, 
   X, CheckCircle2, AlertTriangle, FileDown, ChevronRight, Info, Layers, Settings2, 
   CheckSquare, Square, Copy, Zap, LayoutGrid, List, ArrowUpDown, ChevronUp, ChevronDown, 
-  ExternalLink, MousePointer2, Paintbrush, FileText, Crosshair, Sliders, FolderOpen, Database
+  ExternalLink, MousePointer2, Paintbrush, FileText, Crosshair, Sliders, FolderOpen, Database, Tag
 } from 'lucide-react';
 import { CADService, CADHeartbeat } from '../../bridge';
+import { aciHex } from '../../utils/blockHighlightColors';
 import { Tooltip } from '../Tooltip';
 import { useToast } from '../ToastContext';
+import { readCachedJSON, writeCachedJSON, pruneOversizedCache } from '../../utils/localCache';
+import BlockLabelerPanel from './BlockLabelerPanel';
+import BlockInstanceEditor from './BlockInstanceEditor';
 
 interface BlockDefinition {
   name: string;
@@ -17,6 +21,11 @@ interface BlockDefinition {
   isXRef: boolean;
   path: string;
 }
+
+type BlockSortKey = 'name' | 'type' | 'count' | 'isUsed' | 'insertionPoint' | 'path';
+type BlockSortDirection = 'asc' | 'desc';
+
+const BLOCKS_PAGE_SIZE = 60;
 
 // Custom high-density CAD vectors specific to block taxonomy
 const getBlockPreviewSVGPath = (nameStr: string) => {
@@ -150,14 +159,39 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
   const [loading, setLoading] = useState(false);
   const [isConnected, setIsConnected] = useState(CADHeartbeat.getState().connected);
 
-  useEffect(() => CADHeartbeat.subscribe((state) => setIsConnected(state.connected)), []);
+  useEffect(() => {
+    const unsubscribe = CADHeartbeat.subscribe((state) => setIsConnected(state.connected));
+    return () => {
+      unsubscribe();
+      stopDefsProgressPolling();
+    };
+  }, []);
 
   const formatCoord = (value?: number) =>
     typeof value === 'number' && Number.isFinite(value) ? value.toFixed(2) : '—';
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
+  const [currentPage, setCurrentPage] = useState(0);
   const [searchQuery, setSearchQuery] = useState('');
+  const [sortConfig, setSortConfig] = useState<{ key: BlockSortKey; direction: BlockSortDirection }>({
+    key: 'name',
+    direction: 'asc'
+  });
+  const [definitionsReady, setDefinitionsReady] = useState(false);
+  const [definitionsFile, setDefinitionsFile] = useState('');
+  const [insertionPointsReady, setInsertionPointsReady] = useState(false);
   const [selectedBlockNames, setSelectedBlockNames] = useState<string[]>([]);
+  const [labelTargetName, setLabelTargetName] = useState<string | null>(null);
   const [exportPath, setExportPath] = useState('C:/KJL_Library/Blocks/');
+  const [defsProgress, setDefsProgress] = useState({ running: false, phase: '', processed: 0, total: 0, elapsedMs: 0 });
+  const defsTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const defsStartedAt = useRef<number>(0);
+  const [blockDetails, setBlockDetails] = useState<any>(null);
+  const [detailsLoading, setDetailsLoading] = useState(false);
+  const [instanceEditorBlock, setInstanceEditorBlock] = useState<string | null>(null);
+  const [highlightInfo, setHighlightInfo] = useState<any>(null);
+  const [purgeCandidates, setPurgeCandidates] = useState<string[]>([]);
+  const [selectedPurgeNames, setSelectedPurgeNames] = useState<string[]>([]);
+  const [renamePreview, setRenamePreview] = useState<Array<{ oldName: string; newName: string }> | null>(null);
 
   // Custom added enhancement state controllers
   const [sidebarTab, setSidebarTab] = useState<'wblock' | 'rename' | 'inspector'>('inspector');
@@ -170,88 +204,279 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
   const [renameCase, setRenameCase] = useState<'keep' | 'upper' | 'lower'>('keep');
 
   // Inspector and Coordinates persistence state
+  type Point = { x: number; y: number; z: number };
   const [activeBlockName, setActiveBlockName] = useState<string | null>(null);
-  const [insertionPoints, setInsertionPoints] = useState<Record<string, { x: number; y: number; z: number }>>({});
+  // Live coordinates come from AutoCAD; only user-edited values are persisted.
+  const [insertionPoints, setInsertionPoints] = useState<Record<string, Point>>({});
+  const [localInsertionOverrides, setLocalInsertionOverrides] = useState<Record<string, Point>>({});
+  const cacheWarningShown = useRef(false);
   const [stepSize, setStepSize] = useState<number>(1.0);
+
+  const updateInsertionPoint = (name: string, point: Point) => {
+    setInsertionPoints(prev => ({ ...prev, [name]: point }));
+    setLocalInsertionOverrides(prev => ({ ...prev, [name]: point }));
+  };
 
   const cacheKeyDefs = useMemo(() => `kjl_opt_block_defs_${activeFile || 'default'}`, [activeFile]);
   const cacheKeyInsertions = useMemo(() => `kjl_opt_block_insertions_${activeFile || 'default'}`, [activeFile]);
 
+  const stopDefsProgressPolling = () => {
+    if (defsTimer.current) {
+      clearInterval(defsTimer.current);
+      defsTimer.current = null;
+    }
+  };
+
   const fetchBlocks = async (forceFresh = false) => {
+    stopDefsProgressPolling();
+    setDefinitionsReady(false);
+    setDefinitionsFile('');
+    setInsertionPointsReady(false);
+    if (!activeFile) {
+      setBlocks([]);
+      setLoading(false);
+      setDefsProgress({ running: false, phase: '', processed: 0, total: 0, elapsedMs: 0 });
+      return;
+    }
     setLoading(true);
     if (!forceFresh) {
-      const cached = localStorage.getItem(cacheKeyDefs);
-      if (cached) {
-        try {
-          const parsed = JSON.parse(cached);
-          setBlocks(parsed);
-          setLoading(false);
-          addToast(`Base de définitions de [${activeFile || 'default'}] chargée !`, "info");
-          return;
-        } catch (e) {
-          console.error("Cache read error", e);
-        }
+      const cached = readCachedJSON<BlockDefinition[]>(cacheKeyDefs);
+      if (Array.isArray(cached) && cached.length > 0) {
+        setBlocks(cached);
+        setDefinitionsFile(activeFile);
+        setDefinitionsReady(true);
+        setLoading(false);
+        addToast(`Base de définitions de [${activeFile || 'default'}] chargée du cache local.`, "info");
+        return;
       }
     }
+
+    defsStartedAt.current = performance.now();
+    setDefsProgress({ running: true, phase: 'connexion', processed: 0, total: 0, elapsedMs: 0 });
+    defsTimer.current = setInterval(() => {
+      setDefsProgress(prev => ({
+        ...prev,
+        elapsedMs: Math.round(performance.now() - defsStartedAt.current)
+      }));
+      CADService.getDefinitionScanStatus()
+        .then((status: any) => {
+          if (status && typeof status.processed === 'number') {
+            setDefsProgress(prev => ({
+              ...prev,
+              running: !!status.running,
+              phase: status.phase || prev.phase,
+              processed: status.processed,
+              total: status.total || 0
+            }));
+          }
+        })
+        .catch(() => { /* progression best-effort; the scan result carries errors */ });
+    }, 1000);
 
     try {
       const data = await CADService.scanBlockDefinitions();
       if (Array.isArray(data)) {
         setBlocks(data);
-        localStorage.setItem(cacheKeyDefs, JSON.stringify(data));
-        if (forceFresh) {
-          addToast(`[${activeFile || 'Dessin'}] Base de définitions CAO rafraîchie : ${data.length} blocs trouvés.`, "success");
+        setDefinitionsFile(activeFile);
+        setDefinitionsReady(true);
+        const write = writeCachedJSON(cacheKeyDefs, data);
+        if (!write.ok) {
+          addToast(`Cache des définitions non enregistré : ${write.error}`, "error");
         }
+        addToast(`[${activeFile || 'Dessin'}] ${data.length} définitions réelles lues depuis AutoCAD.`, "success");
       } else {
         addToast(`Échec de la récupération des définitions : ${data?.error || 'réponse inattendue'}`, "error");
       }
     }
     catch (e: any) {
       console.error(e);
+      setDefinitionsFile('');
+      setDefinitionsReady(false);
       addToast(`Échec de la récupération des définitions de blocs : ${e?.message || String(e)}`, "error");
     }
-    finally { 
-      setLoading(false); 
+    finally {
+      stopDefsProgressPolling();
+      setDefsProgress(prev => ({ ...prev, running: false }));
+      setLoading(false);
     }
   };
 
-  useEffect(() => { 
-    fetchBlocks(); 
+  const invalidateDefinitions = () => {
+    stopDefsProgressPolling();
+    setBlocks([]);
+    setDefinitionsFile('');
+    setDefinitionsReady(false);
+    setInsertionPointsReady(false);
+    setSelectedBlockNames([]);
+    setActiveBlockName(null);
+    setBlockDetails(null);
+    setInsertionPoints({});
+    setPurgeCandidates([]);
+    setSelectedPurgeNames([]);
+  };
+
+  useEffect(() => {
+    invalidateDefinitions();
+    setInstanceEditorBlock(null);
+    setLoading(false);
+    setDefsProgress({ running: false, phase: '', processed: 0, total: 0, elapsedMs: 0 });
   }, [activeFile, cacheKeyDefs]);
 
   // Read real insertion points from AutoCAD; only locally edited values override them.
   useEffect(() => {
     let alive = true;
+    // Free space from legacy caches that stored the whole CAD insertion set.
+    for (const key of pruneOversizedCache()) {
+      console.warn(`[BlockManager] ancien cache volumineux supprimé : ${key}`);
+    }
+    const savedOverrides = readCachedJSON<Record<string, Point>>(cacheKeyInsertions) || {};
+    setLocalInsertionOverrides(savedOverrides);
+
+    if (!activeFile || !definitionsReady || definitionsFile !== activeFile) {
+      setInsertionPoints({ ...savedOverrides });
+      setInsertionPointsReady(false);
+      return () => { alive = false; };
+    }
+
     CADService.getBlockInsertionPoints()
       .then((points: any) => {
         if (!alive || !points || points.error || typeof points !== 'object') return;
-        let saved: Record<string, { x: number; y: number; z: number }> = {};
-        try {
-          saved = JSON.parse(localStorage.getItem(cacheKeyInsertions) || '{}') || {};
-        } catch {
-          saved = {};
-        }
-        setInsertionPoints({ ...points, ...saved });
+        setInsertionPoints({ ...points, ...savedOverrides });
       })
       .catch((err: any) => {
         console.error(err);
+      })
+      .finally(() => {
+        if (alive) setInsertionPointsReady(true);
       });
 
+    return () => { alive = false; };
+  }, [activeFile, cacheKeyInsertions, definitionsFile, definitionsReady]);
+
+  useEffect(() => {
     const firstBlock = blocks[0]?.name;
     if (firstBlock && !activeBlockName) setActiveBlockName(firstBlock);
-    return () => { alive = false; };
-  }, [blocks, cacheKeyInsertions]);
+  }, [blocks, activeBlockName]);
 
-  // Automatically save insertion points whenever they change
+  // Persist ONLY local edits — never the full AutoCAD insertion dataset.
   useEffect(() => {
-    if (Object.keys(insertionPoints).length > 0) {
-      localStorage.setItem(cacheKeyInsertions, JSON.stringify(insertionPoints));
+    if (Object.keys(localInsertionOverrides).length === 0) return;
+    const write = writeCachedJSON(cacheKeyInsertions, localInsertionOverrides);
+    if (!write.ok && !cacheWarningShown.current) {
+      cacheWarningShown.current = true;
+      addToast(`Coordonnées locales non sauvegardées : ${write.error}`, "error");
     }
-  }, [insertionPoints, cacheKeyInsertions]);
+  }, [localInsertionOverrides, cacheKeyInsertions, addToast]);
+
+  // Real AutoCAD inspector data for the active definition (attributes, dynamic
+  // properties, every instance). Never derived from the schematic icon.
+  useEffect(() => {
+    let alive = true;
+    if (
+      !activeFile ||
+      !definitionsReady ||
+      definitionsFile !== activeFile ||
+      !insertionPointsReady ||
+      !activeBlockName ||
+      !blocks.some((block) => block.name === activeBlockName)
+    ) {
+      setBlockDetails(null);
+      return;
+    }
+    setDetailsLoading(true);
+    CADService.getBlockDetails(activeBlockName, 5000, activeFile)
+      .then((details: any) => {
+        if (!alive) return;
+        setBlockDetails(details?.success ? details : null);
+      })
+      .catch((err: any) => {
+        if (!alive) return;
+        console.error(err);
+        setBlockDetails(null);
+      })
+      .finally(() => {
+        if (alive) setDetailsLoading(false);
+      });
+    return () => { alive = false; };
+  }, [activeFile, activeBlockName, blocks, definitionsFile, definitionsReady, insertionPointsReady]);
 
   const filteredBlocks = useMemo(() => {
-    return (blocks || []).filter(b => b.name.toLowerCase().includes(searchQuery.toLowerCase()));
-  }, [blocks, searchQuery]);
+    const result = (blocks || []).filter(b => b.name.toLowerCase().includes(searchQuery.toLowerCase()));
+    result.sort((left, right) => {
+      let comparison = 0;
+      switch (sortConfig.key) {
+        case 'name':
+          comparison = left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: 'base' });
+          break;
+        case 'type':
+          comparison = left.type.localeCompare(right.type);
+          break;
+        case 'count':
+          comparison = left.count - right.count;
+          break;
+        case 'isUsed':
+          comparison = Number(left.isUsed) - Number(right.isUsed);
+          break;
+        case 'insertionPoint': {
+          const leftPoint = insertionPoints[left.name] || { x: 0, y: 0, z: 0 };
+          const rightPoint = insertionPoints[right.name] || { x: 0, y: 0, z: 0 };
+          comparison = leftPoint.x - rightPoint.x || leftPoint.y - rightPoint.y;
+          break;
+        }
+        case 'path':
+          comparison = left.path.localeCompare(right.path, undefined, { numeric: true, sensitivity: 'base' });
+          break;
+      }
+
+      if (comparison === 0) {
+        comparison = left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: 'base' });
+      }
+      return sortConfig.direction === 'asc' ? comparison : -comparison;
+    });
+    return result;
+  }, [blocks, searchQuery, sortConfig, insertionPoints]);
+
+  const pageCount = Math.max(1, Math.ceil(filteredBlocks.length / BLOCKS_PAGE_SIZE));
+  const currentPageIndex = Math.min(currentPage, pageCount - 1);
+  const visibleBlocks = useMemo(
+    () => filteredBlocks.slice(
+      currentPageIndex * BLOCKS_PAGE_SIZE,
+      (currentPageIndex + 1) * BLOCKS_PAGE_SIZE
+    ),
+    [filteredBlocks, currentPageIndex]
+  );
+  const selectedBlockNameSet = useMemo(() => new Set(selectedBlockNames), [selectedBlockNames]);
+
+  const toggleSort = (key: BlockSortKey) => {
+    setSortConfig((current) => ({
+      key,
+      direction: current.key === key && current.direction === 'asc' ? 'desc' : 'asc'
+    }));
+  };
+
+  const renderSortHeader = (key: BlockSortKey, label: string, alignment = '') => (
+    <th
+      scope="col"
+      aria-sort={sortConfig.key === key ? (sortConfig.direction === 'asc' ? 'ascending' : 'descending') : 'none'}
+      className={`px-6 py-4 border-b border-slate-100 dark:border-slate-800 ${alignment}`}
+    >
+      <button
+        type="button"
+        onClick={() => toggleSort(key)}
+        className="inline-flex items-center gap-1.5 hover:text-emerald-500 transition-colors"
+        aria-label={`Trier par ${label}`}
+      >
+        {label}
+        {sortConfig.key === key
+          ? sortConfig.direction === 'asc' ? <ChevronUp size={12} /> : <ChevronDown size={12} />
+          : <ArrowUpDown size={12} />}
+      </button>
+    </th>
+  );
+
+  useEffect(() => {
+    setCurrentPage(0);
+  }, [activeFile, searchQuery, viewMode]);
 
   const toggleSelect = (name: string) => {
     setSelectedBlockNames(prev => prev.includes(name) ? prev.filter(n => n !== name) : [...prev, name]);
@@ -284,31 +509,163 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     }
   };
 
-  const handlePurgeUnused = async () => {
-    setLoading(true);
-    try {
-      const res = await CADService.purgeUnusedBlocks();
-      if (res && res.success) {
-        addToast(`Purge des blocs inutilisés terminée : ${res.purgedCount || 0} blocs supprimés !`, "success");
-        fetchBlocks();
-      }
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const handleExportBlocks = async () => {
     if (selectedBlockNames.length === 0) return;
     setLoading(true);
     try {
       const res = await CADService.batchExportWBlocks(selectedBlockNames, exportPath, {});
       if (res && res.success) {
-        addToast(`${selectedBlockNames.length} blocs exportés avec succès vers ${exportPath}`, "success");
+        addToast(`${res.exported?.length || 0} blocs exportés vers ${res.exportDir || exportPath}`, "success");
+      } else {
+        addToast(`Export partiel ou impossible : ${res?.error || 'réponse inattendue'}`, "error");
       }
-    } catch (e) {
-      console.error(e);
+    } catch (e: any) {
+      addToast(`Export WBLOCK impossible : ${e?.message || String(e)}`, "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleHighlightSelected = async () => {
+    if (selectedBlockNames.length === 0) {
+      addToast("Sélectionnez d'abord les blocs à encadrer.", "error");
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await CADService.highlightBlocks(selectedBlockNames, {
+        expectedDocument: activeFile
+      });
+      if (res?.success) {
+        setHighlightInfo(res);
+        const partial = res.skipped > 0 || res.truncated;
+        const matched = Number(res.matched) || 0;
+        addToast(
+          `${res.framed} cadre(s) créé(s) pour ${matched} occurrence(s) de ${selectedBlockNames.length} type(s)` +
+            (partial ? ` · ${res.skipped} ignorée(s)${res.truncated ? ' · limite atteinte' : ''}.` : '.'),
+          partial ? "error" : "success"
+        );
+        if (res.fallbackFrames > 0) {
+          addToast(
+            `${res.fallbackFrames} cadre(s) ont été ajustés car les étendues sont dégénérées ou indisponibles.`,
+            "info"
+          );
+        }
+        if (partial && Array.isArray(res.errors) && res.errors[0]) {
+          addToast(`Détail du premier problème : ${res.errors[0]}`, "info");
+        }
+        if (res.unmanagedExisting > 0) {
+          addToast(
+            `${res.unmanagedExisting} ancienne(s) entité(s) non identifiée(s) sur le calque ont été préservées.`,
+            "info"
+          );
+        }
+      } else {
+        addToast(`Surlignage impossible : ${res?.error || 'réponse inattendue'}`, "error");
+      }
+    } catch (e: any) {
+      addToast(`Surlignage impossible : ${e?.message || String(e)}`, "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleClearHighlights = async () => {
+    setLoading(true);
+    try {
+      const res = await CADService.clearBlockHighlights(activeFile);
+      if (!res?.success) {
+        throw new Error(res?.error || 'réponse inattendue du serveur');
+      }
+      setHighlightInfo(null);
+      addToast(`${res?.removed || 0} cadre(s) temporaire(s) effacé(s) dans AutoCAD.`, "info");
+      if (res.unmanaged > 0) {
+        addToast(`${res.unmanaged} entité(s) non marquée(s) sur le calque ont été préservées.`, "info");
+      }
+      if (Array.isArray(res.errors) && res.errors.length > 0) {
+        addToast(`Effacement partiel : ${res.errors[0]}`, "error");
+      }
+    } catch (e: any) {
+      addToast(`Effacement des cadres impossible : ${e?.message || String(e)}`, "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handlePreviewPurge = async () => {
+    setLoading(true);
+    try {
+      const res = await CADService.previewPurgeBlocks();
+      if (res?.success) {
+        setPurgeCandidates(res.names || []);
+        setSelectedPurgeNames([]);
+        addToast(`${res.count} définition(s) réellement inutilisée(s) trouvée(s).`, "info");
+      } else {
+        addToast(`Audit de purge impossible : ${res?.error || 'réponse inattendue'}`, "error");
+      }
+    } catch (e: any) {
+      addToast(`Audit de purge impossible : ${e?.message || String(e)}`, "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const togglePurgeName = (name: string) => {
+    setSelectedPurgeNames(prev =>
+      prev.includes(name) ? prev.filter(n => n !== name) : [...prev, name]
+    );
+  };
+
+  const handlePurgeSelected = async () => {
+    if (selectedPurgeNames.length === 0) {
+      addToast("Cochez au moins un bloc à purger.", "error");
+      return;
+    }
+    if (!window.confirm(`Purger définitivement ${selectedPurgeNames.length} définition(s) dans AutoCAD ?`)) return;
+    setLoading(true);
+    try {
+      const res = await CADService.purgeUnusedBlocks(selectedPurgeNames);
+      if (res?.success) {
+        addToast(`${res.purgedCount} définition(s) purgée(s) et vérifiée(s).`, "success");
+        invalidateDefinitions();
+        addToast("Cliquez sur Scan pour actualiser les définitions.", "info");
+      } else {
+        addToast(`Purge impossible : ${res?.error || 'réponse inattendue'}`, "error");
+      }
+    } catch (e: any) {
+      addToast(`Purge impossible : ${e?.message || String(e)}`, "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleExportXlsx = async () => {
+    const rows = selectedBlockNames.length > 0
+      ? filteredBlocks.filter(b => selectedBlockNames.includes(b.name))
+      : filteredBlocks;
+    if (rows.length === 0) {
+      addToast("Aucun bloc à exporter.", "error");
+      return;
+    }
+    setLoading(true);
+    try {
+      const safeBase = (activeFile || 'blocks').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60);
+      const choice = await CADService.chooseSavePath(
+        `${safeBase}_blocks.xlsx`,
+        "Enregistrer l'inventaire des blocs"
+      );
+      if (choice?.cancelled || !choice?.path) {
+        addToast("Export annulé : aucun fichier enregistré.", "info");
+        return;
+      }
+      const res = await CADService.exportBlocksXlsx(rows, choice.path, activeFile);
+      if (res?.success) {
+        addToast(`Inventaire XLSX enregistré : ${res.path}`, "success");
+      } else {
+        addToast(`Export XLSX impossible : ${res?.error || 'réponse inattendue'}`, "error");
+      }
+    } catch (e: any) {
+      addToast(`Export XLSX impossible : ${e?.message || String(e)}`, "error");
     } finally {
       setLoading(false);
     }
@@ -320,6 +677,40 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     setSidebarTab('inspector');
   };
 
+  const handleOpenInstanceEditor = (name: string) => {
+    if (!activeFile) {
+      addToast('Ouvrez un dessin AutoCAD avant de modifier les occurrences.', 'error');
+      return;
+    }
+    handleSelectBlockCard(name);
+    setInstanceEditorBlock(name);
+  };
+
+  const handleInstanceUpdated = (instance: {
+    handle: string;
+    x: number;
+    y: number;
+    z: number;
+    layer: string;
+    scaleX: number;
+    scaleY: number;
+    scaleZ: number;
+    rotation: number;
+  }) => {
+    setBlockDetails((previous: any) => previous
+      ? {
+        ...previous,
+        instances: previous.instances?.map((item: any) => item.handle === instance.handle ? { ...item, ...instance } : item),
+      }
+      : previous);
+    if (instanceEditorBlock && blockDetails?.instances?.[0]?.handle === instance.handle) {
+      setInsertionPoints((previous) => ({
+        ...previous,
+        [instanceEditorBlock]: { x: instance.x, y: instance.y, z: instance.z },
+      }));
+    }
+  };
+
   const computeRenamed = (name: string) => {
     let next = name;
     if (renameFind) next = next.split(renameFind).join(renameReplace);
@@ -329,27 +720,49 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     return next;
   };
 
+  const renameItems = () => selectedBlockNames
+    .map(oldName => ({ oldName, newName: computeRenamed(oldName) }))
+    .filter(item => item.newName && item.newName !== item.oldName);
+
+  const handlePreviewRename = async () => {
+    const items = renameItems();
+    if (items.length === 0) {
+      addToast("Aucun renommage à prévisualiser.", "error");
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await CADService.batchRenameBlocks(items, true);
+      if (res?.success) {
+        setRenamePreview(res.planned || []);
+        addToast(`${res.count} renommage(s) valide(s), sans collision.`, "info");
+      } else {
+        addToast(`Aperçu impossible : ${res?.error || 'réponse inattendue'}`, "error");
+      }
+    } catch (err: any) {
+      addToast(`Aperçu impossible : ${err?.message || String(err)}`, "error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleBatchRename = async () => {
-    if (selectedBlockNames.length === 0) {
+    const items = renameItems();
+    if (items.length === 0) {
       addToast("Veuillez sélectionner un ou plusieurs blocs à renommer en lot.", "error");
       return;
     }
 
     setLoading(true);
-    let renamed = 0;
     try {
-      for (const oldName of selectedBlockNames) {
-        const newName = computeRenamed(oldName);
-        if (!newName || newName === oldName) continue;
-        const res = await CADService.renameBlock(oldName, newName);
-        if (res?.error || res?.success === false) {
-          throw new Error(res?.error || `AutoCAD a refusé le renommage de ${oldName}`);
-        }
-        renamed += 1;
+      const res = await CADService.batchRenameBlocks(items, false);
+      if (!res?.success) {
+        addToast(`Renommage impossible : ${res?.error || 'réponse inattendue'}`, "error");
+        return;
       }
-      await fetchBlocks(true);
-      setSelectedBlockNames([]);
-      addToast(`${renamed} bloc(s) renommé(s) dans AutoCAD.`, "success");
+      invalidateDefinitions();
+      setRenamePreview(null);
+      addToast(`${res.applied} bloc(s) renommé(s) dans AutoCAD. Cliquez sur Scan pour actualiser les définitions.`, "success");
       setRenamePrefix('');
       setRenameSuffix('');
       setRenameFind('');
@@ -364,13 +777,10 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
   // Modify Insertion point state dynamically
   const handleCoordChange = (axis: 'x' | 'y' | 'z', value: number) => {
     if (!activeBlockName) return;
-    setInsertionPoints(prev => ({
-      ...prev,
-      [activeBlockName]: {
-        ...(prev[activeBlockName] || { x: 0, y: 0, z: 0 }),
-        [axis]: parseFloat(value.toFixed(2)) || 0
-      }
-    }));
+    updateInsertionPoint(activeBlockName, {
+      ...(insertionPoints[activeBlockName] || { x: 0, y: 0, z: 0 }),
+      [axis]: parseFloat(value.toFixed(2)) || 0
+    });
   };
 
   // Increment/Decrement via DPAD controller buttons
@@ -389,14 +799,27 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     else if (preset === 'right') target = { x: 8.00, y: 0.00, z: 0.00 };
     else if (preset === 'offset') target = { x: 5.00, y: 5.00, z: 0.00 };
     
-    setInsertionPoints(prev => ({
-      ...prev,
-      [activeBlockName]: target
-    }));
+    updateInsertionPoint(activeBlockName, target);
   };
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 h-[calc(100vh-160px)] animate-in fade-in duration-500">
+      {instanceEditorBlock && (
+        <BlockInstanceEditor
+          key={`${activeFile}:${instanceEditorBlock}`}
+          blockName={instanceEditorBlock}
+          activeFile={activeFile}
+          onClose={() => setInstanceEditorBlock(null)}
+          onInstanceUpdated={handleInstanceUpdated}
+        />
+      )}
+      {labelTargetName && (
+        <BlockLabelerPanel
+          blockName={labelTargetName}
+          activeFile={activeFile}
+          onClose={() => setLabelTargetName(null)}
+        />
+      )}
       {/* Left Tabbed Workspace Side Controls */}
       <div className="lg:col-span-4 space-y-4 overflow-y-auto pr-2 custom-scrollbar flex flex-col">
         {/* Workspace Action Tabs */}
@@ -442,7 +865,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                 <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
                   <div className="flex items-center gap-2">
                     <Crosshair size={16} className="text-cyan-500 animate-spin" strokeWidth={2.5} />
-                    <span className="text-[10px] font-black text-slate-800 dark:text-slate-100 uppercase tracking-widest">APERÇU SCHÉMATIQUE DU BLOC</span>
+                    <span className="text-[10px] font-black text-slate-800 dark:text-slate-100 uppercase tracking-widest">INSPECTEUR BLOC — DONNÉES CAO RÉELLES</span>
                   </div>
                   <span className="px-2.5 py-0.5 rounded-full text-[8px] font-black bg-cyan-500/10 text-cyan-600 dark:text-cyan-400 uppercase tracking-wider">
                     {blocks.find(b => b.name === activeBlockName)?.type || 'Static'}
@@ -457,29 +880,97 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                   </h4>
                 </div>
 
+                {/* Real AutoCAD data: attributes, dynamic properties, all instances */}
+                <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[8px] font-black text-slate-400 uppercase tracking-widest">DONNÉES CAO RÉELLES</span>
+                    {detailsLoading ? (
+                      <Loader2 size={12} className="animate-spin text-cyan-500" />
+                    ) : (
+                      <span className="text-[8px] font-black text-cyan-600 dark:text-cyan-400 uppercase">
+                        {blockDetails?.instanceCount ?? 0} insertion(s)
+                      </span>
+                    )}
+                  </div>
+                  {blockDetails ? (
+                    <>
+                      <div className="flex flex-wrap gap-1.5 text-[8px] font-bold">
+                        <span className="px-2 py-0.5 rounded-full bg-cyan-500/10 text-cyan-600 dark:text-cyan-400">
+                          {blockDetails.type}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                          {blockDetails.isXRef ? 'XRef' : 'Interne'}
+                        </span>
+                        {blockDetails.truncated && (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-600">
+                            liste tronquée
+                          </span>
+                        )}
+                      </div>
+                      {blockDetails.attributes?.length > 0 && (
+                        <div className="space-y-1">
+                          <span className="text-[7px] font-black text-slate-400 uppercase">ATTRIBUTS</span>
+                          {blockDetails.attributes.slice(0, 8).map((attr: any, idx: number) => (
+                            <div key={idx} className="flex justify-between gap-2 font-mono text-[9px] text-slate-600 dark:text-slate-300">
+                              <span className="font-bold">{attr.tag}</span>
+                              <span className="truncate">{attr.text}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {blockDetails.properties?.length > 0 && (
+                        <div className="space-y-1">
+                          <span className="text-[7px] font-black text-slate-400 uppercase">PROPRIÉTÉS DYNAMIQUES</span>
+                          {blockDetails.properties.slice(0, 8).map((prop: any, idx: number) => (
+                            <div key={idx} className="flex justify-between gap-2 font-mono text-[9px] text-slate-600 dark:text-slate-300">
+                              <span className="font-bold">{prop.name}</span>
+                              <span className="truncate">{String(prop.value)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                      {blockDetails.instances?.length > 0 && (
+                        <div className="space-y-1">
+                          <span className="text-[7px] font-black text-slate-400 uppercase">OCCURRENCES (CALQUE / POINT)</span>
+                          {blockDetails.instances.slice(0, 6).map((inst: any, idx: number) => (
+                            <div key={idx} className="flex justify-between gap-2 font-mono text-[9px] text-slate-600 dark:text-slate-300">
+                              <span className="truncate">{inst.layer || '—'}</span>
+                              <span>{formatCoord(inst.x)} / {formatCoord(inst.y)}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <p className="text-[9px] text-slate-400 italic">
+                      Données CAO indisponibles pour cette définition.
+                    </p>
+                  )}
+                </div>
+
                 {/* Dynamic AutoCAD Vector Canvas/Generator with Coordinate Axis Overlay */}
-                <div className="relative bg-slate-950 rounded-[2rem] border-2 border-slate-900 p-5 flex flex-col items-center justify-center h-48 overflow-hidden group/canvas shadow-inner">
+                <div className="relative bg-slate-50 dark:bg-slate-950 rounded-[2rem] border-2 border-slate-200 dark:border-slate-900 p-5 flex flex-col items-center justify-center h-48 overflow-hidden group/canvas shadow-inner">
                   {/* AutoCAD crosshairs cursor watermark */}
-                  <div className="absolute inset-x-0 top-1/2 h-px bg-slate-800/40 pointer-events-none" />
-                  <div className="absolute inset-y-0 left-1/2 w-px bg-slate-800/40 pointer-events-none" />
+                  <div className="absolute inset-x-0 top-1/2 h-px bg-slate-300/70 dark:bg-slate-800/40 pointer-events-none" />
+                  <div className="absolute inset-y-0 left-1/2 w-px bg-slate-300/70 dark:bg-slate-800/40 pointer-events-none" />
                   
                   {/* Floating coordinate value output readout */}
-                  <div className="absolute bottom-2.5 left-2.5 bg-slate-900/90 px-2.5 py-1 rounded border border-slate-800 font-mono text-[9px] text-emerald-500 flex items-center gap-1.5 shadow">
+                  <div className="absolute bottom-2.5 left-2.5 bg-white/90 dark:bg-slate-900/90 px-2.5 py-1 rounded border border-slate-200 dark:border-slate-800 font-mono text-[9px] text-emerald-700 dark:text-emerald-500 flex items-center gap-1.5 shadow">
                     <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-ping" />
                     <span>X: {formatCoord(insertionPoints[activeBlockName]?.x)}</span>
                     <span>Y: {formatCoord(insertionPoints[activeBlockName]?.y)}</span>
                   </div>
 
-                  <div className="absolute top-2.5 right-2.5 bg-slate-900/90 px-2 py-0.5 rounded border border-slate-800 text-[8px] font-black text-slate-400 select-none">
+                  <div className="absolute top-2.5 right-2.5 bg-white/90 dark:bg-slate-900/90 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-800 text-[8px] font-black text-slate-500 dark:text-slate-400 select-none">
                     ICÔNE SCHÉMATIQUE
                   </div>
-                  <div className="absolute top-2.5 left-2.5 bg-slate-900/90 px-2 py-0.5 rounded border border-slate-800 text-[8px] font-bold text-amber-400 select-none">
+                  <div className="absolute top-2.5 left-2.5 bg-white/90 dark:bg-slate-900/90 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-800 text-[8px] font-bold text-amber-600 dark:text-amber-400 select-none">
                     GÉOMÉTRIE CAO NON CHARGÉE
                   </div>
 
                   <svg viewBox="-50 -50 100 100" className="w-36 h-36 text-emerald-400 fill-none relative z-10 select-none transition-transform duration-300">
                     <pattern id="gridDots" width="8" height="8" patternUnits="userSpaceOnUse">
-                      <circle cx="0" cy="0" r="0.5" fill="rgb(71, 85, 105)" opacity="0.6" />
+                      <circle cx="0" cy="0" r="0.5" fill="var(--canvas-grid-major)" opacity="0.8" />
                     </pattern>
                     <rect x="-50" y="-50" width="100" height="100" fill="url(#gridDots)" />
 
@@ -576,10 +1067,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                       <button 
                         onClick={() => {
                           if (activeBlockName) {
-                            setInsertionPoints(prev => ({
-                              ...prev,
-                              [activeBlockName]: { x: 0, y: 0, z: 0 }
-                            }));
+                            updateInsertionPoint(activeBlockName, { x: 0, y: 0, z: 0 });
                           }
                         }}
                         className="w-5.5 h-5.5 bg-white dark:bg-slate-850 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-full flex items-center justify-center text-slate-500 hover:text-cyan-500 transition-all text-[7px] font-black border border-slate-200 dark:border-slate-700 shadow"
@@ -727,9 +1215,34 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                   </div>
                 </div>
 
+                <button
+                  onClick={handlePreviewRename}
+                  disabled={selectedBlockNames.length === 0 || loading}
+                  className="w-full py-2.5 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-900 border border-amber-500/20 text-amber-600 dark:text-amber-400 rounded-xl font-black text-[10px] uppercase tracking-widest transition-all disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                >
+                  <Info size={13} /> APERÇU DES RENOMMAGES
+                </button>
+
+                {renamePreview && (
+                  <div className="max-h-36 overflow-auto custom-scrollbar bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 p-2.5 space-y-1">
+                    <span className="text-[7px] font-black text-slate-400 uppercase block mb-1">
+                      {renamePreview.length} changement(s) validé(s) — collisions exclues
+                    </span>
+                    {renamePreview.length === 0 ? (
+                      <p className="text-[9px] text-slate-400 italic">Aucun changement à appliquer.</p>
+                    ) : renamePreview.map((item, idx) => (
+                      <div key={idx} className="font-mono text-[9px] text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                        <span className="truncate max-w-[45%]" title={item.oldName}>{item.oldName}</span>
+                        <ChevronRight size={10} className="shrink-0 text-amber-500" />
+                        <span className="truncate font-bold text-amber-600 dark:text-amber-400" title={item.newName}>{item.newName}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 <button 
                   onClick={handleBatchRename}
-                  disabled={selectedBlockNames.length === 0}
+                  disabled={selectedBlockNames.length === 0 || loading}
                   className="w-full py-3.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white dark:text-slate-950 rounded-2xl font-black text-xs uppercase tracking-widest shadow-lg transition-all disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                 >
                   <Paintbrush size={14} /> EXECUTE BULK RENAME
@@ -830,14 +1343,47 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                </div>
             </section>
 
-            {/* Bottom Actions Audit / Purge */}
-            <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-[2rem] p-4 shadow-md flex items-center justify-between">
-               <span className="text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-widest pl-1">GLOBAL AUDIT</span>
-               <button 
-                 onClick={handlePurgeUnused}
-                 className="px-3.5 py-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-500 rounded-xl border border-red-500/20 transition-all text-[9px] font-black uppercase tracking-wider"
+            {/* Selective, verified purge */}
+            <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-[2rem] p-4 shadow-md space-y-3">
+               <div className="flex items-center justify-between gap-2">
+                 <span className="text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-widest pl-1">AUDIT / PURGE SÉLECTIF</span>
+                 <button
+                   onClick={handlePreviewPurge}
+                   disabled={loading}
+                   className="px-3 py-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-500 rounded-xl border border-red-500/20 transition-all text-[9px] font-black uppercase tracking-wider disabled:opacity-40"
+                 >
+                   ANALYSER
+                 </button>
+               </div>
+               {purgeCandidates.length > 0 ? (
+                 <div className="max-h-40 overflow-auto custom-scrollbar bg-slate-50 dark:bg-slate-950 rounded-xl border border-slate-200 dark:border-slate-800 p-2.5 space-y-1">
+                   <div className="flex items-center justify-between text-[8px] font-black text-slate-400 uppercase mb-1">
+                     <span>{purgeCandidates.length} inutilisé(s)</span>
+                     <span>{selectedPurgeNames.length} coché(s)</span>
+                   </div>
+                   {purgeCandidates.map(name => (
+                     <label key={name} className="flex items-center gap-2 font-mono text-[9px] text-slate-600 dark:text-slate-300 cursor-pointer">
+                       <input
+                         type="checkbox"
+                         checked={selectedPurgeNames.includes(name)}
+                         onChange={() => togglePurgeName(name)}
+                         className="accent-red-500"
+                       />
+                       <span className="truncate" title={name}>{name}</span>
+                     </label>
+                   ))}
+                 </div>
+               ) : (
+                 <p className="text-[9px] text-slate-400 italic pl-1">
+                   L'analyse liste uniquement les définitions réellement inutilisées, hors XRef et blocs anonymes.
+                 </p>
+               )}
+               <button
+                 onClick={handlePurgeSelected}
+                 disabled={selectedPurgeNames.length === 0 || loading}
+                 className="w-full py-2 bg-red-500/10 hover:bg-red-500/20 text-red-500 rounded-xl border border-red-500/20 text-[9px] font-black uppercase tracking-wider disabled:opacity-40 disabled:cursor-not-allowed"
                >
-                 PURGE UNUSED
+                 PURGER LA SÉLECTION ({selectedPurgeNames.length})
                </button>
             </section>
           </div>
@@ -888,8 +1434,48 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                 </div>
               </Tooltip>
 
+              {/* Highlight only the user's selected blocks, without zooming. */}
+              <Tooltip content="Encadrer toutes les occurrences des types de bloc cochés" position="bottom">
+                <button
+                  onClick={handleHighlightSelected}
+                  disabled={loading || selectedBlockNames.length === 0}
+                  className="p-3 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-600 dark:text-cyan-400 border border-cyan-500/30 rounded-xl shadow-sm disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <Paintbrush size={14} />
+                </button>
+              </Tooltip>
+              <Tooltip content="Effacer les cadres temporaires" position="bottom">
+                <button
+                  onClick={handleClearHighlights}
+                  disabled={loading}
+                  className="p-3 bg-slate-100 dark:bg-slate-850 hover:bg-slate-200 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-500 dark:text-slate-400 disabled:opacity-40"
+                >
+                  <X size={14} />
+                </button>
+              </Tooltip>
+              <Tooltip content="Créer les libellés pour l’unique type de bloc coché" position="bottom">
+                <button
+                  type="button"
+                  onClick={() => setLabelTargetName(selectedBlockNames[0])}
+                  disabled={loading || selectedBlockNames.length !== 1 || !activeFile}
+                  aria-label="Ouvrir les libellés automatiques"
+                  className="p-3 rounded-xl border border-violet-500/30 bg-violet-500/10 text-violet-600 hover:bg-violet-500/20 disabled:opacity-40 dark:text-violet-400"
+                >
+                  <Tag size={14} />
+                </button>
+              </Tooltip>
+              <Tooltip content="Exporter l'inventaire au format XLSX avec choix de l'emplacement" position="bottom">
+                <button
+                  onClick={handleExportXlsx}
+                  disabled={loading}
+                  className="px-3 py-2.5 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 rounded-xl shadow-sm disabled:opacity-40 flex items-center gap-1.5 font-black text-[9px] uppercase tracking-wider"
+                >
+                  <FileDown size={14} /> XLSX
+                </button>
+              </Tooltip>
+
               {/* Refresh button */}
-              <Tooltip content="Refresh & inspect CAD drawing database" position="bottom">
+              <Tooltip content="Relire les définitions depuis AutoCAD" position="bottom">
                 <button 
                   onClick={() => fetchBlocks(true)} 
                   disabled={loading}
@@ -900,6 +1486,38 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
               </Tooltip>
            </div>
         </div>
+
+        {loading && defsProgress.running && (
+          <div className="px-6 py-2 border-b border-slate-100 dark:border-slate-800 bg-cyan-500/5">
+            <p className="text-[9px] font-black uppercase tracking-wider text-cyan-700 dark:text-cyan-300">
+              Scan AutoCAD · {defsProgress.phase === 'insertions' ? 'insertions' : 'définitions'}
+              {' · '}{defsProgress.total > 0
+                ? `${defsProgress.processed} / ${defsProgress.total} (${Math.round(defsProgress.processed / defsProgress.total * 100)} %)`
+                : 'connexion...'}
+              {' · '}{(defsProgress.elapsedMs / 1000).toFixed(0)} s
+            </p>
+            <div className="h-1 mt-1 w-full bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-cyan-500 transition-all"
+                style={{ width: defsProgress.total > 0 ? `${Math.min(100, defsProgress.processed / defsProgress.total * 100)}%` : '8%' }}
+              />
+            </div>
+          </div>
+        )}
+
+        {highlightInfo && (
+          <div className="px-6 py-2 border-b border-slate-100 dark:border-slate-800 bg-cyan-500/5 flex flex-wrap items-center gap-2">
+            <span className="text-[9px] font-black uppercase tracking-wider text-cyan-700 dark:text-cyan-300">
+              {highlightInfo.framed} cadre(s) actif(s) · calque temporaire {highlightInfo.layer}
+            </span>
+            {Object.entries(highlightInfo.colors || {}).map(([name, aci]) => (
+              <span key={name} className="flex items-center gap-1 text-[8px] font-bold text-slate-500 dark:text-slate-400 max-w-[180px]" title={name}>
+                <span className="w-2 h-2 rounded-full shrink-0" style={{ background: aciHex(aci) }} />
+                <span className="truncate">{name}</span>
+              </span>
+            ))}
+          </div>
+        )}
 
         {/* Scrollable Block Inventory Area */}
         <div className="flex-1 overflow-auto custom-scrollbar">
@@ -913,19 +1531,25 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                <div className="w-16 h-16 rounded-[2rem] bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-850 flex items-center justify-center mb-4 transition-all">
                  <Box size={28} className="opacity-30" />
                </div>
-               <h4 className="text-xs font-black tracking-widest text-slate-400 dark:text-slate-500 uppercase mb-1">NO DEFINITIONS FOUND</h4>
-               <p className="text-[10px] font-bold text-slate-500 dark:text-slate-600 uppercase tracking-tighter">ADJUST SEARCH OR FILTERS</p>
+               <h4 className="text-xs font-black tracking-widest text-slate-400 dark:text-slate-500 uppercase mb-1">
+                 {definitionsReady ? 'NO DEFINITIONS FOUND' : 'SCAN NOT STARTED'}
+               </h4>
+               <p className="text-[10px] font-bold text-slate-500 dark:text-slate-600 uppercase tracking-tighter">
+                 {definitionsReady ? 'ADJUST SEARCH OR FILTERS' : 'CLICK THE REFRESH BUTTON TO SCAN'}
+               </p>
              </div>
            ) : viewMode === 'grid' ? (
              <div className="p-8 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6">
-                {filteredBlocks.map((block, i) => {
-                  const isSelected = selectedBlockNames.includes(block.name);
+                {visibleBlocks.map((block, i) => {
+                  const isSelected = selectedBlockNameSet.has(block.name);
                   const isActive = activeBlockName === block.name;
                   const blockIP = insertionPoints[block.name];
                   return (
                     <div 
                       key={i} 
                       onClick={() => handleSelectBlockCard(block.name)} 
+                      onDoubleClick={() => handleOpenInstanceEditor(block.name)}
+                      title="Double-cliquer pour ouvrir les occurrences éditables"
                       className={`bg-white dark:bg-slate-950 border rounded-[2rem] p-6 group transition-all flex flex-col shadow-md cursor-pointer relative overflow-hidden ${
                         isActive 
                           ? 'border-cyan-500 dark:border-cyan-500 ring-2 ring-cyan-500/20 bg-slate-50/50 dark:bg-slate-900/40 shadow-cyan-500/5' 
@@ -966,18 +1590,18 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                <table className="w-full text-left border-collapse">
                  <thead>
                    <tr className="bg-slate-50 dark:bg-slate-950/20 text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-widest">
-                     <th className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 w-12 text-center">Sel</th>
-                     <th className="px-6 py-4 border-b border-slate-100 dark:border-slate-800">Block Name</th>
-                     <th className="px-6 py-4 border-b border-slate-100 dark:border-slate-800">Type</th>
-                     <th className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 text-center">Instances Count</th>
-                     <th className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 text-center">Is Used</th>
-                     <th className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 text-center">Insertion Point (X,Y)</th>
-                     <th className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 text-right">Path</th>
+                     <th scope="col" className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 w-12 text-center">Sel</th>
+                     {renderSortHeader('name', 'Block Name')}
+                     {renderSortHeader('type', 'Type')}
+                     {renderSortHeader('count', 'Instances Count', 'text-center')}
+                     {renderSortHeader('isUsed', 'Is Used', 'text-center')}
+                     {renderSortHeader('insertionPoint', 'Insertion Point (X,Y)', 'text-center')}
+                     {renderSortHeader('path', 'Path', 'text-right')}
                    </tr>
                  </thead>
                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/50 text-xs">
-                   {filteredBlocks.map((block, i) => {
-                     const isSelected = selectedBlockNames.includes(block.name);
+                   {visibleBlocks.map((block, i) => {
+                     const isSelected = selectedBlockNameSet.has(block.name);
                      const isActive = activeBlockName === block.name;
                      const blockIP = insertionPoints[block.name];
                      return (
@@ -997,7 +1621,11 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                              {isSelected ? <CheckSquare size={16} className="text-emerald-500" /> : <Square size={16} className="text-slate-300 dark:text-slate-700 hover:text-emerald-500 animate-in spin-in-1" />}
                            </div>
                          </td>
-                         <td className="px-6 py-3 font-bold text-slate-900 dark:text-slate-100 group-hover:text-emerald-500 transition-colors uppercase">
+                         <td
+                           className="px-6 py-3 font-bold text-slate-900 dark:text-slate-100 group-hover:text-emerald-500 transition-colors uppercase"
+                           onDoubleClick={() => handleOpenInstanceEditor(block.name)}
+                           title="Double-cliquer pour modifier les occurrences de ce type"
+                         >
                            {block.name}
                          </td>
                          <td className="px-6 py-3 font-semibold">
@@ -1025,6 +1653,33 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
              </div>
            )}
         </div>
+
+        {pageCount > 1 && !loading && (
+          <div className="shrink-0 px-6 py-3 border-t border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-4 text-[10px] font-bold text-slate-500 dark:text-slate-400">
+            <span>
+              Showing {currentPageIndex * BLOCKS_PAGE_SIZE + 1}–
+              {Math.min((currentPageIndex + 1) * BLOCKS_PAGE_SIZE, filteredBlocks.length)}
+              {' '}of {filteredBlocks.length} blocks
+            </span>
+            <div className="flex items-center gap-3">
+              <button
+                onClick={() => setCurrentPage(page => Math.max(0, page - 1))}
+                disabled={currentPageIndex === 0}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed hover:border-emerald-500"
+              >
+                Previous
+              </button>
+              <span>Page {currentPageIndex + 1} / {pageCount}</span>
+              <button
+                onClick={() => setCurrentPage(page => Math.min(pageCount - 1, page + 1))}
+                disabled={currentPageIndex >= pageCount - 1}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed hover:border-emerald-500"
+              >
+                Next
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* CAD Automation Database Sync & Info footer */}
         <div className="border-t border-slate-150 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/20 px-6 py-3.5 flex items-center justify-between text-[9px] font-black uppercase text-slate-400 dark:text-slate-500 tracking-wider">

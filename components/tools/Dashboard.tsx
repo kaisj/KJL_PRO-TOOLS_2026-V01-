@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import { ToolType } from '../../types';
 import { NAV_ITEMS } from '../../constants';
-import { CADHeartbeat, CADService, HeartbeatState } from '../../bridge';
+import { CADHeartbeat, HeartbeatState } from '../../bridge';
 
 interface DashboardProps {
   onNavigate: (tool: ToolType) => void;
@@ -13,19 +13,8 @@ interface DashboardProps {
 
 const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
   const [heartbeat, setHeartbeat] = useState<HeartbeatState>(CADHeartbeat.getState());
-  const [layerCount, setLayerCount] = useState<number | null>(null);
 
   useEffect(() => CADHeartbeat.subscribe(setHeartbeat), []);
-
-  useEffect(() => {
-    let alive = true;
-    CADService.fetchLayers()
-      .then((layers: any) => {
-        if (alive && Array.isArray(layers)) setLayerCount(layers.length);
-      })
-      .catch(() => { if (alive) setLayerCount(null); });
-    return () => { alive = false; };
-  }, []);
 
   const engineLabel = heartbeat.connected
     ? 'CONNECTÉ'
@@ -84,7 +73,7 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-[2rem] p-6 shadow-md dark:shadow-xl flex items-center justify-between">
             <div className="flex flex-col">
               <span className="text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase mb-1">Active Layers</span>
-              <span className="text-lg font-black text-slate-800 dark:text-slate-200">{layerCount === null ? '—' : `${layerCount} calques`}</span>
+              <span className="text-sm font-black text-slate-800 dark:text-slate-200">Scanner dans Calques</span>
             </div>
             <div className="w-12 h-12 bg-slate-100 dark:bg-slate-800 rounded-xl flex items-center justify-center text-slate-400 dark:text-slate-500">
               <Layers size={24} />

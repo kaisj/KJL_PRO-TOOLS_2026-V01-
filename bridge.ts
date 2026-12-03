@@ -23,35 +23,138 @@ function describeNetworkError(err: unknown): string {
  * Issues an API request to the real Flask/AutoCAD bridge.
  * Never fabricates a response: a missing backend is an explicit error.
  */
-async function requestAPI(endpoint: string, payload: any = {}): Promise<any> {
+async function requestAPI(
+  endpoint: string,
+  payload: any = {},
+  timeoutMs: number = 120000
+): Promise<any> {
   const url = `${FLASK_HOST}/api/${endpoint}`;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   let response: Response;
   try {
     response = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(payload),
+      signal: controller.signal
     });
   } catch (err) {
+    clearTimeout(timeoutId);
     throw new Error(
       `Serveur AutoCAD local introuvable (${FLASK_HOST || 'origine locale'}) : ${describeNetworkError(err)}`
     );
   }
 
-  if (!response.ok) {
-    let detail = '';
-    try {
-      detail = (await response.text()).slice(0, 400);
-    } catch {
-      // Keep the HTTP status even if the body cannot be read.
+  try {
+    if (!response.ok) {
+      let detail = '';
+      try {
+        const raw = await response.text();
+        try {
+          const parsed = JSON.parse(raw);
+          detail = parsed?.error || parsed?.message || raw;
+        } catch {
+          detail = raw;
+        }
+        detail = String(detail).slice(0, 400);
+      } catch (err) {
+        if (controller.signal.aborted) {
+          throw new Error(`API '${endpoint}' : ${describeNetworkError(err)}`);
+        }
+      }
+      throw new Error(`API '${endpoint}' : HTTP ${response.status}${detail ? ` — ${detail}` : ''}`);
     }
-    throw new Error(`API '${endpoint}' : HTTP ${response.status}${detail ? ` — ${detail}` : ''}`);
+
+    try {
+      return await response.json();
+    } catch (err) {
+      if (controller.signal.aborted) {
+        throw new Error(`API '${endpoint}' : ${describeNetworkError(err)}`);
+      }
+      throw new Error(`API '${endpoint}' : réponse JSON invalide`);
+    }
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+async function requestFileAPI(
+  endpoint: string,
+  payload: any = {},
+  timeoutMs: number = 120000
+): Promise<Blob> {
+  const url = `${FLASK_HOST}/api/${endpoint}`;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: controller.signal
+    });
+  } catch (err) {
+    clearTimeout(timeoutId);
+    throw new Error(
+      `Serveur AutoCAD local introuvable (${FLASK_HOST || 'origine locale'}) : ${describeNetworkError(err)}`
+    );
   }
 
   try {
-    return await response.json();
-  } catch {
-    throw new Error(`API '${endpoint}' : réponse JSON invalide`);
+    if (!response.ok) {
+      let detail = '';
+      try {
+        const raw = await response.text();
+        try {
+          const parsed = JSON.parse(raw);
+          detail = parsed?.error || parsed?.message || raw;
+        } catch {
+          detail = raw;
+        }
+        detail = String(detail).slice(0, 400);
+      } catch (err) {
+        if (controller.signal.aborted) {
+          throw new Error(`API '${endpoint}' : ${describeNetworkError(err)}`);
+        }
+      }
+      throw new Error(`API '${endpoint}' : HTTP ${response.status}${detail ? ` — ${detail}` : ''}`);
+    }
+
+    try {
+      return await response.blob();
+    } catch (err) {
+      if (controller.signal.aborted) {
+        throw new Error(`API '${endpoint}' : ${describeNetworkError(err)}`);
+      }
+      throw err;
+    }
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+let blockDefinitionScanPromise: Promise<any[]> | null = null;
+let blockInsertionPointsPromise: Promise<any> | null = null;
+const blockDetailsPromises = new Map<string, Promise<any>>();
+
+async function waitForBlockDefinitionScan(): Promise<any[]> {
+  const started = await requestAPI("scan_block_definitions", {}, 30000);
+  if (Array.isArray(started)) return started;
+  if (!started?.running) {
+    throw new Error(started?.error || "Le scan des définitions n'a pas démarré.");
+  }
+
+  while (true) {
+    const status = await requestAPI("scan_definitions_status", {}, 5000);
+    if (status?.last_error) throw new Error(status.last_error);
+    if (!status?.running) {
+      const result = await requestAPI("scan_definitions_result", {}, 60000);
+      if (Array.isArray(result?.blocks)) return result.blocks;
+      throw new Error("Le scan est terminé, mais son résultat est indisponible.");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
   }
 }
 
@@ -62,14 +165,23 @@ export interface HeartbeatState {
   document_path: string;
   active_layer: string;
   selection_count: number;
+  open_documents: OpenDrawing[];
   error: string | null;
   lastSuccess: Date | null;
   retryCount: number;
 }
 
+export interface OpenDrawing {
+  name: string;
+  path: string;
+  is_active: boolean;
+}
+
 export type HeartbeatCallback = (state: HeartbeatState) => void;
 
 class CADHeartbeatClass {
+  private static readonly FAILURE_GRACE_MS = 20000;
+
   private state: HeartbeatState = {
     connected: false,
     status: 'disconnected',
@@ -77,16 +189,19 @@ class CADHeartbeatClass {
     document_path: '',
     active_layer: '',
     selection_count: 0,
+    open_documents: [],
     error: null,
     lastSuccess: null,
     retryCount: 0
   };
 
   private subscribers: Set<HeartbeatCallback> = new Set();
-  private intervalId: any = null;
+  private pollTimer: ReturnType<typeof setTimeout> | null = null;
+  private checkPromise: Promise<HeartbeatState> | null = null;
   private isRunning: boolean = false;
-  private pollInterval: number = 3000;
-  private maxRetries: number = 2;
+  private pollGeneration: number = 0;
+  private pollInterval: number = 2000;
+  private maxRetries: number = 4;
 
   public subscribe(cb: HeartbeatCallback): () => void {
     this.subscribers.add(cb);
@@ -101,19 +216,42 @@ class CADHeartbeatClass {
     this.subscribers.forEach(cb => cb(currentState));
   }
 
+  private hasSubscriberVisibleChanges(previous: HeartbeatState, next: HeartbeatState): boolean {
+    return previous.connected !== next.connected
+      || previous.status !== next.status
+      || previous.active_document !== next.active_document
+      || previous.document_path !== next.document_path
+      || previous.active_layer !== next.active_layer
+      || previous.selection_count !== next.selection_count
+      || previous.error !== next.error
+      || previous.retryCount !== next.retryCount
+      || previous.open_documents.length !== next.open_documents.length
+      || previous.open_documents.some((drawing, index) => {
+        const nextDrawing = next.open_documents[index];
+        return !nextDrawing
+          || drawing.name !== nextDrawing.name
+          || drawing.path !== nextDrawing.path
+          || drawing.is_active !== nextDrawing.is_active;
+      });
+  }
+
   public async checkOnce(): Promise<HeartbeatState> {
+    if (this.checkPromise) return this.checkPromise;
+    this.checkPromise = this.performCheck().finally(() => {
+      this.checkPromise = null;
+    });
+    return this.checkPromise;
+  }
+
+  private async performCheck(): Promise<HeartbeatState> {
+    const previousState = this.state;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 8000);
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 2000);
-      let res: Response;
-      try {
-        res = await fetch(`${FLASK_HOST}/api/watchdog`, {
-          method: "GET",
-          signal: controller.signal
-        });
-      } finally {
-        clearTimeout(timeoutId);
-      }
+      const res = await fetch(`${FLASK_HOST}/api/watchdog`, {
+        method: "GET",
+        signal: controller.signal
+      });
 
       if (!res.ok) throw new Error(`Erreur HTTP ${res.status}`);
       const data = await res.json();
@@ -124,6 +262,15 @@ class CADHeartbeatClass {
       const backendError = typeof data.error_log === 'string' && data.error_log.trim()
         ? data.error_log.trim()
         : null;
+      const openDocuments: OpenDrawing[] = Array.isArray(data.open_documents)
+        ? data.open_documents
+          .filter((item: any) => item && typeof item.name === 'string')
+          .map((item: any) => ({
+            name: item.name,
+            path: typeof item.path === 'string' ? item.path : '',
+            is_active: item.is_active === true
+          }))
+        : [];
 
       this.state = {
         connected,
@@ -132,73 +279,74 @@ class CADHeartbeatClass {
         document_path: connected ? documentPath : '',
         active_layer: connected ? (data.active_layer || '0') : '',
         selection_count: connected && typeof data.selection_count === 'number' ? data.selection_count : 0,
+        open_documents: connected ? openDocuments : [],
         error: connected ? null : (backendError || 'AutoCAD n’est pas joignable.'),
         lastSuccess: connected ? new Date() : this.state.lastSuccess,
-        retryCount: connected ? 0 : this.state.retryCount + 1
+        retryCount: connected ? 0 : Math.min(this.state.retryCount + 1, this.maxRetries)
       };
     } catch (err: any) {
-      this.handleFailure(err);
+      this.handleFailure(new Error(describeNetworkError(err)));
+    } finally {
+      clearTimeout(timeoutId);
     }
 
-    this.emit();
+    if (this.hasSubscriberVisibleChanges(previousState, this.state)) this.emit();
     return this.state;
   }
 
   private handleFailure(err: any) {
     const errorMsg = err instanceof Error ? err.message : String(err);
+    const withinGracePeriod = this.state.connected
+      && this.state.lastSuccess !== null
+      && Date.now() - this.state.lastSuccess.getTime() < CADHeartbeatClass.FAILURE_GRACE_MS;
+    const retryCount = Math.min(this.state.retryCount + 1, this.maxRetries);
+
     this.state = {
-      connected: false,
-      status: this.state.retryCount + 1 >= this.maxRetries ? 'error' : 'reconnecting',
-      active_document: '',
-      document_path: '',
-      active_layer: '',
-      selection_count: 0,
-      error: `Serveur AutoCAD indisponible : ${errorMsg}`,
+      ...this.state,
+      connected: withinGracePeriod,
+      status: withinGracePeriod || retryCount < this.maxRetries ? 'reconnecting' : 'error',
+      active_document: withinGracePeriod ? this.state.active_document : '',
+      document_path: withinGracePeriod ? this.state.document_path : '',
+      active_layer: withinGracePeriod ? this.state.active_layer : '',
+      selection_count: withinGracePeriod ? this.state.selection_count : 0,
+      open_documents: withinGracePeriod ? this.state.open_documents : [],
+      error: withinGracePeriod ? null : `Serveur AutoCAD indisponible : ${errorMsg}`,
       lastSuccess: this.state.lastSuccess,
-      retryCount: this.state.retryCount + 1
+      retryCount
     };
   }
 
-  public start(intervalMs: number = 3000) {
+  public start(intervalMs: number = 2000) {
     if (this.isRunning) return;
-    this.pollInterval = intervalMs;
+    this.pollInterval = Math.max(1000, intervalMs);
     this.isRunning = true;
+    const generation = ++this.pollGeneration;
 
-    this.checkOnce();
-
-    this.intervalId = setInterval(() => {
-      this.checkOnce();
-    }, this.pollInterval);
+    const poll = () => {
+      this.checkOnce().finally(() => {
+        if (this.isRunning && this.pollGeneration === generation) {
+          this.pollTimer = setTimeout(poll, this.pollInterval);
+        }
+      });
+    };
+    poll();
   }
 
   public stop() {
-    if (this.intervalId) {
-      clearInterval(this.intervalId);
-      this.intervalId = null;
+    if (this.pollTimer) {
+      clearTimeout(this.pollTimer);
+      this.pollTimer = null;
     }
     this.isRunning = false;
+    this.pollGeneration += 1;
   }
 
   public async forceReconnect(): Promise<HeartbeatState> {
     this.state.retryCount = 0;
     this.state.status = 'reconnecting';
     this.emit();
-    return await this.checkOnce();
-  }
-
-  public forceDisconnect() {
-    this.state = {
-      connected: false,
-      status: 'disconnected',
-      active_document: '',
-      document_path: '',
-      active_layer: '',
-      selection_count: 0,
-      error: 'Déconnexion manuelle.',
-      lastSuccess: null,
-      retryCount: 0
-    };
-    this.emit();
+    if (this.checkPromise) await this.checkPromise;
+    return this.checkOnce();
   }
 
   public getState(): HeartbeatState {
@@ -347,13 +495,37 @@ export const CADService = {
 
   // Block Counting
   async scanBlocks() {
-    return requestAPI("scan_blocks", {});
+    // A full AutoCAD scan can take several minutes on dense drawings.
+    return requestAPI("scan_blocks", {}, 300000);
+  },
+  async getScanStatus() {
+    return requestAPI("scan_status", {}, 5000);
   },
   async exportToExcel(data: any) {
     return requestAPI("export_to_excel", { data });
   },
+  async exportCounterXlsx(rows: any[], activeFile?: string) {
+    return requestFileAPI("export_counter_xlsx", { rows, activeFile }, 120000);
+  },
   async runBlockCountSelection() {
     return requestAPI("run_block_count_selection", {});
+  },
+  async colorizeSelectedBlocks(color: {
+    mode: 'aci' | 'rgb';
+    aci?: number;
+    red?: number;
+    green?: number;
+    blue?: number;
+    names?: string[];
+    expectedDocument?: string;
+  }) {
+    return requestAPI("colorize_selected_blocks", color, 180000);
+  },
+  async scanBlockXRay() {
+    return requestAPI("scan_block_xray", {}, 180000);
+  },
+  async getBlockHeatmap() {
+    return requestAPI("get_block_heatmap", {}, 120000);
   },
   async createCADTable(data: any, settings: any) {
     return requestAPI("create_cad_table", { data, settings });
@@ -381,22 +553,143 @@ export const CADService = {
 
   // Block Management
   async scanBlockDefinitions() {
-    return requestAPI("scan_block_definitions", {});
+    // Definition scans execute in-memory inside AutoCAD.
+    if (!blockDefinitionScanPromise) {
+      blockDefinitionScanPromise = waitForBlockDefinitionScan();
+    }
+    const pending = blockDefinitionScanPromise;
+    try {
+      return await pending;
+    } finally {
+      if (blockDefinitionScanPromise === pending) {
+        blockDefinitionScanPromise = null;
+      }
+    }
+  },
+  async getDefinitionScanStatus() {
+    return requestAPI("scan_definitions_status", {}, 5000);
   },
   async getBlockInsertionPoints() {
-    return requestAPI("get_block_insertion_points", {});
+    if (!blockInsertionPointsPromise) {
+      blockInsertionPointsPromise = requestAPI("get_block_insertion_points", {});
+    }
+    const pending = blockInsertionPointsPromise;
+    try {
+      return await pending;
+    } finally {
+      if (blockInsertionPointsPromise === pending) {
+        blockInsertionPointsPromise = null;
+      }
+    }
   },
-  async purgeUnusedBlocks() {
-    return requestAPI("purge_unused_blocks", {});
+  async getBlockDetails(name: string, maxInstances = 5000, expectedDocument?: string) {
+    const key = `${name}\u0000${maxInstances}\u0000${expectedDocument || ''}`;
+    let pending = blockDetailsPromises.get(key);
+    if (!pending) {
+      pending = requestAPI("get_block_details", { name, maxInstances, expectedDocument }, 120000);
+      blockDetailsPromises.set(key, pending);
+    }
+    try {
+      return await pending;
+    } finally {
+      if (blockDetailsPromises.get(key) === pending) {
+        blockDetailsPromises.delete(key);
+      }
+    }
+  },
+  async zoomBlockInstance(name: string, handle: string, expectedDocument: string) {
+    return requestAPI("zoom_block_instance", { name, handle, expectedDocument }, 30000);
+  },
+  async updateBlockInstance(instance: {
+    name: string;
+    handle: string;
+    expectedDocument: string;
+    layer: string;
+    x: number;
+    y: number;
+    z: number;
+    rotationDegrees: number;
+    scaleX: number;
+    scaleY: number;
+    scaleZ: number;
+  }) {
+    return requestAPI("update_block_instance", instance, 120000);
+  },
+  async updateBlockInstances(update: {
+    name: string;
+    expectedDocument: string;
+    handles: string[];
+    rotationDegrees?: number;
+    scaleX?: number;
+    scaleY?: number;
+    scaleZ?: number;
+  }) {
+    return requestAPI("update_block_instances", update, 180000);
+  },
+  async renumberBlockAttributes(update: {
+    name: string;
+    expectedDocument: string;
+    handles: string[];
+    attributeTag: string;
+    format: "numeric" | "alphabetic" | "alphanumeric";
+    start: string;
+    step: string;
+    prefix: string;
+    suffix: string;
+  }) {
+    return requestAPI("renumber_block_attributes", update, 120000);
+  },
+  async realignBlockAttributes(update: {
+    name: string;
+    expectedDocument: string;
+    handles: string[];
+    attributeTag: string;
+  }) {
+    return requestAPI("realign_block_attributes", update, 120000);
+  },
+  async colorBlockInstance(name: string, handle: string, expectedDocument: string, color: { red: number; green: number; blue: number }) {
+    return requestAPI("color_block_instance", { name, handle, expectedDocument, ...color }, 30000);
+  },
+  async exportBlockInstancesXlsx(blockName: string, rows: any[], savePath: string, activeFile?: string) {
+    return requestAPI("export_block_instances_xlsx", { blockName, rows, savePath, activeFile }, 120000);
+  },
+  async highlightBlocks(
+    names: string[],
+    options: {
+      expectedDocument?: string;
+      paddingPercent?: number;
+      transparency?: number;
+      fillHatch?: boolean;
+    } = {}
+  ) {
+    return requestAPI("highlight_blocks", { names, ...options }, 300000);
+  },
+  async clearBlockHighlights(expectedDocument?: string) {
+    return requestAPI("clear_block_highlights", { expectedDocument }, 30000);
+  },
+  async previewPurgeBlocks() {
+    return requestAPI("preview_purge_blocks", {}, 300000);
+  },
+  async purgeUnusedBlocks(names?: string[]) {
+    return requestAPI("purge_unused_blocks", names ? { names } : {}, 300000);
   },
   async renameBlock(oldName: string, newName: string) {
     return requestAPI("rename_block", { oldName, newName });
+  },
+  async batchRenameBlocks(items: Array<{ oldName: string; newName: string }>, dryRun = false) {
+    return requestAPI("batch_rename_blocks", { items, dryRun }, 300000);
+  },
+  async chooseSavePath(defaultName: string, title?: string) {
+    return requestAPI("choose_save_path", { defaultName, title }, 300000);
+  },
+  async exportBlocksXlsx(rows: any[], savePath: string, activeFile?: string) {
+    return requestAPI("export_blocks_xlsx", { rows, savePath, activeFile }, 120000);
   },
   async exportWBlock(blockName: string, path: string, options: any) {
     return requestAPI("export_wblock", { blockName, path, options });
   },
   async batchExportWBlocks(names: string[], path: string, options: any) {
-    return requestAPI("batch_export_wblocks", { names, path, options });
+    return requestAPI("batch_export_wblocks", { names, path, options }, 300000);
   },
 
   // Advanced Tools
@@ -422,6 +715,18 @@ export const CADService = {
   },
   async updateLabelLive(handles: string[], params: any) {
     return requestAPI("update_label_live", { handles, params });
+  },
+  async getBlockLabelSet(blockName: string, expectedDocument: string) {
+    return requestAPI("get_block_label_set", { blockName, expectedDocument });
+  },
+  async createBlockLabels(config: Record<string, unknown>, expectedDocument: string) {
+    return requestAPI("create_block_labels", { ...config, expectedDocument }, 120000);
+  },
+  async updateBlockLabelsLive(config: Record<string, unknown>, expectedDocument: string) {
+    return requestAPI("update_block_labels_live", { ...config, expectedDocument }, 120000);
+  },
+  async deleteBlockLabelSet(blockName: string, expectedDocument: string) {
+    return requestAPI("delete_block_label_set", { blockName, expectedDocument }, 120000);
   },
 
   // Diagnostic & CAD Logging API

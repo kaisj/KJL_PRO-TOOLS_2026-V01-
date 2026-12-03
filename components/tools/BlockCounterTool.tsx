@@ -149,17 +149,17 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   }, [data, searchQuery, settings]);
 
   return (
-    <div className="fixed inset-0 z-[120] flex items-center justify-end p-6 bg-slate-950/50 backdrop-blur-sm animate-in fade-in duration-300">
-      <div className="bg-slate-900 border border-slate-800 w-full max-w-2xl h-full rounded-[2.5rem] shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-right-12 duration-500">
+    <div className="fixed inset-0 z-[120] flex items-center justify-end p-6 bg-slate-900/20 dark:bg-slate-950/50 backdrop-blur-sm animate-in fade-in duration-300">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 w-full max-w-2xl h-full rounded-[2.5rem] shadow-2xl flex flex-col overflow-hidden animate-in slide-in-from-right-12 duration-500">
         
         {/* Header */}
-        <div className="p-8 border-b border-slate-800 flex items-center justify-between bg-slate-950/20">
+        <div className="p-8 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-950/20">
           <div className="flex items-center gap-4">
             <div className="w-12 h-12 bg-amber-500/10 rounded-2xl flex items-center justify-center text-amber-500 shadow-inner">
               <Hash size={24} />
             </div>
             <div>
-              <h2 className="text-xl font-black text-white uppercase tracking-widest">Block Counter PRO</h2>
+              <h2 className="text-xl font-black text-slate-900 dark:text-white uppercase tracking-widest">Block Counter PRO</h2>
               <p className="text-[10px] text-slate-500 font-bold uppercase tracking-tighter flex items-center gap-2">
                 <RefreshCw size={10} className={loading ? 'animate-spin' : ''} />
                 {heartbeat.connected
@@ -168,7 +168,7 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
               </p>
             </div>
           </div>
-          <button onClick={onClose} className="p-2 hover:bg-slate-800 rounded-full transition-colors text-slate-500 hover:text-white">
+          <button onClick={onClose} className="p-2 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-full transition-colors text-slate-500 hover:text-slate-900 dark:hover:text-white">
             <X size={24} />
           </button>
         </div>
@@ -179,7 +179,7 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
           <section className="space-y-4">
              <div className="flex items-center gap-2 mb-2">
                 <Play size={14} className="text-amber-500" />
-                <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-widest">ACTIONS</h4>
+                <h4 className="text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest">ACTIONS</h4>
              </div>
              <div className="grid grid-cols-3 gap-3">
                 <button 
@@ -192,13 +192,13 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                 <button 
                   onClick={handleCountAll}
                   disabled={loading}
-                  className="py-4 bg-slate-800 hover:bg-slate-700 text-slate-100 rounded-2xl font-black text-[10px] uppercase tracking-widest transition-all shadow-lg active:scale-95 disabled:opacity-50"
+                  className="py-4 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-100 rounded-2xl font-black text-[10px] uppercase tracking-widest transition-all shadow-lg active:scale-95 disabled:opacity-50"
                 >
                   COMPTER TOUT
                 </button>
                 <button 
                   onClick={() => setShowSettings(true)}
-                  className="py-4 bg-slate-950 border border-slate-800 hover:border-amber-500/30 text-slate-400 hover:text-amber-400 rounded-2xl font-black text-[10px] uppercase tracking-widest transition-all shadow-lg active:scale-95"
+                  className="py-4 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 hover:border-amber-500/30 text-slate-500 dark:text-slate-400 hover:text-amber-600 dark:hover:text-amber-400 rounded-2xl font-black text-[10px] uppercase tracking-widest transition-all shadow-lg active:scale-95"
                 >
                   PARAMÈTRES
                 </button>
@@ -206,8 +206,8 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
           </section>
 
           {/* Results Table */}
-          <section className="bg-slate-950 border border-slate-800 rounded-3xl overflow-hidden flex flex-col shadow-inner min-h-[300px]">
-             <div className="p-4 bg-slate-900/50 border-b border-slate-800 flex items-center justify-between">
+          <section className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-3xl overflow-hidden flex flex-col shadow-inner min-h-[300px]">
+             <div className="p-4 bg-white dark:bg-slate-900/50 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
                 <div className="relative flex-1 max-w-xs group">
                   <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 group-focus-within:text-amber-500 transition-colors" />
                   <input 
@@ -215,28 +215,28 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                     placeholder="Search results..." 
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    className="w-full bg-slate-950 border border-slate-800 rounded-xl py-2 pl-9 pr-4 text-xs font-bold text-slate-300 outline-none focus:ring-1 focus:ring-amber-500/50"
+                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2 pl-9 pr-4 text-xs font-bold text-slate-600 dark:text-slate-300 outline-none focus:ring-1 focus:ring-amber-500/50"
                   />
                 </div>
                 <div className="flex items-center gap-2">
-                   <span className="px-2 py-0.5 bg-slate-800 rounded-md text-[9px] font-black text-amber-500 mono">{filteredData.length} BLOCS</span>
+                   <span className="px-2 py-0.5 bg-slate-100 dark:bg-slate-800 rounded-md text-[9px] font-black text-amber-500 mono">{filteredData.length} BLOCS</span>
                 </div>
              </div>
              
              <div className="flex-1 overflow-auto custom-scrollbar">
                 <table className="w-full text-left border-separate border-spacing-0">
-                  <thead className="bg-slate-900 sticky top-0 z-10">
+                  <thead className="bg-white dark:bg-slate-900 sticky top-0 z-10">
                     <tr className="text-[9px] font-black text-slate-500 uppercase tracking-widest">
-                      <th className="px-6 py-4 border-b border-slate-800">{settings.headerName}</th>
-                      <th className="px-6 py-4 border-b border-slate-800 text-center">{settings.headerCount}</th>
-                      <th className="px-6 py-4 border-b border-slate-800">{settings.headerType}</th>
+                      <th className="px-6 py-4 border-b border-slate-200 dark:border-slate-800">{settings.headerName}</th>
+                      <th className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 text-center">{settings.headerCount}</th>
+                      <th className="px-6 py-4 border-b border-slate-200 dark:border-slate-800">{settings.headerType}</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-800/30">
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800/30">
                     {filteredData.length > 0 ? filteredData.map((item, i) => (
                       <tr key={i} className="group hover:bg-amber-500/[0.02] transition-colors">
-                        <td className="px-6 py-4 text-sm font-bold text-slate-200 group-hover:text-amber-400">{item.name}</td>
-                        <td className="px-6 py-4 text-center text-xs font-black text-amber-400 mono">{item.count}</td>
+                        <td className="px-6 py-4 text-sm font-bold text-slate-700 dark:text-slate-200 group-hover:text-amber-600 dark:group-hover:text-amber-400">{item.name}</td>
+                        <td className="px-6 py-4 text-center text-xs font-black text-amber-600 dark:text-amber-400 mono">{item.count}</td>
                         <td className="px-6 py-4 text-[10px] font-bold text-slate-500 uppercase">{item.type}</td>
                       </tr>
                     )) : (
@@ -256,13 +256,13 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
           <section className="space-y-4">
              <div className="flex items-center gap-2 mb-2">
                 <Download size={14} className="text-amber-500" />
-                <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-widest">EXPORTATION</h4>
+                <h4 className="text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest">EXPORTATION</h4>
              </div>
              <div className="grid grid-cols-3 gap-3">
                 <button 
                   onClick={handleExportTxt}
                   disabled={filteredData.length === 0}
-                  className="py-3 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl font-black text-[9px] uppercase tracking-widest border border-slate-700 transition-all flex flex-col items-center justify-center gap-2 disabled:opacity-50"
+                  className="py-3 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl font-black text-[9px] uppercase tracking-widest border border-slate-200 dark:border-slate-700 transition-all flex flex-col items-center justify-center gap-2 disabled:opacity-50"
                 >
                   <Download size={16} />
                   <span>Export TXT</span>
@@ -270,7 +270,7 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                 <button 
                   onClick={handleExportExcel}
                   disabled={isExporting || data.length === 0}
-                  className="py-3 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl font-black text-[9px] uppercase tracking-widest border border-slate-700 transition-all flex flex-col items-center justify-center gap-2"
+                  className="py-3 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl font-black text-[9px] uppercase tracking-widest border border-slate-200 dark:border-slate-700 transition-all flex flex-col items-center justify-center gap-2"
                 >
                   {isExporting ? <Loader2 size={16} className="animate-spin" /> : <FileSpreadsheet size={16} />}
                   <span>Export Excel</span>
@@ -290,50 +290,50 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
 
         {/* Settings Overlay (SettingsWindow.py equivalent) */}
         {showSettings && (
-          <div className="absolute inset-0 z-20 bg-slate-950/90 backdrop-blur-md p-8 flex flex-col animate-in fade-in duration-200">
+          <div className="absolute inset-0 z-20 bg-white/95 dark:bg-slate-950/90 backdrop-blur-md p-8 flex flex-col animate-in fade-in duration-200">
              <div className="flex items-center justify-between mb-8">
-                <h3 className="text-lg font-black text-white uppercase tracking-widest">PARAMÈTRES DE COMPTAGE</h3>
-                <button onClick={() => setShowSettings(false)} className="text-slate-500 hover:text-white"><X size={24}/></button>
+                <h3 className="text-lg font-black text-slate-900 dark:text-white uppercase tracking-widest">PARAMÈTRES DE COMPTAGE</h3>
+                <button onClick={() => setShowSettings(false)} className="text-slate-500 hover:text-slate-900 dark:hover:text-white"><X size={24}/></button>
              </div>
              
              <div className="flex-1 space-y-6">
-                <div className="space-y-4 p-6 bg-slate-900 border border-slate-800 rounded-3xl">
+                <div className="space-y-4 p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl">
                    <p className="text-[10px] font-black text-amber-500 uppercase tracking-widest mb-4">En-têtes de Colonne</p>
                    <div className="grid grid-cols-1 gap-4">
                       <div className="space-y-1.5">
                         <label className="text-[9px] font-bold text-slate-500 uppercase px-1">Titre du Tableau</label>
-                        <input value={settings.title} onChange={(e) => setSettings({...settings, title: e.target.value})} className="w-full bg-slate-950 border border-slate-800 rounded-xl py-2 px-4 text-xs font-bold text-slate-200" />
+                        <input value={settings.title} onChange={(e) => setSettings({...settings, title: e.target.value})} className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2 px-4 text-xs font-bold text-slate-700 dark:text-slate-200" />
                       </div>
                       <div className="grid grid-cols-3 gap-3">
                         <div className="space-y-1.5">
                           <label className="text-[9px] font-bold text-slate-500 uppercase px-1">Nom Bloc</label>
-                          <input value={settings.headerName} onChange={(e) => setSettings({...settings, headerName: e.target.value})} className="w-full bg-slate-950 border border-slate-800 rounded-xl py-2 px-4 text-xs" />
+                          <input value={settings.headerName} onChange={(e) => setSettings({...settings, headerName: e.target.value})} className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2 px-4 text-xs" />
                         </div>
                         <div className="space-y-1.5">
                           <label className="text-[9px] font-bold text-slate-500 uppercase px-1">Quantité</label>
-                          <input value={settings.headerCount} onChange={(e) => setSettings({...settings, headerCount: e.target.value})} className="w-full bg-slate-950 border border-slate-800 rounded-xl py-2 px-4 text-xs" />
+                          <input value={settings.headerCount} onChange={(e) => setSettings({...settings, headerCount: e.target.value})} className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2 px-4 text-xs" />
                         </div>
                         <div className="space-y-1.5">
                           <label className="text-[9px] font-bold text-slate-500 uppercase px-1">Type</label>
-                          <input value={settings.headerType} onChange={(e) => setSettings({...settings, headerType: e.target.value})} className="w-full bg-slate-950 border border-slate-800 rounded-xl py-2 px-4 text-xs" />
+                          <input value={settings.headerType} onChange={(e) => setSettings({...settings, headerType: e.target.value})} className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2 px-4 text-xs" />
                         </div>
                       </div>
                    </div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-6">
-                   <div className="p-6 bg-slate-900 border border-slate-800 rounded-3xl">
+                   <div className="p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl">
                       <p className="text-[10px] font-black text-amber-500 uppercase tracking-widest mb-4">Trier par</p>
                       <div className="space-y-3">
-                         <button onClick={() => setSettings({...settings, sortBy: 'name'})} className={`w-full py-2.5 rounded-xl border text-[10px] font-black uppercase transition-all ${settings.sortBy === 'name' ? 'bg-amber-500 text-slate-950 border-amber-400' : 'bg-slate-950 text-slate-500 border-slate-800'}`}>Nom</button>
-                         <button onClick={() => setSettings({...settings, sortBy: 'count'})} className={`w-full py-2.5 rounded-xl border text-[10px] font-black uppercase transition-all ${settings.sortBy === 'count' ? 'bg-amber-500 text-slate-950 border-amber-400' : 'bg-slate-950 text-slate-500 border-slate-800'}`}>Quantité</button>
+                         <button onClick={() => setSettings({...settings, sortBy: 'name'})} className={`w-full py-2.5 rounded-xl border text-[10px] font-black uppercase transition-all ${settings.sortBy === 'name' ? 'bg-amber-500 text-slate-950 border-amber-400' : 'bg-slate-50 dark:bg-slate-950 text-slate-500 border-slate-200 dark:border-slate-800'}`}>Nom</button>
+                         <button onClick={() => setSettings({...settings, sortBy: 'count'})} className={`w-full py-2.5 rounded-xl border text-[10px] font-black uppercase transition-all ${settings.sortBy === 'count' ? 'bg-amber-500 text-slate-950 border-amber-400' : 'bg-slate-50 dark:bg-slate-950 text-slate-500 border-slate-200 dark:border-slate-800'}`}>Quantité</button>
                       </div>
                    </div>
-                   <div className="p-6 bg-slate-900 border border-slate-800 rounded-3xl">
+                   <div className="p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl">
                       <p className="text-[10px] font-black text-amber-500 uppercase tracking-widest mb-4">Ordre</p>
                       <div className="space-y-3">
-                         <button onClick={() => setSettings({...settings, sortOrder: 'asc'})} className={`w-full py-2.5 rounded-xl border text-[10px] font-black uppercase transition-all ${settings.sortOrder === 'asc' ? 'bg-amber-500 text-slate-950 border-amber-400' : 'bg-slate-950 text-slate-500 border-slate-800'}`}>Croissant</button>
-                         <button onClick={() => setSettings({...settings, sortOrder: 'desc'})} className={`w-full py-2.5 rounded-xl border text-[10px] font-black uppercase transition-all ${settings.sortOrder === 'desc' ? 'bg-amber-500 text-slate-950 border-amber-400' : 'bg-slate-950 text-slate-500 border-slate-800'}`}>Décroissant</button>
+                         <button onClick={() => setSettings({...settings, sortOrder: 'asc'})} className={`w-full py-2.5 rounded-xl border text-[10px] font-black uppercase transition-all ${settings.sortOrder === 'asc' ? 'bg-amber-500 text-slate-950 border-amber-400' : 'bg-slate-50 dark:bg-slate-950 text-slate-500 border-slate-200 dark:border-slate-800'}`}>Croissant</button>
+                         <button onClick={() => setSettings({...settings, sortOrder: 'desc'})} className={`w-full py-2.5 rounded-xl border text-[10px] font-black uppercase transition-all ${settings.sortOrder === 'desc' ? 'bg-amber-500 text-slate-950 border-amber-400' : 'bg-slate-50 dark:bg-slate-950 text-slate-500 border-slate-200 dark:border-slate-800'}`}>Décroissant</button>
                       </div>
                    </div>
                 </div>
@@ -349,9 +349,9 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
         )}
 
         {/* Footer */}
-        <div className="p-6 bg-slate-950/50 border-t border-slate-800 flex items-center justify-between px-10">
+        <div className="p-6 bg-slate-50 dark:bg-slate-950/50 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between px-10">
            <div className="flex items-center gap-3">
-              <div className={`w-2 h-2 rounded-full ${heartbeat.connected ? 'bg-amber-500 animate-pulse' : 'bg-slate-700'}`} />
+              <div className={`w-2 h-2 rounded-full ${heartbeat.connected ? 'bg-amber-500 animate-pulse' : 'bg-slate-200 dark:bg-slate-700'}`} />
               <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest">
                 {heartbeat.connected ? `Session CAD: ${heartbeat.active_document || 'connectée'}` : 'Session CAD: non connectée'}
               </span>

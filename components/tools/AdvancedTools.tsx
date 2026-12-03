@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Sparkles, Activity, Eraser, Ruler, Layers2, Loader2, CheckCircle } from 'lucide-react';
+import React, { useState } from 'react';
+import { Sparkles, Activity, Eraser, Ruler, Layers2, Loader2, CheckCircle, RefreshCw } from 'lucide-react';
 import { CADService } from '../../bridge';
 import { useToast } from '../ToastContext';
 
@@ -16,28 +16,30 @@ const AdvancedTools: React.FC = () => {
   const [purgeSuccess, setPurgeSuccess] = useState(false);
   const [stats, setStats] = useState<DrawingStats | null>(null);
   const [statsError, setStatsError] = useState('');
+  const [isLoadingStats, setIsLoadingStats] = useState(false);
 
-  useEffect(() => {
-    let alive = true;
-    CADService.getDrawingStats()
-      .then((data: any) => {
-        if (!alive) return;
-        if (data?.error) {
-          setStatsError(String(data.error));
-          return;
-        }
-        setStats({
-          drawing: typeof data?.drawing === 'string' ? data.drawing : '',
-          entities: typeof data?.entities === 'number' ? data.entities : 0,
-          blocks: typeof data?.blocks === 'number' ? data.blocks : 0,
-          xrefs: Array.isArray(data?.xrefs) ? data.xrefs : []
-        });
-      })
-      .catch((err: any) => {
-        if (alive) setStatsError(err?.message || String(err));
+  const handleScanStats = async () => {
+    setIsLoadingStats(true);
+    setStatsError('');
+    setStats(null);
+    try {
+      const data: any = await CADService.getDrawingStats();
+      if (data?.error) {
+        setStatsError(String(data.error));
+        return;
+      }
+      setStats({
+        drawing: typeof data?.drawing === 'string' ? data.drawing : '',
+        entities: typeof data?.entities === 'number' ? data.entities : 0,
+        blocks: typeof data?.blocks === 'number' ? data.blocks : 0,
+        xrefs: Array.isArray(data?.xrefs) ? data.xrefs : []
       });
-    return () => { alive = false; };
-  }, []);
+    } catch (err: any) {
+      setStatsError(err?.message || String(err));
+    } finally {
+      setIsLoadingStats(false);
+    }
+  };
 
   const handlePurge = async () => {
     setIsPurging(true);
@@ -107,7 +109,7 @@ const AdvancedTools: React.FC = () => {
               ))
             ) : (
               <div className="text-[10px] font-bold text-slate-400">
-                {stats ? 'Aucune référence externe dans le dessin actif.' : 'Lecture des références externes...'}
+                {stats ? 'Aucune référence externe dans le dessin actif.' : 'Cliquez sur « Scanner » pour lire le dessin actif.'}
               </div>
             )}
           </div>
@@ -132,8 +134,17 @@ const AdvancedTools: React.FC = () => {
               <Activity size={20} />
             </div>
             <h3 className="text-lg font-bold text-slate-900 dark:text-white">Drawing Statistics</h3>
+            <button
+              onClick={handleScanStats}
+              disabled={isLoadingStats}
+              className="ml-auto px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-[10px] font-bold uppercase text-slate-600 dark:text-slate-300 hover:border-emerald-500 disabled:opacity-50 flex items-center gap-2"
+            >
+              <RefreshCw size={13} className={isLoadingStats ? 'animate-spin' : ''} />
+              {isLoadingStats ? 'Scan...' : 'Scanner'}
+            </button>
           </div>
           {statsError && <div className="mb-4 text-[10px] font-bold text-rose-600 break-words">{statsError}</div>}
+          {!stats && !statsError && <div className="mb-4 text-[10px] text-slate-400">Aucune lecture lancée. Utilisez le bouton Scanner.</div>}
           <div className="grid grid-cols-2 gap-4">
             <div className="p-4 bg-slate-50 dark:bg-slate-950 rounded-2xl border border-slate-100 dark:border-slate-800 text-center">
               <span className="text-[9px] font-bold text-slate-400 dark:text-slate-500 uppercase block mb-1">Entities</span>

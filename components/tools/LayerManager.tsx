@@ -9,6 +9,9 @@ import { CADService } from '../../bridge';
 import { LayerData } from '../../types';
 import { Tooltip } from '../Tooltip';
 import { useToast } from '../ToastContext';
+import { readCachedJSON, writeCachedJSON } from '../../utils/localCache';
+import { useColorManager } from '../shared/ColorManagerContext';
+import RgbColorPicker from '../shared/RgbColorPicker';
 
 // Generate the standard AutoCAD ACI palette (255 colors)
 const generateACI = () => {
@@ -32,65 +35,13 @@ const generateACI = () => {
 };
 const ACI_PALETTE = generateACI();
 
-// Utility for robust color parsing converting any CSS/ACI color string to RGB
-const hexToRgb = (color: string): { r: number; g: number; b: number } => {
-  if (!color) return { r: 255, g: 255, b: 255 };
-  
-  // 1) ACI Index
-  const index = parseInt(color);
-  if (!isNaN(index) && index >= 1 && index <= 255) {
-    const paletted = ACI_PALETTE[index - 1];
-    return hexToRgb(paletted);
-  }
-  
-  const cleanColor = color.trim().toLowerCase();
-  
-  // 2) Hex (shorthand and longhand)
-  if (cleanColor.startsWith('#')) {
-    const shorthandRegex = /^#?([a-f\d])([a-f\d])([a-f\d])$/i;
-    const fullHex = cleanColor.replace(shorthandRegex, (_, r, g, b) => r + r + g + g + b + b);
-    const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(fullHex);
-    return result ? {
-      r: parseInt(result[1], 16),
-      g: parseInt(result[2], 16),
-      b: parseInt(result[3], 16)
-    } : { r: 255, g: 255, b: 255 };
-  }
-  
-  // 3) RGB style
-  if (cleanColor.startsWith('rgb')) {
-    const match = cleanColor.match(/rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)/i);
-    if (match) {
-      return { r: parseInt(match[1]), g: parseInt(match[2]), b: parseInt(match[3]) };
-    }
-  }
-  
-  // 4) HSL style
-  if (cleanColor.startsWith('hsl')) {
-    const match = cleanColor.match(/hsl\(\s*(\d+)\s*,\s*(\d+)%\s*,\s*(\d+)%\s*\)/i);
-    if (match) {
-      const h = parseInt(match[1]);
-      const s = parseInt(match[2]) / 100;
-      const l = parseInt(match[3]) / 100;
-      const k = (n: number) => (n + h / 30) % 12;
-      const a = s * Math.min(l, 1 - l);
-      const f = (n: number) => {
-        const col = l - a * Math.max(Math.min(k(n) - 3, 9 - k(n), 1), -1);
-        return Math.round(255 * col);
-      };
-      return { r: f(0), g: f(8), b: f(4) };
-    }
-  }
-  
-  return { r: 255, g: 255, b: 255 };
-};
-
 interface LayerManagerProps {
   activeFile?: string;
 }
 
 const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
   const { addToast } = useToast();
+  const { rgb, setRgb } = useColorManager();
   const [layers, setLayers] = useState<LayerData[]>([]);
   const [linetypes, setLinetypes] = useState<string[]>([]);
   const localLinetypesRef = useRef<string[]>([]);
@@ -109,20 +60,25 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
 
   const cacheKeyLayers = useMemo(() => `kjl_opt_layers_${activeFile || 'default'}`, [activeFile]);
 
-  const fetchLayers = async (forceFresh = false) => {
+  useEffect(() => {
+    if (showColorPicker && colorTab === 'rgb') {
+      setForm((current) => ({ ...current, color: rgb }));
+    }
+  }, [colorTab, rgb, showColorPicker]);
+
+  const fetchLayers = async (forceFresh = false): Promise<boolean> => {
+    if (!activeFile) {
+      addToast("Ouvrez un dessin AutoCAD avant de lancer le scan des calques.", "info");
+      return false;
+    }
     setLoading(true);
     if (!forceFresh) {
-      const cached = localStorage.getItem(cacheKeyLayers);
-      if (cached) {
-        try {
-          const parsed = JSON.parse(cached);
-          setLayers(parsed);
-          setLoading(false);
-          addToast(`Calques de [${activeFile || 'default'}] chargés du cache local !`, "info");
-          return;
-        } catch (e) {
-          console.error("Layer cache reading error", e);
-        }
+      const cached = readCachedJSON<LayerData[]>(cacheKeyLayers);
+      if (Array.isArray(cached) && cached.length > 0) {
+        setLayers(cached);
+        setLoading(false);
+        addToast(`Calques de [${activeFile || 'default'}] chargés du cache local !`, "info");
+        return true;
       }
     }
 
@@ -130,7 +86,7 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
       const data = await CADService.fetchLayers();
       if (Array.isArray(data)) {
         setLayers(data);
-        localStorage.setItem(cacheKeyLayers, JSON.stringify(data));
+        return true;
       } else if (data?.error) {
         addToast(`Lecture des calques impossible : ${data.error}`, "error");
       }
@@ -140,38 +96,42 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
       addToast(`Lecture des calques impossible : ${e?.message || String(e)}`, "error");
     }
     finally { setLoading(false); }
+    return false;
   };
 
-  useEffect(() => { fetchLayers(); }, [activeFile, cacheKeyLayers]);
-
   // Linetypes come from the active AutoCAD document; .lin imports stay local.
+  const loadLinetypes = async () => {
+    try {
+      const data = await CADService.getLinetypes();
+      const real = Array.isArray(data)
+        ? data.filter((lt): lt is string => typeof lt === 'string')
+        : [];
+      setLinetypes(Array.from(new Set([...real, ...localLinetypesRef.current])));
+    } catch (e: any) {
+      addToast(`Lecture des types de ligne impossible : ${e?.message || String(e)}`, "error");
+    }
+  };
+
+  const handleScanCAD = async () => {
+    if (await fetchLayers(true)) {
+      await loadLinetypes();
+    }
+  };
+
   useEffect(() => {
-    let cancelled = false;
-    const loadLinetypes = async () => {
-      try {
-        const data = await CADService.getLinetypes();
-        const real = Array.isArray(data)
-          ? data.filter((lt): lt is string => typeof lt === 'string')
-          : [];
-        if (!cancelled) {
-          setLinetypes(Array.from(new Set([...real, ...localLinetypesRef.current])));
-        }
-      } catch (e: any) {
-        if (!cancelled) {
-          addToast(`Lecture des types de ligne impossible : ${e?.message || String(e)}`, "error");
-        }
-      }
-    };
-    loadLinetypes();
-    return () => { cancelled = true; };
+    setLayers([]);
+    setLinetypes([...localLinetypesRef.current]);
   }, [activeFile]);
 
-  // Persist layers whenever they change
+  // Persist layers whenever they change (safe against quota errors)
   useEffect(() => {
     if (layers.length > 0) {
-      localStorage.setItem(cacheKeyLayers, JSON.stringify(layers));
+      const write = writeCachedJSON(cacheKeyLayers, layers);
+      if (!write.ok) {
+        addToast(`Cache des calques non enregistré : ${write.error}`, "error");
+      }
     }
-  }, [layers, cacheKeyLayers]);
+  }, [layers, cacheKeyLayers, addToast]);
 
   const filteredAndSortedLayers = useMemo(() => {
     let result = layers.filter(l => l.name.toLowerCase().includes(searchQuery.toLowerCase()));
@@ -323,34 +283,6 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
     if (csvInputRef.current) csvInputRef.current.value = '';
   };
 
-  const handleColorWheelClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x = e.clientX - rect.left - rect.width / 2;
-    const y = e.clientY - rect.top - rect.height / 2;
-    const radius = Math.sqrt(x * x + y * y);
-    const maxRadius = rect.width / 2;
-    
-    if (radius <= maxRadius) {
-      let angle = Math.atan2(y, x) * (180 / Math.PI) + 90;
-      if (angle < 0) angle += 360;
-      
-      const saturation = Math.min(100, (radius / maxRadius) * 100);
-      const h = angle;
-      const s = saturation;
-      const l = 50 + (100 - saturation) / 2;
-      
-      const l1 = l / 100;
-      const a = s * Math.min(l1, 1 - l1) / 100;
-      const f = (n: number) => {
-        const k = (n + h / 30) % 12;
-        const color = l1 - a * Math.max(Math.min(k - 3, 9 - k, 1), -1);
-        return Math.round(255 * color).toString(16).padStart(2, '0');
-      };
-      const hex = `#${f(0)}${f(8)}${f(4)}`;
-      setForm({ ...form, color: hex });
-    }
-  };
-
   const inputClass = "w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2.5 pl-10 pr-4 text-xs font-bold text-slate-800 dark:text-slate-200 outline-none focus:ring-1 focus:ring-emerald-500/50 transition-all";
   const labelClass = "text-[9px] font-black text-slate-400 dark:text-slate-500 uppercase px-1";
 
@@ -485,48 +417,15 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
                     </div>
                   </div>
                 ) : (
-                  <div className="space-y-4">
-                    {/* Compact circular canvas picker */}
-                    <div className="flex flex-col items-center gap-2">
-                      <div 
-                        className="relative w-40 h-40 rounded-full overflow-hidden shadow-md border-4 border-slate-100 dark:border-slate-850 cursor-crosshair"
-                        style={{ background: 'conic-gradient(from 90deg, red, yellow, lime, aqua, blue, magenta, red)' }}
-                        onClick={handleColorWheelClick}
-                      >
-                        <div className="absolute inset-0 rounded-full" style={{ background: 'radial-gradient(circle, white 0%, transparent 100%)' }} />
-                      </div>
-                      <span className="text-[8px] font-black text-slate-400 uppercase tracking-widest">Tap Spectrum Wheel</span>
-                    </div>
-
-                    {/* RGB manual feedback fields and sliders */}
-                    <div className="space-y-2">
-                      <div className="grid grid-cols-3 gap-2">
-                        <div className="bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 rounded-xl p-1.5 text-center">
-                          <span className="text-[7px] font-black text-slate-400 block uppercase">Red</span>
-                          <span className="text-xs font-mono font-black text-slate-800 dark:text-slate-100">{hexToRgb(form.color).r}</span>
-                        </div>
-                        <div className="bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 rounded-xl p-1.5 text-center">
-                          <span className="text-[7px] font-black text-slate-400 block uppercase">Green</span>
-                          <span className="text-xs font-mono font-black text-slate-800 dark:text-slate-100">{hexToRgb(form.color).g}</span>
-                        </div>
-                        <div className="bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 rounded-xl p-1.5 text-center">
-                          <span className="text-[7px] font-black text-slate-500 block uppercase">Blue</span>
-                          <span className="text-xs font-mono font-black text-slate-800 dark:text-slate-100">{hexToRgb(form.color).b}</span>
-                        </div>
-                      </div>
-
-                      {/* Manual Hex color input */}
-                      <div className="flex bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 rounded-xl px-3 py-2 items-center justify-between">
-                        <span className="text-[8px] font-black text-slate-450 uppercase">Hex Color</span>
-                        <input 
-                          type="text" 
-                          value={form.color.startsWith('#') ? form.color : '#ffffff'} 
-                          onChange={(e) => setForm({...form, color: e.target.value})}
-                          className="bg-transparent text-right outline-none font-mono text-xs font-black text-slate-800 dark:text-slate-100 w-24 uppercase focus:text-emerald-500"
-                        />
-                      </div>
-                    </div>
-                  </div>
+                  <RgbColorPicker
+                    color={rgb}
+                    compact
+                    onChange={(color) => {
+                      setRgb(color);
+                      setForm((current) => ({ ...current, color }));
+                    }}
+                    onError={(message) => addToast(message, 'error')}
+                  />
                 )}
 
                 {/* Instant Inline applier */}
@@ -580,7 +479,7 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
            <h3 className="text-[10px] font-black text-slate-500 uppercase tracking-widest mb-4">Global Actions</h3>
            <div className="grid grid-cols-2 gap-3">
              <Tooltip content="Scan & query active CAD drawing layers" position="top">
-               <button onClick={() => fetchLayers(true)} className="w-full py-3 bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 text-slate-600 dark:text-slate-300 rounded-xl border border-slate-200 dark:border-slate-700 transition-all flex items-center justify-center gap-2 text-[10px] font-bold uppercase animate-button">
+               <button onClick={handleScanCAD} disabled={loading} className="w-full py-3 bg-slate-100 dark:bg-slate-800 hover:bg-emerald-50 text-slate-600 dark:text-slate-300 rounded-xl border border-slate-200 dark:border-slate-700 transition-all flex items-center justify-center gap-2 text-[10px] font-bold uppercase animate-button disabled:opacity-50">
                  <RefreshCw size={14} /> SCAN CAD
                </button>
              </Tooltip>

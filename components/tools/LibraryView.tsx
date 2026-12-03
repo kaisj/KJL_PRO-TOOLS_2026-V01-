@@ -49,7 +49,7 @@ interface TrashItem {
   extension: string;
 }
 
-const LibraryView: React.FC = () => {
+const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
   const { addToast } = useToast();
   
   // Navigation & Tabs
@@ -1311,7 +1311,7 @@ const LibraryView: React.FC = () => {
                       <AlertTriangle className="text-amber-500 shrink-0" size={20} />
                       <div>
                         <h4 className="text-xs font-black text-amber-600 dark:text-amber-400 uppercase mb-1">AUDIT TECHNIQUE : Blocs hors-version</h4>
-                        <p className="text-[10px] text-slate-500 dark:text-slate-400 font-medium">Certains blocs insérés dans vos dessins CAO actifs ne coïncident pas avec la bibliothèque de référence Cloud KJL (Standard details). Utilisez le bouton de synchronisation pour les rafraîchir en une fois sans casser les géométries.</p>
+                        <p className="text-[10px] text-slate-500 dark:text-slate-400 font-medium">Les empreintes des blocs suivis sont comparées à la bibliothèque KJL. Les blocs anciens sans empreinte sont marqués « non suivis » ; synchronisez-les pour démarrer leur suivi.</p>
                       </div>
                     </div>
 
@@ -1332,16 +1332,24 @@ const LibraryView: React.FC = () => {
                               <td className="p-3 font-black text-slate-800 dark:text-slate-100 uppercase flex items-center gap-2">
                                 <GitBranch size={13} className="text-rose-500" />  {item.name}
                               </td>
-                              <td className="p-3 font-mono text-rose-500 font-bold">{item.current_version}</td>
+                              <td className={`p-3 font-mono font-bold ${item.status === 'outdated' ? 'text-rose-500' : item.status === 'current' ? 'text-emerald-500' : 'text-slate-400'}`}>
+                                {item.current_version || (item.status === 'untracked' ? 'Non suivi' : '—')}
+                              </td>
                               <td className="p-3 font-mono text-emerald-500 font-bold">{item.library_version}</td>
                               <td className="p-3 font-semibold text-slate-600 dark:text-slate-300">{item.count} fois</td>
                               <td className="p-3 text-right">
-                                <button 
-                                  onClick={() => handleUpdateDrawingBlock(item.name)} 
-                                  className="py-1 px-2.5 rounded bg-amber-500 hover:bg-amber-600 text-slate-900 font-black text-[8px] uppercase tracking-wider transition-all flex items-center gap-1.5 ml-auto text-xs"
-                                >
-                                  <RefreshCw size={10} /> SYNCHRONISER
-                                </button>
+                                {item.status === 'current' ? (
+                                  <span className="text-emerald-500 font-black uppercase">À jour</span>
+                                ) : item.status === 'unavailable' ? (
+                                  <span className="text-slate-400 font-bold uppercase">Source absente</span>
+                                ) : (
+                                  <button
+                                    onClick={() => handleUpdateDrawingBlock(item.name)}
+                                    className="py-1 px-2.5 rounded bg-amber-500 hover:bg-amber-600 text-slate-900 font-black text-[8px] uppercase tracking-wider transition-all flex items-center gap-1.5 ml-auto text-xs"
+                                  >
+                                    <RefreshCw size={10} /> {item.status === 'untracked' ? 'SUIVRE' : 'SYNCHRONISER'}
+                                  </button>
+                                )}
                               </td>
                             </tr>
                           ))}
@@ -1481,7 +1489,7 @@ const LibraryView: React.FC = () => {
                 <div className="aspect-square bg-slate-950 rounded-2xl border border-slate-850 relative shadow-inner overflow-hidden flex items-center justify-center">
                   {isCAD ? (
                     /* Real dynamic 3D geometry engine */
-                    <AssetVisualizer assetId={current.id} autoRotateInit={true} />
+                    <AssetVisualizer assetId={current.id} autoRotateInit={true} isDarkMode={isDarkMode} />
                   ) : (
                     /* Elegant description match real documents preview metadata panels */
                     <div className="p-6 w-full h-full flex flex-col justify-between text-left">

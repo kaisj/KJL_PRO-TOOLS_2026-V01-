@@ -1,0 +1,251 @@
+using System.IO;
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Windows.Threading;
+using Autodesk.AutoCAD.Runtime;
+using AcadApp = Autodesk.AutoCAD.ApplicationServices.Core.Application;
+
+[assembly: ExtensionApplication(typeof(KJLProToolsBridge.PluginEntry))]
+[assembly: CommandClass(typeof(KJLProToolsBridge.PluginCommands))]
+
+namespace KJLProToolsBridge;
+
+public sealed class PluginEntry : IExtensionApplication
+{
+    public const int DefaultPort = 5055;
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = null,
+        WriteIndented = false
+    };
+
+    internal static BridgeRuntime? Runtime { get; private set; }
+    internal static int ActivePort { get; private set; } = DefaultPort;
+
+    private HttpListener? _listener;
+    private CancellationTokenSource? _cts;
+    private CadDocumentOps? _docOps;
+    private CadBlockOps? _blockOps;
+    private CadColorizerOps? _colorizerOps;
+    private CadBlockLabelOps? _blockLabelOps;
+
+    public void Initialize()
+    {
+        try
+        {
+            var portStr = Environment.GetEnvironmentVariable("KJL_CAD_PLUGIN_PORT");
+            ActivePort = int.TryParse(portStr, out int p) && p > 0 ? p : DefaultPort;
+
+            var dispatcher = Dispatcher.CurrentDispatcher;
+            Runtime = new BridgeRuntime(dispatcher);
+            Runtime.AttachEvents();
+
+            _docOps = new CadDocumentOps(Runtime);
+            _blockOps = new CadBlockOps(Runtime);
+            _colorizerOps = new CadColorizerOps(Runtime);
+            _blockLabelOps = new CadBlockLabelOps(Runtime);
+            _blockLabelOps.AttachFollowEvents();
+
+            _cts = new CancellationTokenSource();
+            _listener = new HttpListener();
+            _listener.Prefixes.Add($"http://127.0.0.1:{ActivePort}/");
+            _listener.Start();
+
+            Task.Run(() => AcceptLoopAsync(_cts.Token));
+
+            WriteBannerToEditor($"[KJL Pro Bridge .NET] Serveur in-process démarré sur http://127.0.0.1:{ActivePort}/ (Zéro COM)");
+        }
+        catch (System.Exception ex)
+        {
+            WriteBannerToEditor($"[KJL Pro Bridge .NET] Erreur d'initialisation : {ex.Message}");
+        }
+    }
+
+    public void Terminate()
+    {
+        try
+        {
+            _cts?.Cancel();
+            _listener?.Stop();
+            _listener?.Close();
+            _blockLabelOps?.DetachFollowEvents();
+            Runtime?.DetachEvents();
+        }
+        catch
+        {
+            // Ignore shutdown errors
+        }
+    }
+
+    private async Task AcceptLoopAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested && _listener != null && _listener.IsListening)
+        {
+            HttpListenerContext ctx;
+            try
+            {
+                ctx = await _listener.GetContextAsync();
+            }
+            catch (HttpListenerException) when (ct.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (ObjectDisposedException)
+            {
+                break;
+            }
+            catch
+            {
+                continue;
+            }
+
+            _ = Task.Run(() => HandleRequestAsync(ctx), ct);
+        }
+    }
+
+    private async Task HandleRequestAsync(HttpListenerContext ctx)
+    {
+        var req = ctx.Request;
+        var res = ctx.Response;
+        res.ContentType = "application/json; charset=utf-8";
+        res.Headers["Cache-Control"] = "no-store";
+
+        try
+        {
+            var path = (req.Url?.AbsolutePath ?? "/").TrimEnd('/').ToLowerInvariant();
+            if (string.IsNullOrEmpty(path)) path = "/";
+
+            // Fast lock-free snapshot endpoint (never touches AutoCAD thread)
+            if (path is "/cad/state" or "/cad/health" or "/cad/watchdog")
+            {
+                var snap = Runtime!.GetSnapshot();
+                await WriteJsonAsync(res, 200, snap);
+                return;
+            }
+
+            JsonElement body = default;
+            if (req.HasEntityBody)
+            {
+                using var reader = new StreamReader(req.InputStream, req.ContentEncoding ?? Encoding.UTF8);
+                var raw = await reader.ReadToEndAsync();
+                if (!string.IsNullOrWhiteSpace(raw))
+                {
+                    using var doc = JsonDocument.Parse(raw);
+                    body = doc.RootElement.Clone();
+                }
+            }
+
+            object result = path switch
+            {
+                "/cad/activate_document" => await _docOps!.ActivateDocumentAsync(body),
+                "/cad/get_styles" => await _docOps!.GetStylesAsync(body),
+                "/cad/fetch_mleader_styles" => await _docOps!.FetchMLeaderStylesAsync(),
+                "/cad/fetch_layers" => await _docOps!.FetchLayersAsync(),
+                "/cad/get_linetypes" => await _docOps!.GetLinetypesAsync(),
+                "/cad/apply_layers" => await _docOps!.ApplyLayersAsync(body),
+                "/cad/select_polyline" => await _docOps!.SelectPolylineAsync(),
+                "/cad/check_polyline_modified" => await _docOps!.CheckPolylineModifiedAsync(),
+                "/cad/check_objects" => await _docOps!.CheckObjectsAsync(),
+                "/cad/delete_objects" => await _docOps!.DeleteObjectsAsync(body),
+                "/cad/insert_cad_block" => await _docOps!.InsertCadBlockAsync(body),
+                "/cad/insert_entities_with_handles" => await _docOps!.InsertEntitiesWithHandlesAsync(body),
+                "/cad/update_entities_live" => await _docOps!.UpdateEntitiesLiveAsync(body),
+                "/cad/create_cad_table" => await _docOps!.CreateCadTableAsync(body),
+                "/cad/get_drawing_stats" => await _docOps!.GetDrawingStatsAsync(),
+                "/cad/get_asset_geometry" => await _docOps!.GetAssetGeometryAsync(body),
+                "/cad/run_version_audit" => await _docOps!.RunVersionAuditAsync(),
+                "/cad/update_asset" => await _docOps!.UpdateAssetAsync(body),
+                "/cad/start_coordinate_labeling" => await _docOps!.StartCoordinateLabelingAsync(body),
+                "/cad/update_label_live" => await _docOps!.UpdateLabelLiveAsync(body),
+                "/cad/get_block_label_set" => await _blockLabelOps!.GetLabelSetAsync(body),
+                "/cad/create_block_labels" => await _blockLabelOps!.CreateOrUpdateAsync(body),
+                "/cad/update_block_labels_live" => await _blockLabelOps!.UpdateLiveAsync(body),
+                "/cad/delete_block_label_set" => await _blockLabelOps!.DeleteGroupAsync(body),
+
+                "/cad/scan_blocks" => await _blockOps!.ScanBlocksAsync(),
+                "/cad/scan_status" => _blockOps!.GetScanStatus(),
+                "/cad/scan_block_definitions" => await _blockOps!.ScanBlockDefinitionsAsync(),
+                "/cad/scan_definitions_status" => _blockOps!.GetDefinitionsStatus(),
+                "/cad/scan_definitions_result" => _blockOps!.GetDefinitionsResult(),
+                "/cad/run_block_count_selection" => await _blockOps!.RunBlockCountSelectionAsync(),
+                "/cad/get_block_insertion_points" => await _blockOps!.GetBlockInsertionPointsAsync(),
+                "/cad/get_block_details" => await _blockOps!.GetBlockDetailsAsync(body),
+                "/cad/zoom_block_instance" => await _blockOps!.ZoomBlockInstanceAsync(body),
+                "/cad/update_block_instance" => await _blockOps!.UpdateBlockInstanceAsync(body),
+                "/cad/update_block_instances" => await _blockOps!.UpdateBlockInstancesAsync(body),
+                "/cad/renumber_block_attributes" => await _blockOps!.RenumberBlockAttributesAsync(body),
+                "/cad/realign_block_attributes" => await _blockOps!.RealignBlockAttributesAsync(body),
+                "/cad/color_block_instance" => await _blockOps!.ColorBlockInstanceAsync(body),
+                "/cad/highlight_blocks" => await _blockOps!.HighlightBlocksAsync(body),
+                "/cad/clear_block_highlights" => await _blockOps!.ClearBlockHighlightsAsync(body),
+                "/cad/colorize_selected_blocks" => await _colorizerOps!.ApplyColorToSelectionAsync(body),
+                "/cad/scan_block_xray" => await _colorizerOps!.ScanXRaySelectionAsync(),
+                "/cad/get_block_heatmap" => await _colorizerOps!.GetHeatmapAsync(),
+                "/cad/preview_purge_blocks" => await _blockOps!.PreviewPurgeBlocksAsync(),
+                "/cad/purge_unused_blocks" => await _blockOps!.PurgeUnusedBlocksAsync(body),
+                "/cad/run_deep_purge" => await _blockOps!.RunDeepPurgeAsync(),
+                "/cad/rename_block" => await _blockOps!.RenameBlockAsync(body),
+                "/cad/batch_rename_blocks" => await _blockOps!.BatchRenameBlocksAsync(body),
+                "/cad/export_wblock" => await _blockOps!.ExportWBlockAsync(body),
+                "/cad/batch_export_wblocks" => await _blockOps!.BatchExportWBlocksAsync(body),
+
+                _ => throw new ApiException(404, $"Route plugin inconnue : {path}")
+            };
+
+            await WriteJsonAsync(res, 200, result);
+        }
+        catch (ApiException apiEx)
+        {
+            await WriteJsonAsync(res, apiEx.StatusCode, new { success = false, error = apiEx.Message });
+        }
+        catch (JsonException jsonEx)
+        {
+            await WriteJsonAsync(res, 400, new { success = false, error = $"JSON invalide : {jsonEx.Message}" });
+        }
+        catch (System.Exception ex)
+        {
+            await WriteJsonAsync(res, 500, new { success = false, error = ex.Message });
+        }
+        finally
+        {
+            try { res.Close(); } catch { }
+        }
+    }
+
+    private static async Task WriteJsonAsync(HttpListenerResponse res, int statusCode, object payload)
+    {
+        res.StatusCode = statusCode;
+        var json = JsonSerializer.Serialize(payload, JsonOptions);
+        var bytes = Encoding.UTF8.GetBytes(json);
+        res.ContentLength64 = bytes.Length;
+        await res.OutputStream.WriteAsync(bytes);
+    }
+
+    private static void WriteBannerToEditor(string message)
+    {
+        try
+        {
+            var doc = AcadApp.DocumentManager.MdiActiveDocument;
+            doc?.Editor.WriteMessage($"\n{message}\n");
+        }
+        catch
+        {
+            // Document may not be open yet during startup
+        }
+    }
+}
+
+public sealed class PluginCommands
+{
+    [CommandMethod("KJLBRIDGE")]
+    public void ShowBridgeStatus()
+    {
+        var doc = AcadApp.DocumentManager.MdiActiveDocument;
+        if (doc == null) return;
+        var snap = PluginEntry.Runtime?.GetSnapshot();
+        doc.Editor.WriteMessage(
+            $"\n[KJL Pro Bridge .NET] Port={PluginEntry.ActivePort} | Etat={snap?.cad_state ?? "?"} | Dessin={snap?.active_document ?? "Aucun"} | PID={Environment.ProcessId}\n"
+        );
+    }
+}

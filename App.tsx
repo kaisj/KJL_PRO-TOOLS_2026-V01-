@@ -11,36 +11,41 @@ import PolylinePreview from './components/tools/PolylinePreview.tsx';
 import BlockCounter from './components/tools/BlockCounter.tsx';
 import LayerManager from './components/tools/LayerManager.tsx';
 import BlockManager from './components/tools/BlockManager.tsx';
+import BlockColorizer from './components/tools/block-colorizer/index.tsx';
 import LibraryView from './components/tools/LibraryView.tsx';
 import AdvancedTools from './components/tools/AdvancedTools.tsx';
 import Settings from './components/tools/Settings.tsx';
 import { CADService, CADHeartbeat } from './bridge.ts';
+import type { OpenDrawing } from './bridge.ts';
 
 // Importation des types et du ToastContext
 import { ToolType } from './types.ts';
 import { useToast } from './components/ToastContext.tsx';
+import { ColorManagerProvider } from './components/shared/ColorManagerContext.tsx';
+import { useTheme } from './useTheme.ts';
 
 function App() {
   const [activeTool, setActiveTool] = useState<ToolType>('dashboard');
   const [isConnected, setIsConnected] = useState(false);
   const [activeFile, setActiveFile] = useState('');
-  const [availableDrawings, setAvailableDrawings] = useState<string[]>([]);
+  const [availableDrawings, setAvailableDrawings] = useState<OpenDrawing[]>([]);
   const [showLogs, setShowLogs] = useState(false);
   const [showQuickSettings, setShowQuickSettings] = useState(false);
   const [logs, setLogs] = useState<any[]>([]);
-  const [isDarkMode, setIsDarkMode] = useState(true);
+  const { isDarkMode, toggleTheme, setTheme } = useTheme();
 
   const { addToast } = useToast();
   const isFirstRender = useRef(true);
   const prevConnected = useRef(isConnected);
   const prevFile = useRef(activeFile);
+  const watchdogIssueLogged = useRef(false);
 
   useEffect(() => {
     addLog("Lancement du système KJL Pro v2026...", "info", "system");
     addLog("Démarrage du Heartbeat de communication AutoCAD Class-based...", "info", "backend");
     
     // Start background heartbeat polling
-    CADHeartbeat.start(3000);
+    CADHeartbeat.start(2000);
 
     // Subscribe to class-based resilient heartbeat updates
     const unsubscribe = CADHeartbeat.subscribe((state) => {
@@ -50,9 +55,13 @@ function App() {
       } else {
         setActiveFile('');
       }
+      setAvailableDrawings(state.connected ? state.open_documents : []);
 
-      if (state.error) {
+      if (state.connected) {
+        watchdogIssueLogged.current = false;
+      } else if (state.error && !watchdogIssueLogged.current) {
         addLog(`Watchdog: ${state.error}`, "warning", "backend");
+        watchdogIssueLogged.current = true;
       }
     });
 
@@ -61,33 +70,6 @@ function App() {
       CADHeartbeat.stop();
     };
   }, []);
-
-  // List the documents really open in AutoCAD while the bridge is connected.
-  useEffect(() => {
-    if (!isConnected) {
-      setAvailableDrawings([]);
-      return;
-    }
-    let alive = true;
-    const refreshDrawings = () => {
-      CADService.getOpenDocuments()
-        .then((docs: any) => {
-          if (!alive || !Array.isArray(docs)) return;
-          setAvailableDrawings(docs
-            .map((item: any) => (typeof item === 'string' ? item : item?.name))
-            .filter((name: any): name is string => typeof name === 'string' && name.length > 0));
-        })
-        .catch((err: any) => {
-          if (alive) addLog(`Lecture des dessins ouverts impossible : ${err?.message || String(err)}`, "warning", "backend");
-        });
-    };
-    refreshDrawings();
-    const timer = window.setInterval(refreshDrawings, 10000);
-    return () => {
-      alive = false;
-      window.clearInterval(timer);
-    };
-  }, [isConnected]);
 
   // Monitor connection states
   useEffect(() => {
@@ -132,6 +114,11 @@ function App() {
   const handleFileChange = async (file: string) => {
     addLog(`Activation du dessin ouvert : ${file}`, "info", "system");
     try {
+      const requestedDrawing = availableDrawings.find(
+        drawing => drawing.path === file || drawing.name === file
+      );
+      const expectedName = requestedDrawing?.name || file;
+      const expectedPath = requestedDrawing?.path || '';
       const result = await CADService.activateDocument(file);
       if (result?.success !== true) {
         const message = result?.error || 'réponse inattendue du bridge AutoCAD';
@@ -139,8 +126,21 @@ function App() {
         addLog(`Activation impossible : ${message}`, "error", "backend");
         return;
       }
-      addToast(`Dessin actif dans AutoCAD : ${result.active_document || file}`, "success");
-      CADHeartbeat.forceReconnect();
+      const state = await CADHeartbeat.forceReconnect();
+      const normalizePath = (path: string) => path.replace(/\//g, '\\').toLocaleLowerCase();
+      const selectedDrawingIsActive = expectedPath
+        ? normalizePath(String(result.document_path || '')) === normalizePath(expectedPath)
+        : result.active_document === expectedName;
+      const watchdogMatchesActivation = result.document_path && state.document_path
+        ? normalizePath(state.document_path) === normalizePath(result.document_path)
+        : state.active_document === result.active_document;
+      const isConfirmed = state.connected && selectedDrawingIsActive && watchdogMatchesActivation;
+      if (!isConfirmed) {
+        const message = `AutoCAD n'a pas activé « ${expectedName} ». Dessin actif : ${state.active_document || 'indisponible'}.`;
+        addToast(message, "error");
+        addLog(message, "error", "backend");
+        return;
+      }
     } catch (err: any) {
       const message = err?.message || String(err);
       addToast(`Activation impossible : ${message}`, "error");
@@ -150,12 +150,6 @@ function App() {
 
   const handleReconnect = () => {
     addLog("Tentative de reconnexion au bridge AutoCAD...", "info", "system");
-    if (isConnected) {
-      CADHeartbeat.forceDisconnect();
-      addLog("Déconnecté manuellement du bridge AutoCAD.", "warning", "system");
-      return;
-    }
-
     CADHeartbeat.forceReconnect().then((state) => {
       if (state.connected) {
         addLog("Reconnexion réussie au serveur AutoCAD !", "success", "backend");
@@ -166,7 +160,8 @@ function App() {
   };
 
   return (
-    <div className={`${isDarkMode ? 'dark' : ''} flex h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden font-sans`}>
+    <ColorManagerProvider>
+    <div className="flex h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden font-sans">
       <Sidebar activeTool={activeTool} onNavigate={setActiveTool} />
       
       <div className="flex-1 flex flex-col min-w-0">
@@ -177,7 +172,7 @@ function App() {
           onFileChange={handleFileChange}
           onReconnect={handleReconnect}
           isDarkMode={isDarkMode}
-          toggleTheme={() => setIsDarkMode(!isDarkMode)}
+          toggleTheme={toggleTheme}
         />
         
         <div className="flex-1 flex overflow-hidden relative">
@@ -185,7 +180,11 @@ function App() {
             {/* Polyline Preview Container */}
             <div className={activeTool === 'preview' ? "w-full h-full flex flex-col" : "hidden"}>
               <div className="flex-1 relative">
-                <PolylinePreview activeFile={activeFile} isActive={activeTool === 'preview'} />
+                <PolylinePreview
+                  activeFile={activeFile}
+                  isActive={activeTool === 'preview'}
+                  isDarkMode={isDarkMode}
+                />
               </div>
             </div>
 
@@ -207,14 +206,17 @@ function App() {
                 <div className={activeTool === 'blocks' ? "" : "hidden"}>
                   <BlockManager activeFile={activeFile} />
                 </div>
+                <div className={activeTool === 'colorizer' ? "" : "hidden"}>
+                  <BlockColorizer activeFile={activeFile} isConnected={isConnected} />
+                </div>
                 <div className={activeTool === 'library' ? "" : "hidden"}>
-                  <LibraryView />
+                  <LibraryView isDarkMode={isDarkMode} />
                 </div>
                 <div className={activeTool === 'advanced' ? "" : "hidden"}>
                   <AdvancedTools />
                 </div>
                 <div className={activeTool === 'settings' ? "" : "hidden"}>
-                  <Settings />
+                  <Settings isDarkMode={isDarkMode} onSetTheme={setTheme} />
                 </div>
               </ToolLayout>
             </div>
@@ -232,7 +234,7 @@ function App() {
             onClose={() => setShowQuickSettings(false)}
             isDarkMode={isDarkMode}
             toggleTheme={() => {
-              setIsDarkMode(!isDarkMode);
+              toggleTheme();
               addLog(`Thème changé vers ${!isDarkMode ? 'Sombre' : 'Clair'}`, 'info', 'ui');
             }}
           />
@@ -253,6 +255,7 @@ function App() {
         </div>
       </div>
     </div>
+    </ColorManagerProvider>
   );
 }
 

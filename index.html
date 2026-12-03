@@ -4,12 +4,25 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>KJL Pro Tools 2026</title>
+    <script>
+        (function () {
+            try {
+                var saved = localStorage.getItem('kjl.theme');
+                var dark = saved === 'dark'
+                    || (saved !== 'light' && !window.matchMedia('(prefers-color-scheme: light)').matches);
+                document.documentElement.classList.toggle('dark', dark);
+                document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+            } catch (e) {
+                document.documentElement.classList.add('dark');
+                document.documentElement.style.colorScheme = 'dark';
+            }
+        })();
+    </script>
+    <link rel="stylesheet" href="/index.css">
     <script src="https://cdn.tailwindcss.com"></script>
-    <link rel="stylesheet" href="index.css">
-    <style>
-        body { margin: 0; background-color: #020617; color: #f8fafc; font-family: 'Inter', sans-serif; }
-        #root { height: 100vh; }
-    </style>
+    <script>
+        tailwind.config = { darkMode: 'class' };
+    </script>
 <script type="importmap">
 {
   "imports": {
@@ -22,7 +35,6 @@
   }
 }
 </script>
-<link rel="stylesheet" href="/index.css">
 </head>
 <body>
     <div id="root"></div>

@@ -57,7 +57,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             const isError = toast.type === 'error';
             
             // Define styling combinations for neon alerts
-            let bgStyle = "bg-slate-900/90 dark:bg-slate-950/90 border-l-4";
+            let bgStyle = "bg-white/95 dark:bg-slate-950/90 border-l-4";
             let borderColor = "border-sky-500 shadow-sky-500/10";
             let textIconColor = "text-sky-400";
             let IconComp = Info;
@@ -83,30 +83,30 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 animate={{ opacity: 1, x: 0, scale: 1 }}
                 exit={{ opacity: 0, x: 50, scale: 0.9, transition: { duration: 0.2 } }}
                 transition={{ type: 'spring', stiffness: 350, damping: 25 }}
-                className={`pointer-events-auto flex flex-col rounded-2xl border border-slate-800/40 ${bgStyle} ${borderColor} backdrop-blur-xl p-4 shadow-2xl relative overflow-hidden group select-none min-w-[280px] max-w-[360px]`}
+                className={`pointer-events-auto flex flex-col rounded-2xl border border-slate-200 dark:border-slate-800/40 ${bgStyle} ${borderColor} backdrop-blur-xl p-4 shadow-2xl relative overflow-hidden group select-none min-w-[280px] max-w-[360px]`}
               >
                 <div className="flex items-start gap-3">
-                  <div className={`p-1 rounded-lg ${textIconColor} bg-slate-800/30 shrink-0`}>
+                  <div className={`p-1 rounded-lg ${textIconColor} bg-slate-100 dark:bg-slate-800/30 shrink-0`}>
                     <IconComp size={18} className="animate-pulse" />
                   </div>
                   <div className="flex-1 min-w-0 pr-2">
-                    <p className="text-xs font-black text-slate-100 uppercase tracking-widest mb-0.5">
+                    <p className="text-xs font-black text-slate-900 dark:text-slate-100 uppercase tracking-widest mb-0.5">
                       {toast.type === 'success' ? 'SYSTEM CONFIRMATION' : toast.type === 'error' ? 'SYSTEM ALERT' : 'SYSTEM INFO'}
                     </p>
-                    <p className="text-[11px] font-semibold text-slate-300 leading-normal break-words">
+                    <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 leading-normal break-words">
                       {toast.message}
                     </p>
                   </div>
                   <button
                     onClick={() => removeToast(toast.id)}
-                    className="p-1 hover:bg-slate-800/60 rounded-lg text-slate-400 hover:text-slate-200 transition-colors shrink-0"
+                    className="p-1 hover:bg-slate-100 dark:hover:bg-slate-800/60 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 transition-colors shrink-0"
                   >
                     <X size={14} />
                   </button>
                 </div>
 
                 {/* Animated progress bar indicator counting down to 5 seconds */}
-                <div className="absolute bottom-0 left-0 right-0 h-1 bg-slate-800/20">
+                <div className="absolute bottom-0 left-0 right-0 h-1 bg-slate-200 dark:bg-slate-800/20">
                   <motion.div 
                     initial={{ width: '100%' }}
                     animate={{ width: '0%' }}
