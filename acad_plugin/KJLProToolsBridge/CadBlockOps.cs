@@ -441,10 +441,25 @@ public sealed class CadBlockOps
             if (!layers.Has(layerName))
                 throw new ApiException(400, $"Le calque « {layerName} » n'existe pas dans ce dessin.");
 
+            var oldPosition = blockReference.Position;
+            var oldRotation = blockReference.Rotation;
+            var oldScale = blockReference.ScaleFactors;
+            var oldBlockTransform = blockReference.BlockTransform;
+            var newPosition = new Point3d(x, y, z);
+            var newRotation = rotationDegrees * Math.PI / 180.0;
+            var newScale = new Scale3d(scaleX, scaleY, scaleZ);
+            var transformChanged = oldPosition.DistanceTo(newPosition) > 1e-9
+                || Math.Abs(oldRotation - newRotation) > 1e-12
+                || Math.Abs(oldScale.X - newScale.X) > 1e-12
+                || Math.Abs(oldScale.Y - newScale.Y) > 1e-12
+                || Math.Abs(oldScale.Z - newScale.Z) > 1e-12;
+
             blockReference.Layer = layerName;
-            blockReference.Position = new Point3d(x, y, z);
-            blockReference.Rotation = rotationDegrees * Math.PI / 180.0;
-            blockReference.ScaleFactors = new Scale3d(scaleX, scaleY, scaleZ);
+            blockReference.Position = newPosition;
+            blockReference.Rotation = newRotation;
+            blockReference.ScaleFactors = newScale;
+            if (transformChanged)
+                TransformAttachedAttributes(tr, blockReference, oldBlockTransform, oldScale);
 
             var updatedInstance = new
             {
@@ -510,6 +525,15 @@ public sealed class CadBlockOps
                     && definition.IsFromExternalReference)
                     throw new ApiException(409, "Les occurrences de XRef ne peuvent pas être modifiées.");
 
+                var oldBlockTransform = blockReference.BlockTransform;
+                var oldRotation = blockReference.Rotation;
+                var oldScale = blockReference.ScaleFactors;
+                var transformChanged = rotationDegrees.HasValue
+                        && Math.Abs(oldRotation - rotationDegrees.Value * Math.PI / 180.0) > 1e-12
+                    || (scaleX.HasValue && Math.Abs(oldScale.X - scaleX.Value) > 1e-12)
+                    || (scaleY.HasValue && Math.Abs(oldScale.Y - scaleY.Value) > 1e-12)
+                    || (scaleZ.HasValue && Math.Abs(oldScale.Z - scaleZ.Value) > 1e-12);
+
                 if (rotationDegrees.HasValue)
                     blockReference.Rotation = rotationDegrees.Value * Math.PI / 180.0;
                 if (scaleX.HasValue || scaleY.HasValue || scaleZ.HasValue)
@@ -520,6 +544,8 @@ public sealed class CadBlockOps
                         scaleY ?? currentScale.Y,
                         scaleZ ?? currentScale.Z);
                 }
+                if (transformChanged)
+                    TransformAttachedAttributes(tr, blockReference, oldBlockTransform, oldScale);
 
                 updatedInstances.Add(new
                 {
@@ -577,6 +603,354 @@ public sealed class CadBlockOps
             doc.Editor.Regen();
             return new { success = true, handle, red, green, blue };
         });
+    }
+
+    public Task<object> RealignBlockAttributesAsync(JsonElement body)
+    {
+        var name = CadHelpers.GetString(body, "name").Trim();
+        var expectedDocument = CadHelpers.GetString(body, "expectedDocument").Trim();
+        var attributeTag = CadHelpers.GetString(body, "attributeTag").Trim();
+        if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(attributeTag))
+            throw new ApiException(400, "Le bloc et le tag d'attribut sont requis.");
+        if (!body.TryGetProperty("handles", out var handlesElement) || handlesElement.ValueKind != JsonValueKind.Array)
+            throw new ApiException(400, "Sélectionnez les occurrences à réaligner.");
+
+        var seenHandles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var handles = handlesElement.EnumerateArray()
+            .Where(item => item.ValueKind == JsonValueKind.String)
+            .Select(item => item.GetString()?.Trim() ?? "")
+            .Where(handle => !string.IsNullOrEmpty(handle) && seenHandles.Add(handle))
+            .ToArray();
+        if (handles.Length == 0 || handles.Length > 5000)
+            throw new ApiException(400, "La sélection doit contenir entre 1 et 5 000 occurrences.");
+
+        return _runtime.InvokeOnCadThreadAsync<object>(doc =>
+        {
+            CadHelpers.EnsureExpectedDocument(doc, expectedDocument, required: true);
+            var db = doc.Database;
+            using var tr = db.TransactionManager.StartTransaction();
+            var updates = new List<object>();
+            var skipped = new List<object>();
+
+            foreach (var handle in handles)
+            {
+                if (!CadHelpers.TryResolveHandle(db, handle, out var instanceId))
+                    throw new ApiException(404, $"L'occurrence {handle} n'existe plus. Actualisez la liste.");
+                if (tr.GetObject(instanceId, OpenMode.ForRead) is not BlockReference blockReference)
+                    throw new ApiException(409, $"L'entité {handle} n'est plus une insertion de bloc.");
+
+                var effectiveName = CadHelpers.GetEffectiveBlockName(blockReference, tr, out _);
+                if (!string.Equals(effectiveName, name, StringComparison.Ordinal))
+                    throw new ApiException(409, $"L'occurrence {handle} ne correspond plus au type de bloc affiché.");
+                if (tr.GetObject(blockReference.BlockTableRecord, OpenMode.ForRead) is BlockTableRecord refDefinition
+                    && refDefinition.IsFromExternalReference)
+                    throw new ApiException(409, "Les attributs des occurrences de XRef ne peuvent pas être modifiés.");
+
+                var definitionId = blockReference.IsDynamicBlock && !blockReference.DynamicBlockTableRecord.IsNull
+                    ? blockReference.DynamicBlockTableRecord
+                    : blockReference.BlockTableRecord;
+                if (tr.GetObject(definitionId, OpenMode.ForRead) is not BlockTableRecord definition
+                    || !definition.HasAttributeDefinitions)
+                {
+                    skipped.Add(new { handle, reason = "La définition ne contient pas d'attributs." });
+                    continue;
+                }
+
+                AttributeDefinition? targetDefinition = null;
+                foreach (ObjectId definitionEntityId in definition)
+                {
+                    if (tr.GetObject(definitionEntityId, OpenMode.ForRead) is AttributeDefinition attributeDefinition
+                        && !attributeDefinition.Constant
+                        && string.Equals(attributeDefinition.Tag, attributeTag, StringComparison.OrdinalIgnoreCase))
+                    {
+                        targetDefinition = attributeDefinition;
+                        break;
+                    }
+                }
+                if (targetDefinition == null)
+                {
+                    skipped.Add(new { handle, reason = $"Le tag « {attributeTag} » est absent de la définition." });
+                    continue;
+                }
+
+                ObjectId targetAttributeId = ObjectId.Null;
+                foreach (ObjectId attributeId in blockReference.AttributeCollection)
+                {
+                    if (tr.GetObject(attributeId, OpenMode.ForRead) is AttributeReference attribute
+                        && string.Equals(attribute.Tag, attributeTag, StringComparison.OrdinalIgnoreCase))
+                    {
+                        targetAttributeId = attributeId;
+                        break;
+                    }
+                }
+                if (targetAttributeId.IsNull)
+                {
+                    skipped.Add(new { handle, reason = $"L'occurrence ne possède pas le tag « {attributeTag} »." });
+                    continue;
+                }
+
+                var targetAttribute = (AttributeReference)tr.GetObject(targetAttributeId, OpenMode.ForWrite);
+                var text = targetAttribute.TextString ?? "";
+                var color = targetAttribute.Color;
+                var layer = targetAttribute.Layer ?? "";
+                var invisible = targetAttribute.Invisible;
+                var visible = targetAttribute.Visible;
+                var transform = blockReference.BlockTransform;
+
+                targetAttribute.SetAttributeFromBlock(targetDefinition, transform);
+                targetAttribute.Position = targetDefinition.Position.TransformBy(transform);
+                targetAttribute.TextString = text;
+                targetAttribute.Color = color;
+                targetAttribute.Layer = layer;
+                targetAttribute.Invisible = invisible;
+                targetAttribute.Visible = visible;
+                updates.Add(new { handle, tag = targetAttribute.Tag ?? attributeTag });
+            }
+
+            tr.Commit();
+            doc.Editor.Regen();
+            return new { success = true, updated = updates.Count, updates, skipped };
+        });
+    }
+
+    public Task<object> RenumberBlockAttributesAsync(JsonElement body)
+    {
+        var name = CadHelpers.GetString(body, "name").Trim();
+        var expectedDocument = CadHelpers.GetString(body, "expectedDocument").Trim();
+        var attributeTag = CadHelpers.GetString(body, "attributeTag").Trim();
+        var format = CadHelpers.GetString(body, "format").Trim().ToLowerInvariant();
+        var start = CadHelpers.GetString(body, "start").Trim();
+        var prefix = CadHelpers.GetString(body, "prefix");
+        var suffix = CadHelpers.GetString(body, "suffix");
+
+        if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(attributeTag))
+            throw new ApiException(400, "Le bloc et le tag d'attribut sont requis.");
+        if (string.IsNullOrEmpty(start))
+            throw new ApiException(400, "La valeur de départ est requise.");
+        if (format is not ("numeric" or "alphabetic" or "alphanumeric"))
+            throw new ApiException(400, "Le format de numérotation est invalide.");
+        if (start.Length > 128 || prefix.Length > 128 || suffix.Length > 128)
+            throw new ApiException(400, "Le départ, le préfixe et le suffixe sont limités à 128 caractères.");
+        if (!body.TryGetProperty("handles", out var handlesElement) || handlesElement.ValueKind != JsonValueKind.Array)
+            throw new ApiException(400, "Sélectionnez les occurrences à numéroter.");
+
+        var seenHandles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var handles = handlesElement.EnumerateArray()
+            .Where(item => item.ValueKind == JsonValueKind.String)
+            .Select(item => item.GetString()?.Trim() ?? "")
+            .Where(handle => !string.IsNullOrEmpty(handle) && seenHandles.Add(handle))
+            .ToArray();
+        if (handles.Length == 0 || handles.Length > 5000)
+            throw new ApiException(400, "La sélection doit contenir entre 1 et 5 000 occurrences.");
+
+        var stepText = CadHelpers.GetString(body, "step").Trim();
+        if (!decimal.TryParse(stepText, NumberStyles.Float, CultureInfo.InvariantCulture, out var decimalStep)
+            || decimalStep == 0)
+            throw new ApiException(400, "Le pas doit être un nombre valide différent de zéro.");
+
+        decimal numericStart = 0;
+        long integerStep = 0;
+        if (format == "numeric")
+        {
+            if (!decimal.TryParse(start, NumberStyles.Float, CultureInfo.InvariantCulture, out numericStart))
+                throw new ApiException(400, "Le départ numérique doit être un nombre valide.");
+        }
+        else
+        {
+            if (decimalStep != decimal.Truncate(decimalStep)
+                || decimalStep < long.MinValue
+                || decimalStep > long.MaxValue)
+                throw new ApiException(400, "Pour les formats alphabétiques, le pas doit être un nombre entier.");
+            integerStep = decimal.ToInt64(decimalStep);
+            if (format == "alphabetic" && !TryParseAlphabetic(start, out _))
+                throw new ApiException(400, "Le départ alphabétique doit contenir uniquement des lettres A à Z.");
+            if (format == "alphanumeric" && !HasAlphanumericEnding(start))
+                throw new ApiException(400, "Le départ alphanumérique doit se terminer par des lettres A à Z ou des chiffres.");
+        }
+
+        return _runtime.InvokeOnCadThreadAsync<object>(doc =>
+        {
+            CadHelpers.EnsureExpectedDocument(doc, expectedDocument, required: true);
+            var db = doc.Database;
+            using var tr = db.TransactionManager.StartTransaction();
+            var updates = new List<object>();
+            var skipped = new List<object>();
+
+            foreach (var handle in handles)
+            {
+                if (!CadHelpers.TryResolveHandle(db, handle, out var instanceId))
+                    throw new ApiException(404, $"L'occurrence {handle} n'existe plus. Actualisez la liste.");
+                if (tr.GetObject(instanceId, OpenMode.ForRead) is not BlockReference blockReference)
+                    throw new ApiException(409, $"L'entité {handle} n'est plus une insertion de bloc.");
+
+                var effectiveName = CadHelpers.GetEffectiveBlockName(blockReference, tr, out _);
+                if (!string.Equals(effectiveName, name, StringComparison.Ordinal))
+                    throw new ApiException(409, $"L'occurrence {handle} ne correspond plus au type de bloc affiché.");
+                if (tr.GetObject(blockReference.BlockTableRecord, OpenMode.ForRead) is BlockTableRecord definition
+                    && definition.IsFromExternalReference)
+                    throw new ApiException(409, "Les attributs des occurrences de XRef ne peuvent pas être modifiés.");
+
+                ObjectId targetAttributeId = ObjectId.Null;
+                foreach (ObjectId attributeId in blockReference.AttributeCollection)
+                {
+                    if (tr.GetObject(attributeId, OpenMode.ForRead) is AttributeReference attribute
+                        && string.Equals(attribute.Tag, attributeTag, StringComparison.OrdinalIgnoreCase))
+                    {
+                        targetAttributeId = attributeId;
+                        break;
+                    }
+                }
+
+                if (targetAttributeId.IsNull)
+                {
+                    skipped.Add(new { handle, reason = $"Le tag « {attributeTag} » est absent." });
+                    continue;
+                }
+
+                string sequenceValue;
+                try
+                {
+                    sequenceValue = BuildAttributeSequenceValue(
+                        format,
+                        start,
+                        numericStart,
+                        decimalStep,
+                        integerStep,
+                        updates.Count);
+                }
+                catch (OverflowException)
+                {
+                    throw new ApiException(400, "La séquence dépasse la plage de valeurs autorisée.");
+                }
+
+                var targetAttribute = (AttributeReference)tr.GetObject(targetAttributeId, OpenMode.ForWrite);
+                targetAttribute.TextString = prefix + sequenceValue + suffix;
+                updates.Add(new
+                {
+                    handle,
+                    tag = targetAttribute.Tag ?? attributeTag,
+                    text = targetAttribute.TextString ?? ""
+                });
+            }
+
+            tr.Commit();
+            doc.Editor.Regen();
+            return new { success = true, updated = updates.Count, updates, skipped };
+        });
+    }
+
+    private static string BuildAttributeSequenceValue(
+        string format,
+        string start,
+        decimal numericStart,
+        decimal decimalStep,
+        long integerStep,
+        int index)
+    {
+        if (format == "numeric")
+        {
+            var value = checked(numericStart + decimalStep * index);
+            return value.ToString("0.############################", CultureInfo.InvariantCulture);
+        }
+
+        if (format == "alphabetic")
+        {
+            if (!TryParseAlphabetic(start, out var startIndex))
+                throw new ApiException(400, "Le départ alphabétique doit contenir uniquement des lettres A à Z.");
+            var value = checked(startIndex + integerStep * index);
+            return ToAlphabetic(value, char.IsLower(start[0]));
+        }
+
+        var digitStart = start.Length;
+        while (digitStart > 0 && start[digitStart - 1] >= '0' && start[digitStart - 1] <= '9')
+            digitStart--;
+        if (digitStart < start.Length)
+        {
+            if (!long.TryParse(start.Substring(digitStart), NumberStyles.None, CultureInfo.InvariantCulture, out var number))
+                throw new ApiException(400, "La partie numérique du départ alphanumérique est trop grande.");
+            var value = checked(number + integerStep * index);
+            if (value < 0)
+                throw new ApiException(400, "La séquence alphanumérique ne peut pas devenir négative.");
+            return start.Substring(0, digitStart)
+                + value.ToString($"D{start.Length - digitStart}", CultureInfo.InvariantCulture);
+        }
+
+        var letterStart = start.Length;
+        while (letterStart > 0 && IsAsciiLetter(start[letterStart - 1]))
+            letterStart--;
+        var alphaStart = start.Substring(letterStart);
+        if (!TryParseAlphabetic(alphaStart, out var alphaIndex))
+            throw new ApiException(400, "Le départ alphanumérique doit se terminer par des lettres A à Z ou des chiffres.");
+        var alphaValue = checked(alphaIndex + integerStep * index);
+        return start.Substring(0, letterStart) + ToAlphabetic(alphaValue, char.IsLower(alphaStart[0]));
+    }
+
+    private static bool HasAlphanumericEnding(string value)
+    {
+        if (value.Length == 0) return false;
+        var index = value.Length;
+        while (index > 0 && value[index - 1] >= '0' && value[index - 1] <= '9')
+            index--;
+        if (index < value.Length) return true;
+        while (index > 0 && IsAsciiLetter(value[index - 1]))
+            index--;
+        return index < value.Length;
+    }
+
+    private static bool IsAsciiLetter(char value) =>
+        value is >= 'A' and <= 'Z' or >= 'a' and <= 'z';
+
+    private static void TransformAttachedAttributes(
+        Transaction tr,
+        BlockReference blockReference,
+        Matrix3d oldBlockTransform,
+        Scale3d oldScale)
+    {
+        if (Math.Abs(oldScale.X) < 1e-12
+            || Math.Abs(oldScale.Y) < 1e-12
+            || Math.Abs(oldScale.Z) < 1e-12)
+            throw new ApiException(409, "L'échelle actuelle du bloc est nulle; les attributs ne peuvent pas être transformés de façon fiable.");
+
+        var newBlockTransform = blockReference.BlockTransform;
+        var worldToOldBlock = oldBlockTransform.Inverse();
+        foreach (ObjectId attributeId in blockReference.AttributeCollection)
+        {
+            if (tr.GetObject(attributeId, OpenMode.ForWrite) is not AttributeReference attribute)
+                continue;
+            attribute.TransformBy(worldToOldBlock);
+            attribute.TransformBy(newBlockTransform);
+        }
+    }
+
+    private static bool TryParseAlphabetic(string value, out long result)
+    {
+        result = 0;
+        if (string.IsNullOrEmpty(value)) return false;
+        foreach (var character in value)
+        {
+            var upper = char.ToUpperInvariant(character);
+            if (upper is < 'A' or > 'Z') return false;
+            var digit = upper - 'A' + 1;
+            if (result > (long.MaxValue - digit) / 26) return false;
+            result = result * 26 + digit;
+        }
+        return true;
+    }
+
+    private static string ToAlphabetic(long value, bool lowercase)
+    {
+        if (value < 1)
+            throw new ApiException(400, "La séquence alphabétique ne peut pas descendre sous A.");
+        var characters = new Stack<char>();
+        while (value > 0)
+        {
+            value--;
+            characters.Push((char)('A' + value % 26));
+            value /= 26;
+        }
+
+        var result = new string(characters.ToArray());
+        return lowercase ? result.ToLowerInvariant() : result;
     }
 
     private static double GetRequiredFiniteDouble(JsonElement body, string key)

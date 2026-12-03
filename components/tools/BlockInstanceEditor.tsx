@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Check, Crosshair, FileDown, Loader2, Paintbrush, RefreshCw, Search, X } from 'lucide-react';
+import { AlertTriangle, Check, Crosshair, FileDown, ListOrdered, Loader2, Paintbrush, RefreshCw, Search, X } from 'lucide-react';
 import { CADService } from '../../bridge';
 import { useColorManager } from '../shared/ColorManagerContext';
 import RgbColorPicker from '../shared/RgbColorPicker';
@@ -15,6 +15,24 @@ interface BlockInstance {
   scaleY: number;
   scaleZ: number;
   rotation: number;
+  attributes?: BlockAttribute[];
+}
+
+interface BlockAttribute {
+  tag: string;
+  text: string;
+}
+
+interface AttributeUpdateResult {
+  updated: number;
+  updates: Array<{ handle: string; tag: string; text: string }>;
+  skipped: Array<{ handle: string; reason: string }>;
+}
+
+interface AttributeRepairResult {
+  updated: number;
+  updates: Array<{ handle: string; tag: string }>;
+  skipped: Array<{ handle: string; reason: string }>;
 }
 
 interface BlockDetails {
@@ -25,6 +43,7 @@ interface BlockDetails {
   instanceCount: number;
   truncated: boolean;
   instances: BlockInstance[];
+  attributes?: BlockAttribute[];
   properties?: Array<{ name: string; value: string | null }>;
 }
 
@@ -79,6 +98,17 @@ const BlockInstanceEditor: React.FC<BlockInstanceEditorProps> = ({
   const [bulkSaving, setBulkSaving] = useState(false);
   const [showColorPicker, setShowColorPicker] = useState(false);
   const [coloringHandle, setColoringHandle] = useState<string | null>(null);
+  const [activePanel, setActivePanel] = useState<'occurrences' | 'attributes'>('occurrences');
+  const [attributeTag, setAttributeTag] = useState('');
+  const [attributeFormat, setAttributeFormat] = useState<'numeric' | 'alphabetic' | 'alphanumeric'>('numeric');
+  const [attributeStart, setAttributeStart] = useState('1');
+  const [attributeStep, setAttributeStep] = useState('1');
+  const [attributePrefix, setAttributePrefix] = useState('');
+  const [attributeSuffix, setAttributeSuffix] = useState('');
+  const [attributeBusy, setAttributeBusy] = useState(false);
+  const [attributeRepairBusy, setAttributeRepairBusy] = useState(false);
+  const [attributeResult, setAttributeResult] = useState<AttributeUpdateResult | null>(null);
+  const [attributeRepairResult, setAttributeRepairResult] = useState<AttributeRepairResult | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -108,6 +138,30 @@ const BlockInstanceEditor: React.FC<BlockInstanceEditorProps> = ({
       });
     return () => { alive = false; };
   }, [activeFile, addToast, blockName]);
+
+  const refreshBlockDetails = async (notify = true) => {
+    setLoading(true);
+    setLoadError('');
+    try {
+      const result: BlockDetails = await CADService.getBlockDetails(blockName, 5000, activeFile);
+      if (!result?.success || !Array.isArray(result.instances)) {
+        throw new Error('Réponse AutoCAD invalide lors du chargement des occurrences.');
+      }
+      const hasPendingEdits = Object.values(dirtyHandles).some(Boolean) || savingRef.current.size > 0;
+      if (!hasPendingEdits) {
+        const nextDrafts = Object.fromEntries(result.instances.map((instance) => [instance.handle, toDraft(instance)]));
+        draftsRef.current = nextDrafts;
+        setDrafts(nextDrafts);
+      }
+      setDetails(result);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setLoadError(message);
+      if (notify) addToast(`Actualisation impossible : ${message}`, 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const updateDraft = (handle: string, update: (draft: InstanceDraft) => InstanceDraft) => {
     const current = draftsRef.current[handle];
@@ -220,6 +274,21 @@ const BlockInstanceEditor: React.FC<BlockInstanceEditorProps> = ({
   const selectedInstanceHandles = selectedHandles.filter((handle) =>
     details?.instances.some((instance) => instance.handle === handle)
   );
+  const availableAttributeTags = Array.from(new Set(
+    [
+      ...(details?.attributes || []).map((attribute) => attribute.tag.trim()).filter(Boolean),
+      ...(details?.instances || []).flatMap((instance) =>
+        (instance.attributes || []).map((attribute) => attribute.tag.trim()).filter(Boolean)
+      ),
+    ]
+  ));
+  const availableAttributeTagsKey = availableAttributeTags.join('\u0000');
+
+  useEffect(() => {
+    if (!availableAttributeTags.includes(attributeTag)) {
+      setAttributeTag(availableAttributeTags[0] || '');
+    }
+  }, [attributeTag, availableAttributeTagsKey]);
 
   const applyBulkTransform = async () => {
     if (!details || details.isXRef) return;
@@ -322,6 +391,118 @@ const BlockInstanceEditor: React.FC<BlockInstanceEditorProps> = ({
       addToast(`Coloration impossible : ${error instanceof Error ? error.message : String(error)}`, 'error');
     } finally {
       setColoringHandle(null);
+    }
+  };
+
+  const renumberSelectedAttributes = async () => {
+    if (!details || details.isXRef || selectedInstanceHandles.length === 0 || !attributeTag) return;
+    if (Object.values(dirtyHandles).some(Boolean) || savingRef.current.size > 0) {
+      addToast('Attendez la fin des modifications géométriques avant de numéroter les attributs.', 'info');
+      return;
+    }
+    const matchingCount = selectedInstanceHandles.filter((handle) =>
+      (details.instances.find((instance) => instance.handle === handle)?.attributes ?? details.attributes)
+        ?.some((attribute) => attribute.tag.toLowerCase() === attributeTag.toLowerCase())
+    ).length;
+    if (matchingCount === 0) {
+      addToast(`Aucune occurrence cochée ne contient le tag « ${attributeTag} ».`, 'error');
+      return;
+    }
+
+    setAttributeBusy(true);
+    setAttributeResult(null);
+    try {
+      const result = await CADService.renumberBlockAttributes({
+        name: blockName,
+        expectedDocument: activeFile,
+        handles: selectedInstanceHandles,
+        attributeTag,
+        format: attributeFormat,
+        start: attributeStart,
+        step: attributeStep,
+        prefix: attributePrefix,
+        suffix: attributeSuffix,
+      });
+      if (!result?.success || !Array.isArray(result.updates) || !Array.isArray(result.skipped)) {
+        throw new Error(result?.error || 'AutoCAD n’a pas confirmé la numérotation des attributs.');
+      }
+
+      const updates = result.updates as AttributeUpdateResult['updates'];
+      const skipped = result.skipped as AttributeUpdateResult['skipped'];
+      const updatedByHandle = new Map(updates.map((update) => [update.handle, update]));
+      setDetails((current) => current
+        ? {
+          ...current,
+          instances: current.instances.map((instance) => {
+            const update = updatedByHandle.get(instance.handle);
+            return update
+              ? {
+                ...instance,
+                attributes: (instance.attributes || []).map((attribute) =>
+                  attribute.tag.toLowerCase() === update.tag.toLowerCase()
+                    ? { ...attribute, text: update.text }
+                    : attribute
+                ),
+              }
+              : instance;
+          }),
+        }
+        : current);
+      setAttributeResult({ updated: result.updated, updates, skipped });
+      addToast(`${result.updated} attribut(s) numéroté(s).`, 'success');
+      if (skipped.length > 0) {
+        addToast(`${skipped.length} occurrence(s) ignorée(s) : tag absent.`, 'info');
+      }
+    } catch (error) {
+      addToast(`Numérotation impossible : ${error instanceof Error ? error.message : String(error)}`, 'error');
+    } finally {
+      setAttributeBusy(false);
+    }
+  };
+
+  const realignSelectedAttributes = async () => {
+    if (!details || details.isXRef || selectedInstanceHandles.length === 0 || !attributeTag) return;
+    if (Object.values(dirtyHandles).some(Boolean) || savingRef.current.size > 0) {
+      addToast('Attendez la fin des modifications géométriques avant de réaligner les attributs.', 'info');
+      return;
+    }
+    const confirmed = window.confirm(
+      `Réaligner le tag « ${attributeTag} » pour ${selectedInstanceHandles.length} occurrence(s) ? `
+      + 'La position, la rotation et la présentation seront reprises de la définition du bloc. '
+      + 'Le texte, la couleur et le calque seront conservés; les déplacements manuels de cet attribut seront remplacés.'
+    );
+    if (!confirmed) return;
+
+    setAttributeRepairBusy(true);
+    setAttributeRepairResult(null);
+    try {
+      const result = await CADService.realignBlockAttributes({
+        name: blockName,
+        expectedDocument: activeFile,
+        handles: selectedInstanceHandles,
+        attributeTag,
+      });
+      if (!result?.success
+        || !Number.isInteger(result.updated)
+        || !Array.isArray(result.updates)
+        || !Array.isArray(result.skipped)) {
+        throw new Error(result?.error || 'AutoCAD n’a pas confirmé le réalignement.');
+      }
+
+      setAttributeRepairResult({
+        updated: result.updated,
+        updates: result.updates as AttributeRepairResult['updates'],
+        skipped: result.skipped as AttributeRepairResult['skipped'],
+      });
+      addToast(`${result.updated} attribut(s) réaligné(s).`, 'success');
+      if (result.skipped.length > 0) {
+        addToast(`${result.skipped.length} occurrence(s) ignorée(s); voir le rapport ci-dessous.`, 'info');
+      }
+      await refreshBlockDetails(false);
+    } catch (error) {
+      addToast(`Réalignement impossible : ${error instanceof Error ? error.message : String(error)}`, 'error');
+    } finally {
+      setAttributeRepairBusy(false);
     }
   };
 
@@ -434,25 +615,7 @@ const BlockInstanceEditor: React.FC<BlockInstanceEditorProps> = ({
             </label>
             <button
               type="button"
-              onClick={() => {
-                setDetails(null);
-                setLoading(true);
-                CADService.getBlockDetails(blockName, 5000, activeFile)
-                  .then((result: BlockDetails) => {
-                    if (!result?.success || !Array.isArray(result.instances)) throw new Error('Réponse AutoCAD invalide.');
-                    const nextDrafts = Object.fromEntries(result.instances.map((instance) => [instance.handle, toDraft(instance)]));
-                    draftsRef.current = nextDrafts;
-                    setDrafts(nextDrafts);
-                    setDetails(result);
-                    setLoadError('');
-                  })
-                  .catch((error: unknown) => {
-                    const message = error instanceof Error ? error.message : String(error);
-                    setLoadError(message);
-                    addToast(`Actualisation impossible : ${message}`, 'error');
-                  })
-                  .finally(() => setLoading(false));
-              }}
+              onClick={() => { void refreshBlockDetails(); }}
               disabled={loading}
               className="rounded-xl border border-slate-200 p-2 text-slate-500 transition hover:border-cyan-500 hover:text-cyan-600 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300"
               title="Actualiser les occurrences"
@@ -492,7 +655,40 @@ const BlockInstanceEditor: React.FC<BlockInstanceEditorProps> = ({
           </div>
         )}
 
-        {details && !loading && (
+        <nav className="flex gap-1 border-b border-slate-200 px-5 pt-2 dark:border-slate-800" role="tablist" aria-label="Outils des occurrences">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activePanel === 'occurrences'}
+            onClick={() => setActivePanel('occurrences')}
+            className={`rounded-t-lg border-b-2 px-4 py-2 text-xs font-bold transition ${
+              activePanel === 'occurrences'
+                ? 'border-cyan-500 text-cyan-700 dark:text-cyan-300'
+                : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            Occurrences
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activePanel === 'attributes'}
+            onClick={() => {
+              setActivePanel('attributes');
+              void refreshBlockDetails(false);
+            }}
+            className={`inline-flex items-center gap-2 rounded-t-lg border-b-2 px-4 py-2 text-xs font-bold transition ${
+              activePanel === 'attributes'
+                ? 'border-cyan-500 text-cyan-700 dark:text-cyan-300'
+                : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            <ListOrdered size={14} />
+            Attributs
+          </button>
+        </nav>
+
+        {details && !loading && activePanel === 'occurrences' && (
           <section className="space-y-3 border-b border-slate-200 bg-slate-50 px-5 py-4 dark:border-slate-800 dark:bg-slate-950/60 sm:px-7">
             <div className="flex flex-wrap items-center gap-3">
               <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -583,6 +779,7 @@ const BlockInstanceEditor: React.FC<BlockInstanceEditorProps> = ({
           </section>
         )}
 
+        {activePanel === 'occurrences' ? (
         <div className="min-h-0 flex-1 overflow-auto">
           {loading ? (
             <div className="flex min-h-56 items-center justify-center gap-3 text-sm text-slate-500">
@@ -612,6 +809,8 @@ const BlockInstanceEditor: React.FC<BlockInstanceEditorProps> = ({
                           setSelectedHandles((previous) => event.target.checked
                             ? Array.from(new Set([...previous, ...visibleHandles]))
                             : previous.filter((handle) => !visibleHandles.includes(handle)));
+                          setAttributeResult(null);
+                          setAttributeRepairResult(null);
                         }}
                       />
                     </th>
@@ -646,9 +845,13 @@ const BlockInstanceEditor: React.FC<BlockInstanceEditorProps> = ({
                               aria-label={`Sélectionner l’occurrence ${instance.handle}`}
                               checked={selectedInstanceHandles.includes(instance.handle)}
                               onClick={(event) => event.stopPropagation()}
-                              onChange={(event) => setSelectedHandles((previous) => event.target.checked
-                                ? [...new Set([...previous, instance.handle])]
-                                : previous.filter((handle) => handle !== instance.handle))}
+                              onChange={(event) => {
+                                setSelectedHandles((previous) => event.target.checked
+                                  ? [...new Set([...previous, instance.handle])]
+                                  : previous.filter((handle) => handle !== instance.handle));
+                                setAttributeResult(null);
+                                setAttributeRepairResult(null);
+                              }}
                             />
                           </td>
                           <td className="px-3 py-2.5">
@@ -724,8 +927,209 @@ const BlockInstanceEditor: React.FC<BlockInstanceEditorProps> = ({
             </div>
           )}
         </div>
+        ) : (
+          <section className="min-h-0 flex-1 overflow-auto p-5 sm:p-7">
+            <div className="mx-auto max-w-3xl space-y-5">
+              {loading && (
+                <div className="flex items-center gap-2 text-xs text-slate-500">
+                  <Loader2 size={14} className="animate-spin text-cyan-500" /> Lecture des attributs AutoCAD…
+                </div>
+              )}
+              {loadError && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700 dark:border-rose-500/20 dark:bg-rose-500/5 dark:text-rose-300">
+                  Lecture des attributs impossible : {loadError}
+                </div>
+              )}
+              <div>
+                <h3 className="text-sm font-black text-slate-900 dark:text-white">Numérotation des attributs</h3>
+                <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                  Coche les occurrences dans l’onglet Occurrences, puis choisis le tag et la séquence.
+                  L’application est directe et crée une seule opération annulable dans AutoCAD.
+                </p>
+              </div>
+
+              <div className="grid gap-4 sm:grid-cols-2">
+                <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Tag d’attribut
+                  <select
+                    value={attributeTag}
+                    onChange={(event) => {
+                      setAttributeTag(event.target.value);
+                      setAttributeResult(null);
+                      setAttributeRepairResult(null);
+                    }}
+                    disabled={availableAttributeTags.length === 0 || attributeBusy || attributeRepairBusy}
+                    className="mt-1.5 block w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-800 outline-none focus:border-cyan-500 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  >
+                    {availableAttributeTags.length === 0
+                      ? <option value="">Aucun attribut disponible</option>
+                      : availableAttributeTags.map((tag) => <option key={tag} value={tag}>{tag}</option>)}
+                  </select>
+                </label>
+                <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Format
+                  <select
+                    value={attributeFormat}
+                    onChange={(event) => {
+                      const format = event.target.value as typeof attributeFormat;
+                      setAttributeFormat(format);
+                      setAttributeStart(format === 'numeric' ? '1' : format === 'alphabetic' ? 'A' : 'A01');
+                      setAttributeResult(null);
+                    }}
+                    disabled={attributeBusy || attributeRepairBusy}
+                    className="mt-1.5 block w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-800 outline-none focus:border-cyan-500 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  >
+                    <option value="numeric">Numérique</option>
+                    <option value="alphabetic">Alphabétique (A, B… Z, AA…)</option>
+                    <option value="alphanumeric">Alphanumérique (ex. A01, A02…)</option>
+                  </select>
+                </label>
+                <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Départ {attributeFormat === 'alphanumeric' ? '/ modèle' : ''}
+                  <input
+                    type={attributeFormat === 'numeric' ? 'number' : 'text'}
+                    step={attributeFormat === 'numeric' ? 'any' : undefined}
+                    value={attributeStart}
+                    onChange={(event) => {
+                      setAttributeStart(event.target.value);
+                      setAttributeResult(null);
+                    }}
+                    placeholder={attributeFormat === 'numeric' ? '1' : attributeFormat === 'alphabetic' ? 'A' : 'A01'}
+                    disabled={attributeBusy || attributeRepairBusy}
+                    className="mt-1.5 block w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 font-mono text-sm text-slate-800 outline-none focus:border-cyan-500 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </label>
+                <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Pas {attributeFormat !== 'numeric' ? '(entier)' : ''}
+                  <input
+                    type="number"
+                    step={attributeFormat === 'numeric' ? 'any' : '1'}
+                    value={attributeStep}
+                    onChange={(event) => {
+                      setAttributeStep(event.target.value);
+                      setAttributeResult(null);
+                    }}
+                    disabled={attributeBusy || attributeRepairBusy}
+                    className="mt-1.5 block w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 font-mono text-sm text-slate-800 outline-none focus:border-cyan-500 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </label>
+                <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Préfixe (facultatif)
+                  <input
+                    type="text"
+                    value={attributePrefix}
+                    onChange={(event) => {
+                      setAttributePrefix(event.target.value);
+                      setAttributeResult(null);
+                    }}
+                    disabled={attributeBusy || attributeRepairBusy}
+                    className="mt-1.5 block w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-800 outline-none focus:border-cyan-500 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </label>
+                <label className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Suffixe (facultatif)
+                  <input
+                    type="text"
+                    value={attributeSuffix}
+                    onChange={(event) => {
+                      setAttributeSuffix(event.target.value);
+                      setAttributeResult(null);
+                    }}
+                    disabled={attributeBusy || attributeRepairBusy}
+                    className="mt-1.5 block w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm text-slate-800 outline-none focus:border-cyan-500 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  />
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 dark:border-slate-700 dark:bg-slate-950/60">
+                <div className="text-xs text-slate-600 dark:text-slate-300">
+                  <span className="font-bold">{selectedInstanceHandles.length}</span> occurrence(s) cochée(s), dans l’ordre de sélection.
+                  <span className="ml-1 text-slate-400">Départ 1 / pas 1 par défaut.</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => { void renumberSelectedAttributes(); }}
+                  disabled={
+                    details?.isXRef
+                    || attributeBusy
+                    || attributeRepairBusy
+                    || loading
+                    || selectedInstanceHandles.length === 0
+                    || !attributeTag
+                  }
+                  className="inline-flex items-center gap-2 rounded-xl bg-cyan-600 px-4 py-2.5 text-xs font-bold text-white transition hover:bg-cyan-700 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {attributeBusy ? <Loader2 size={14} className="animate-spin" /> : <ListOrdered size={14} />}
+                  Numéroter dans AutoCAD
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { void realignSelectedAttributes(); }}
+                  disabled={
+                    details?.isXRef
+                    || attributeBusy
+                    || attributeRepairBusy
+                    || loading
+                    || selectedInstanceHandles.length === 0
+                    || !attributeTag
+                  }
+                  className="inline-flex items-center gap-2 rounded-xl border border-amber-300 bg-white px-4 py-2.5 text-xs font-bold text-amber-800 transition hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-amber-500/30 dark:bg-slate-900 dark:text-amber-300 dark:hover:bg-amber-500/10"
+                  title="Reprendre la position, rotation et échelle depuis l’attribut de définition"
+                >
+                  {attributeRepairBusy ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}
+                  Réaligner sur définition
+                </button>
+              </div>
+
+              {attributeResult && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs dark:border-emerald-500/20 dark:bg-emerald-500/5">
+                  <p className="font-bold text-emerald-800 dark:text-emerald-300">
+                    {attributeResult.updated} valeur(s) appliquée(s)
+                    {attributeResult.skipped.length > 0 && ` · ${attributeResult.skipped.length} occurrence(s) ignorée(s)`}
+                  </p>
+                  {attributeResult.updates.length > 0 && (
+                    <div className="mt-2 max-h-36 overflow-auto font-mono text-[10px] text-slate-600 dark:text-slate-300">
+                      {attributeResult.updates.map((update) => (
+                        <div key={update.handle}>{update.handle} · {update.tag} = {update.text}</div>
+                      ))}
+                    </div>
+                  )}
+                  {attributeRepairResult && (
+                    <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs dark:border-amber-500/20 dark:bg-amber-500/5">
+                      <p className="font-bold text-amber-900 dark:text-amber-300">
+                        {attributeRepairResult.updated} attribut(s) réaligné(s)
+                        {attributeRepairResult.skipped.length > 0 && ` · ${attributeRepairResult.skipped.length} occurrence(s) ignorée(s)`}
+                      </p>
+                      {attributeRepairResult.updates.map((update) => (
+                        <div key={update.handle} className="mt-1 font-mono text-[10px] text-slate-600 dark:text-slate-300">
+                          {update.handle} · {update.tag}
+                        </div>
+                      ))}
+                      {attributeRepairResult.skipped.map((item) => (
+                        <div key={item.handle} className="mt-1 text-[10px] text-amber-800 dark:text-amber-300">
+                          {item.handle} · {item.reason}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {attributeResult.skipped.length > 0 && (
+                    <div className="mt-2 max-h-28 overflow-auto text-[10px] text-amber-800 dark:text-amber-300">
+                      {attributeResult.skipped.map((item) => (
+                        <div key={item.handle}>{item.handle} · {item.reason}</div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
         <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-5 py-3 text-[10px] text-slate-500 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-400">
-          <span>Position = point d’insertion. Les modifications sont synchronisées automatiquement; rotation en degrés.</span>
+          <span>
+            {activePanel === 'occurrences'
+              ? 'Position = point d’insertion. Les modifications sont synchronisées automatiquement; rotation en degrés.'
+              : 'Les occurrences sans le tag sélectionné sont ignorées et signalées.'}
+          </span>
           <button type="button" onClick={onClose} className="rounded-xl bg-slate-900 px-4 py-2 font-bold text-white hover:bg-slate-700 dark:bg-white dark:text-slate-900 dark:hover:bg-slate-200">
             Fermer
           </button>

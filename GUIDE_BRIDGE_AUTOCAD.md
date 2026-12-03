@@ -230,9 +230,26 @@ le point d'insertion est préservé. Pour identifier une insertion,
 cochez-en exactement une puis utilisez **Colorer l'occurrence**. Cette
 commande modifie la couleur de l'insertion uniquement; les entités internes
 à couleur explicite ou réglées **ByLayer** peuvent conserver leur apparence.
-Les attributs sont volontairement exclus de cet éditeur et seront gérés dans
-un outil distinct. **Excel** exporte le point d'insertion, la rotation et les
-échelles de toutes les occurrences chargées (5 000 au maximum par scan).
+Les changements de position, rotation et échelle appliquent le même
+changement géométrique aux références d'attributs pour qu'elles restent
+attachées au bloc; leur texte et leur couleur ne sont pas modifiés par l'onglet
+**Occurrences**. La coloration ne change que la couleur de l'insertion.
+**Excel** exporte le point d'insertion, la rotation et les échelles de toutes
+les occurrences chargées (5 000 au maximum par scan).
+
+L'onglet **Attributs** est une fonction distincte : cochez les occurrences,
+choisissez un tag, un format et un départ/pas, puis appliquez la séquence
+directement dans AutoCAD. L'ordre des cases cochées est conservé. Les formats
+numérique, alphabétique (`A`, `B`… `Z`, `AA`…) et alphanumérique sont proposés;
+pour ce dernier, le départ peut être par exemple `A01` ou `LOT-A`. Un préfixe
+et un suffixe facultatifs peuvent entourer chaque valeur. Les occurrences sans
+le tag demandé sont ignorées et signalées. L'application utilise une seule
+transaction AutoCAD, annulable avec `UNDO`; il n'y a pas d'aperçu préalable.
+Les XRefs restent en lecture seule. **Réaligner sur définition** est une action
+distincte avec confirmation : elle restaure la position, la rotation et
+l'échelle du tag choisi depuis la définition du bloc, tout en conservant son
+texte, sa couleur et son calque. Elle sert à réparer les attributs déjà
+décalés; les repositionnements manuels de ce tag sont remplacés.
 
 Les champs d'occurrence se synchronisent automatiquement après une courte
 pause de saisie (ou dès que le champ perd le focus); le dessin AutoCAD est

@@ -1742,6 +1742,28 @@ def api_update_block_instances():
     ))
 
 
+@app.route('/api/renumber_block_attributes', methods=['POST'])
+def api_renumber_block_attributes():
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/renumber_block_attributes",
+        req_data,
+        timeout=120.0,
+        error_prefix="Numérotation des attributs impossible"
+    ))
+
+
+@app.route('/api/realign_block_attributes', methods=['POST'])
+def api_realign_block_attributes():
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/realign_block_attributes",
+        req_data,
+        timeout=120.0,
+        error_prefix="Réalignement des attributs impossible"
+    ))
+
+
 @app.route('/api/color_block_instance', methods=['POST'])
 def api_color_block_instance():
     req_data = request.json or {}

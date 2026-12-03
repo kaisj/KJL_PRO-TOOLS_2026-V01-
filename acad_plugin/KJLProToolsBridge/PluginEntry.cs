@@ -174,6 +174,8 @@ public sealed class PluginEntry : IExtensionApplication
                 "/cad/zoom_block_instance" => await _blockOps!.ZoomBlockInstanceAsync(body),
                 "/cad/update_block_instance" => await _blockOps!.UpdateBlockInstanceAsync(body),
                 "/cad/update_block_instances" => await _blockOps!.UpdateBlockInstancesAsync(body),
+                "/cad/renumber_block_attributes" => await _blockOps!.RenumberBlockAttributesAsync(body),
+                "/cad/realign_block_attributes" => await _blockOps!.RealignBlockAttributesAsync(body),
                 "/cad/color_block_instance" => await _blockOps!.ColorBlockInstanceAsync(body),
                 "/cad/highlight_blocks" => await _blockOps!.HighlightBlocksAsync(body),
                 "/cad/clear_block_highlights" => await _blockOps!.ClearBlockHighlightsAsync(body),

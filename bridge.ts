@@ -626,6 +626,27 @@ export const CADService = {
   }) {
     return requestAPI("update_block_instances", update, 180000);
   },
+  async renumberBlockAttributes(update: {
+    name: string;
+    expectedDocument: string;
+    handles: string[];
+    attributeTag: string;
+    format: "numeric" | "alphabetic" | "alphanumeric";
+    start: string;
+    step: string;
+    prefix: string;
+    suffix: string;
+  }) {
+    return requestAPI("renumber_block_attributes", update, 120000);
+  },
+  async realignBlockAttributes(update: {
+    name: string;
+    expectedDocument: string;
+    handles: string[];
+    attributeTag: string;
+  }) {
+    return requestAPI("realign_block_attributes", update, 120000);
+  },
   async colorBlockInstance(name: string, handle: string, expectedDocument: string, color: { red: number; green: number; blue: number }) {
     return requestAPI("color_block_instance", { name, handle, expectedDocument, ...color }, 30000);
   },
