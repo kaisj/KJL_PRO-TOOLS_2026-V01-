@@ -21,6 +21,13 @@ import json
 import threading
 from datetime import datetime
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+if platform.system() == "Linux":
+    local_pydeps = os.path.join(BASE_DIR, ".pydeps_linux")
+    if os.path.isdir(local_pydeps) and local_pydeps not in sys.path:
+        sys.path.insert(0, local_pydeps)
+
 from cad_plugin_client import (
     CADPluginError,
     DEFAULT_CAD_PLUGIN_URL,
@@ -67,7 +74,6 @@ CORS(app)  # Allow seamless cross-origin calls during Vite (3000) dev sessions
 # =========================================================================
 # LOCAL STORAGE
 # =========================================================================
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 os.chdir(BASE_DIR)
 
 # =========================================================================
@@ -580,6 +586,50 @@ def api_select_polyline():
 @app.route('/api/check_polyline_modified', methods=['GET', 'POST'])
 def api_check_polyline_modified():
     return jsonify(cad_proxy("cad/check_polyline_modified", {}, error_prefix="Vérification de polyligne impossible"))
+
+
+@app.route('/api/get_tracked_polyline', methods=['GET', 'POST'])
+def api_get_tracked_polyline():
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/get_tracked_polyline",
+        req_data,
+        timeout=15.0,
+        error_prefix="Lecture live de la polyligne impossible",
+    ))
+
+
+@app.route('/api/zoom_polyline', methods=['POST'])
+def api_zoom_polyline():
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/zoom_polyline",
+        req_data,
+        timeout=30.0,
+        error_prefix="Cadrage AutoCAD de la polyligne impossible",
+    ))
+
+
+@app.route('/api/reverse_polyline', methods=['POST'])
+def api_reverse_polyline():
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/reverse_polyline",
+        req_data,
+        timeout=30.0,
+        error_prefix="Inversion de la polyligne impossible",
+    ))
+
+
+@app.route('/api/draw_polyline', methods=['POST'])
+def api_draw_polyline():
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/draw_polyline",
+        req_data,
+        timeout=45.0,
+        error_prefix="Création de la polyligne dans AutoCAD impossible",
+    ))
 
 
 @app.route('/api/check_objects', methods=['GET', 'POST'])
@@ -1343,22 +1393,38 @@ def api_export_to_excel():
     rows = req_data.get("data") or []
     export_dir = os.path.join(BASE_DIR, "library_source", "exports")
     os.makedirs(export_dir, exist_ok=True)
-    filepath = os.path.join(export_dir, f"block_counts_{datetime.now():%Y%m%d_%H%M%S}.csv")
+    is_polyline = bool(rows) and isinstance(rows[0], dict) and ("x" in rows[0] and "point" in rows[0])
+    prefix = "implantation_polyligne" if is_polyline else "block_counts"
+    filepath = os.path.join(export_dir, f"{prefix}_{datetime.now():%Y%m%d_%H%M%S}.csv")
     try:
         with open(filepath, 'w', encoding='utf-8-sig', newline='') as handle:
             writer = csv.writer(handle, delimiter=';')
-            writer.writerow(["Nom du bloc", "Quantité", "Type"])
-            for item in rows:
-                writer.writerow([
-                    item.get("name", ""), item.get("count", 0), item.get("type", "Static")
-                ])
+            if is_polyline:
+                writer.writerow(["Point", "X", "Y", "Z", "Distance cumulée", "Type Segment", "Bulge", "Rayon"])
+                for item in rows:
+                    writer.writerow([
+                        item.get("point", ""),
+                        item.get("x", ""),
+                        item.get("y", ""),
+                        item.get("z", "0"),
+                        item.get("distance", "0"),
+                        item.get("segmentType", "Line"),
+                        item.get("bulge", "0"),
+                        item.get("radius", ""),
+                    ])
+            else:
+                writer.writerow(["Nom du bloc", "Quantité", "Type"])
+                for item in rows:
+                    writer.writerow([
+                        item.get("name", ""), item.get("count", 0), item.get("type", "Static")
+                    ])
     except Exception as err:
         return api_error(f"Export CSV impossible : {err}")
     return jsonify({"success": True, "path": filepath})
 
 @app.route('/api/run_block_count_selection', methods=['GET', 'POST'])
 def api_run_block_count_selection():
-    return jsonify(cad_proxy("cad/run_block_count_selection", {}, error_prefix="Comptage de la sélection impossible"))
+    return jsonify(cad_proxy("cad/run_block_count_selection", {}, timeout=180.0, error_prefix="Comptage de la sélection impossible"))
 
 
 @app.route('/api/colorize_selected_blocks', methods=['GET', 'POST'])
@@ -1396,6 +1462,72 @@ def api_get_block_heatmap():
 def api_create_cad_table():
     req_data = request.json or {}
     return jsonify(cad_proxy("cad/create_cad_table", req_data, error_prefix="Création de table AutoCAD impossible"))
+
+
+@app.route('/api/create_implantation_table', methods=['POST'])
+def api_create_implantation_table():
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/create_implantation_table",
+        req_data,
+        timeout=125.0,
+        error_prefix="Création du tableau d'implantation impossible",
+    ))
+
+
+@app.route('/api/distribute_blocks_polyline', methods=['POST'])
+def api_distribute_blocks_polyline():
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/distribute_blocks_polyline",
+        req_data,
+        timeout=120.0,
+        error_prefix="Calepinage sur polyligne impossible",
+    ))
+
+
+@app.route('/api/get_layer_takeoff', methods=['GET', 'POST'])
+def api_get_layer_takeoff():
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/get_layer_takeoff",
+        req_data,
+        timeout=60.0,
+        error_prefix="Calcul du métré par calque impossible",
+    ))
+
+
+@app.route('/api/place_takeoff_mleader', methods=['POST'])
+def api_place_takeoff_mleader():
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/place_takeoff_mleader",
+        req_data,
+        timeout=125.0,
+        error_prefix="Placement du MLeader métré impossible",
+    ))
+
+
+@app.route('/api/sync_takeoff_mleaders', methods=['POST'])
+def api_sync_takeoff_mleaders():
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/sync_takeoff_mleaders",
+        req_data,
+        timeout=60.0,
+        error_prefix="Synchronisation des MLeaders métré impossible",
+    ))
+
+
+@app.route('/api/delete_takeoff_mleaders', methods=['POST'])
+def api_delete_takeoff_mleaders():
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/delete_takeoff_mleaders",
+        req_data,
+        timeout=60.0,
+        error_prefix="Suppression des MLeaders métré impossible",
+    ))
 
 @app.route('/api/export_counter_excel', methods=['GET', 'POST'])
 def api_export_counter_excel():
@@ -1753,6 +1885,28 @@ def api_renumber_block_attributes():
     ))
 
 
+@app.route('/api/pick_renumber_polyline', methods=['POST'])
+def api_pick_renumber_polyline():
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/pick_renumber_polyline",
+        req_data,
+        timeout=120.0,
+        error_prefix="Sélection de polyligne impossible"
+    ))
+
+
+@app.route('/api/sort_instances_along_polyline', methods=['POST'])
+def api_sort_instances_along_polyline():
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/sort_instances_along_polyline",
+        req_data,
+        timeout=60.0,
+        error_prefix="Tri le long de la polyligne impossible"
+    ))
+
+
 @app.route('/api/realign_block_attributes', methods=['POST'])
 def api_realign_block_attributes():
     req_data = request.json or {}
@@ -1761,6 +1915,28 @@ def api_realign_block_attributes():
         req_data,
         timeout=120.0,
         error_prefix="Réalignement des attributs impossible"
+    ))
+
+
+@app.route('/api/update_dynamic_properties', methods=['POST'])
+def api_update_dynamic_properties():
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/update_dynamic_properties",
+        req_data,
+        timeout=120.0,
+        error_prefix="Mise à jour des propriétés dynamiques impossible"
+    ))
+
+
+@app.route('/api/batch_import_block_instances', methods=['POST'])
+def api_batch_import_block_instances():
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/batch_import_block_instances",
+        req_data,
+        timeout=180.0,
+        error_prefix="Importation Excel vers AutoCAD impossible"
     ))
 
 
@@ -1908,13 +2084,67 @@ def api_export_block_instances_xlsx():
         text = str(value or "")
         return f"'{text}" if text.startswith(("=", "+", "-", "@")) else text
 
+    def extract_attr_map(row):
+        raw_attrs = row.get("attributes")
+        mapping = {}
+        if isinstance(raw_attrs, dict):
+            for k, v in raw_attrs.items():
+                key = str(k or "").strip()
+                if key:
+                    mapping[key] = "" if v is None else str(v)
+        elif isinstance(raw_attrs, list):
+            for item in raw_attrs:
+                if isinstance(item, dict):
+                    key = str(item.get("tag") or "").strip()
+                    if key:
+                        mapping[key] = "" if item.get("text") is None else str(item.get("text"))
+        return mapping
+
+    def extract_dyn_map(row):
+        raw_dyn = row.get("dynamicProperties")
+        mapping = {}
+        if isinstance(raw_dyn, dict):
+            for k, v in raw_dyn.items():
+                key = str(k or "").strip()
+                if key:
+                    mapping[key] = "" if v is None else str(v)
+        elif isinstance(raw_dyn, list):
+            for item in raw_dyn:
+                if isinstance(item, dict):
+                    key = str(item.get("name") or "").strip()
+                    if key and item.get("show", True) and not item.get("readOnly", False):
+                        mapping[key] = "" if item.get("value") is None else str(item.get("value"))
+        return mapping
+
     try:
         from openpyxl import Workbook
         from openpyxl.styles import Font, PatternFill
 
+        attr_tags = []
+        seen_attr_tags = set()
+        dyn_names = []
+        seen_dyn_names = set()
+        parsed_rows = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            attr_map = extract_attr_map(row)
+            dyn_map = extract_dyn_map(row)
+            for tag in attr_map:
+                if tag not in seen_attr_tags:
+                    seen_attr_tags.add(tag)
+                    attr_tags.append(tag)
+            for dname in dyn_map:
+                if dname not in seen_dyn_names:
+                    seen_dyn_names.add(dname)
+                    dyn_names.append(dname)
+            parsed_rows.append((row, attr_map, dyn_map))
+
         headers = [
-            "Handle", "Calque", "X", "Y", "Z", "Rotation (degrés)",
+            "Handle", "Bloc", "Calque", "X", "Y", "Z", "Rotation (degrés)",
             "Échelle X", "Échelle Y", "Échelle Z",
+            *[f"ATTR:{tag}" for tag in attr_tags],
+            *[f"DYN:{dname}" for dname in dyn_names],
         ]
         workbook = Workbook()
         sheet = workbook.active
@@ -1924,19 +2154,20 @@ def api_export_block_instances_xlsx():
             cell.font = Font(bold=True, color="FFFFFF")
             cell.fill = PatternFill("solid", fgColor="0F766E")
 
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
+        for row, attr_map, dyn_map in parsed_rows:
             sheet.append([
                 safe_excel_text(row.get("handle")),
+                safe_excel_text(block_name),
                 safe_excel_text(row.get("layer")),
                 row.get("x", 0),
                 row.get("y", 0),
                 row.get("z", 0),
-                float(row.get("rotation") or 0) * 180 / 3.141592653589793,
+                row.get("rotationDegrees") if row.get("rotationDegrees") is not None else float(row.get("rotation") or 0) * 180 / 3.141592653589793,
                 row.get("scaleX", 1),
                 row.get("scaleY", 1),
                 row.get("scaleZ", 1),
+                *[safe_excel_text(attr_map.get(tag, "")) for tag in attr_tags],
+                *[safe_excel_text(dyn_map.get(dname, "")) for dname in dyn_names],
             ])
 
         sheet.freeze_panes = "A2"
@@ -1951,12 +2182,14 @@ def api_export_block_instances_xlsx():
         summary = workbook.create_sheet("Résumé")
         summary.append(["Dessin", safe_excel_text(req_data.get("activeFile"))])
         summary.append(["Bloc", safe_excel_text(block_name)])
-        summary.append(["Occurrences exportées", sum(1 for row in rows if isinstance(row, dict))])
+        summary.append(["Occurrences exportées", len(parsed_rows)])
+        summary.append(["Colonnes d'attributs", len(attr_tags)])
+        summary.append(["Paramètres dynamiques", len(dyn_names)])
         for cell in summary["A"]:
             cell.font = Font(bold=True)
 
         workbook.save(save_path)
-        return jsonify({"success": True, "path": save_path, "rows": len(rows)})
+        return jsonify({"success": True, "path": save_path, "rows": len(parsed_rows)})
     except Exception as err:
         return api_error(f"Export des occurrences impossible : {err}")
 
@@ -2032,13 +2265,747 @@ def api_export_counter_xlsx():
 
 
 # =========================================================================
+# CAD PROJECT WORKSPACE PERSISTENCE (.kjlproj ON DISK, PER CAD FILE)
+# =========================================================================
+
+_workspace_lock = threading.Lock()
+
+
+def _workspace_dir():
+    wdir = os.path.join(BASE_DIR, "workspaces")
+    os.makedirs(wdir, exist_ok=True)
+    return wdir
+
+
+def _workspace_index_path():
+    return os.path.join(_workspace_dir(), "_index.json")
+
+
+def _normalize_cad_path(path_str):
+    if not path_str:
+        return ""
+    return str(path_str).strip().replace("/", "\\").lower()
+
+
+def _build_workspace_id(cad_file_path, cad_file_name):
+    norm_path = _normalize_cad_path(cad_file_path)
+    base_name = os.path.basename(cad_file_path or cad_file_name or "workspace").strip() or "workspace"
+    stem = os.path.splitext(base_name)[0]
+    slug = "".join(c if c.isalnum() or c in "-_" else "_" for c in stem)[:48] or "projet"
+    key_source = norm_path or base_name.lower()
+    digest = hashlib.sha1(key_source.encode("utf-8")).hexdigest()[:10]
+    return f"{slug}__{digest}"
+
+
+def _atomic_write_json(file_path, payload):
+    parent = os.path.dirname(os.path.abspath(file_path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp_path = f"{file_path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    with open(tmp_path, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp_path, file_path)
+
+
+def _read_workspace_index():
+    idx_path = _workspace_index_path()
+    if not os.path.isfile(idx_path):
+        return []
+    try:
+        with open(idx_path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def _write_workspace_index(entries):
+    _atomic_write_json(_workspace_index_path(), entries)
+
+
+def _compute_snapshot_stats(snapshot):
+    data = snapshot.get("data") if isinstance(snapshot, dict) else {}
+    if not isinstance(data, dict):
+        data = {}
+    poly = data.get("polyline") if isinstance(data.get("polyline"), dict) else {}
+    coords = poly.get("coords") if isinstance(poly.get("coords"), list) else []
+    return {
+        "blocks": len(data.get("blockCounter") or []) if isinstance(data.get("blockCounter"), list) else 0,
+        "layers": len(data.get("layers") or []) if isinstance(data.get("layers"), list) else 0,
+        "blockDefs": len(data.get("blockDefinitions") or []) if isinstance(data.get("blockDefinitions"), list) else 0,
+        "polylineVertices": len(coords),
+        "takeoffLayers": len(data.get("polylineTakeoff") or []) if isinstance(data.get("polylineTakeoff"), list) else 0,
+    }
+
+
+def _upsert_workspace_index(entry_id, snapshot, vault_path, target_path=""):
+    entries = _read_workspace_index()
+    norm_cad_path = _normalize_cad_path(snapshot.get("cadFilePath") or "")
+    cad_name = str(snapshot.get("cadFileName") or "").strip()
+    new_entry = {
+        "id": entry_id,
+        "projectName": str(snapshot.get("projectName") or cad_name or "Projet CAD"),
+        "cadFileName": cad_name,
+        "cadFilePath": str(snapshot.get("cadFilePath") or ""),
+        "normCadPath": norm_cad_path,
+        "vaultPath": vault_path,
+        "targetPath": target_path or str(snapshot.get("projectFilePath") or ""),
+        "savedAt": str(snapshot.get("savedAt") or datetime.now().isoformat()),
+        "stats": _compute_snapshot_stats(snapshot),
+    }
+    filtered = [e for e in entries if e.get("id") != entry_id]
+    filtered.insert(0, new_entry)
+    _write_workspace_index(filtered[:100])
+    return new_entry
+
+
+@app.route('/api/workspace_list', methods=['GET', 'POST'])
+def api_workspace_list():
+    with _workspace_lock:
+        entries = _read_workspace_index()
+        valid = []
+        changed = False
+        for item in entries:
+            vpath = item.get("vaultPath") or ""
+            if vpath and os.path.isfile(vpath):
+                valid.append(item)
+            else:
+                changed = True
+        if changed:
+            _write_workspace_index(valid)
+    return jsonify({"success": True, "workspaces": valid})
+
+
+@app.route('/api/workspace_save', methods=['POST'])
+def api_workspace_save():
+    req_data = request.json or {}
+    snapshot = req_data.get("snapshot")
+    if not isinstance(snapshot, dict):
+        return api_error("Instantané de projet invalide.", 400)
+
+    cad_name = str(req_data.get("cadFileName") or snapshot.get("cadFileName") or "").strip()
+    cad_path = str(req_data.get("cadFilePath") or snapshot.get("cadFilePath") or "").strip()
+    target_path = str(req_data.get("targetPath") or snapshot.get("projectFilePath") or "").strip()
+    explicit_id = str(req_data.get("id") or snapshot.get("workspaceId") or "").strip()
+    entry_id = explicit_id or _build_workspace_id(cad_path, cad_name or str(snapshot.get("projectName") or "workspace"))
+
+    saved_at = datetime.now().isoformat()
+    snapshot = dict(snapshot)
+    snapshot["version"] = 1
+    snapshot["workspaceId"] = entry_id
+    snapshot["cadFileName"] = cad_name
+    snapshot["cadFilePath"] = cad_path
+    snapshot["savedAt"] = saved_at
+    if target_path:
+        snapshot["projectFilePath"] = target_path
+        if not snapshot.get("projectName") or snapshot.get("projectName") == "Projet sans titre":
+            snapshot["projectName"] = os.path.basename(target_path)
+
+    vault_path = os.path.join(_workspace_dir(), f"{entry_id}.kjlproj")
+
+    with _workspace_lock:
+        try:
+            _atomic_write_json(vault_path, snapshot)
+            if target_path:
+                _atomic_write_json(target_path, snapshot)
+            entry = _upsert_workspace_index(entry_id, snapshot, vault_path, target_path)
+        except Exception as err:
+            return api_error(f"Échec de sauvegarde du projet CAD : {err}")
+
+    return jsonify({
+        "success": True,
+        "id": entry_id,
+        "savedAt": saved_at,
+        "vaultPath": vault_path,
+        "targetPath": target_path,
+        "projectName": entry["projectName"],
+        "stats": entry["stats"],
+    })
+
+
+@app.route('/api/workspace_load', methods=['POST'])
+def api_workspace_load():
+    req_data = request.json or {}
+    file_path = str(req_data.get("filePath") or "").strip()
+    req_id = str(req_data.get("id") or "").strip()
+    cad_path = str(req_data.get("cadFilePath") or "").strip()
+    cad_name = str(req_data.get("cadFileName") or "").strip()
+    norm_cad_path = _normalize_cad_path(cad_path)
+
+    with _workspace_lock:
+        if file_path:
+            if not os.path.isfile(file_path):
+                return api_error(f"Fichier projet introuvable : {file_path}", 404)
+            try:
+                with open(file_path, "r", encoding="utf-8") as fh:
+                    snapshot = json.load(fh)
+                if not isinstance(snapshot, dict) or not isinstance(snapshot.get("data"), dict):
+                    return api_error("Ce fichier n'est pas un projet KJL Pro Tools valide.", 400)
+                entry_id = str(snapshot.get("workspaceId") or _build_workspace_id(
+                    snapshot.get("cadFilePath") or "",
+                    snapshot.get("cadFileName") or os.path.basename(file_path),
+                ))
+                snapshot["workspaceId"] = entry_id
+                snapshot["projectFilePath"] = os.path.abspath(file_path)
+                if not snapshot.get("projectName"):
+                    snapshot["projectName"] = os.path.basename(file_path)
+                vault_path = os.path.join(_workspace_dir(), f"{entry_id}.kjlproj")
+                _atomic_write_json(vault_path, snapshot)
+                entry = _upsert_workspace_index(entry_id, snapshot, vault_path, os.path.abspath(file_path))
+                return jsonify({"success": True, "exists": True, "id": entry_id, "snapshot": snapshot, "entry": entry})
+            except Exception as err:
+                return api_error(f"Lecture du projet impossible : {err}")
+
+        entries = _read_workspace_index()
+        matched = None
+        if req_id:
+            matched = next((e for e in entries if e.get("id") == req_id), None)
+        if not matched and norm_cad_path:
+            matched = next((e for e in entries if e.get("normCadPath") == norm_cad_path), None)
+        if not matched and cad_name:
+            matched = next(
+                (e for e in entries if str(e.get("cadFileName") or "").lower() == cad_name.lower()),
+                None,
+            )
+
+        if not matched:
+            return jsonify({"success": True, "exists": False})
+
+        vpath = matched.get("vaultPath") or ""
+        tpath = matched.get("targetPath") or ""
+        read_path = tpath if (tpath and os.path.isfile(tpath)) else vpath
+        if not read_path or not os.path.isfile(read_path):
+            return jsonify({"success": True, "exists": False})
+
+        try:
+            with open(read_path, "r", encoding="utf-8") as fh:
+                snapshot = json.load(fh)
+            return jsonify({
+                "success": True,
+                "exists": True,
+                "id": matched.get("id"),
+                "snapshot": snapshot,
+                "entry": matched,
+            })
+        except Exception as err:
+            return api_error(f"Chargement du cache projet impossible : {err}")
+
+
+@app.route('/api/workspace_delete', methods=['POST'])
+def api_workspace_delete():
+    req_data = request.json or {}
+    entry_id = str(req_data.get("id") or "").strip()
+    if not entry_id:
+        return api_error("Identifiant du projet requis.", 400)
+
+    with _workspace_lock:
+        entries = _read_workspace_index()
+        kept = [e for e in entries if e.get("id") != entry_id]
+        _write_workspace_index(kept)
+        vpath = os.path.join(_workspace_dir(), f"{entry_id}.kjlproj")
+        if os.path.isfile(vpath):
+            try:
+                os.remove(vpath)
+            except Exception:
+                pass
+    return jsonify({"success": True, "workspaces": kept})
+
+
+@app.route('/api/workspace_choose_open', methods=['POST'])
+def api_workspace_choose_open():
+    req_data = request.json or {}
+    initial_dir = str(req_data.get("initialDir") or "").strip()
+    if not initial_dir or not os.path.isdir(initial_dir):
+        initial_dir = _workspace_dir()
+
+    try:
+        import win32con
+        import win32gui
+
+        flags = (
+            win32con.OFN_EXPLORER
+            | win32con.OFN_FILEMUSTEXIST
+            | win32con.OFN_PATHMUSTEXIST
+            | win32con.OFN_NOCHANGEDIR
+        )
+        try:
+            chosen, _custom_filter, _flags = win32gui.GetOpenFileNameW(
+                InitialDir=initial_dir,
+                Flags=flags,
+                DefExt="kjlproj",
+                Title="Ouvrir un projet KJL Pro Tools (.kjlproj)",
+                Filter="Projet KJL Pro Tools (*.kjlproj;*.json)\0*.kjlproj;*.json\0",
+                FilterIndex=1,
+            )
+        except Exception as err:
+            args = getattr(err, "args", ())
+            if len(args) >= 2 and args[0] == 0 and args[1] == "GetOpenFileNameW":
+                return jsonify({"success": True, "cancelled": True})
+            raise
+    except Exception as err:
+        return api_error(f"Boîte d'ouverture indisponible : {err}")
+
+    if not chosen:
+        return jsonify({"success": True, "cancelled": True})
+
+    chosen = os.path.abspath(str(chosen))
+    with app.test_request_context(json={"filePath": chosen}):
+        return api_workspace_load()
+
+
+@app.route('/api/workspace_choose_save_as', methods=['POST'])
+def api_workspace_choose_save_as():
+    req_data = request.json or {}
+    default_name = str(req_data.get("defaultName") or "projet.kjlproj").strip()
+    if not default_name.lower().endswith(".kjlproj"):
+        default_name = f"{os.path.splitext(default_name)[0]}.kjlproj"
+    initial_dir = str(req_data.get("initialDir") or "").strip()
+    if not initial_dir or not os.path.isdir(initial_dir):
+        initial_dir = _workspace_dir()
+
+    try:
+        import win32con
+        import win32gui
+
+        flags = (
+            win32con.OFN_EXPLORER
+            | win32con.OFN_OVERWRITEPROMPT
+            | win32con.OFN_PATHMUSTEXIST
+            | win32con.OFN_HIDEREADONLY
+            | win32con.OFN_NOCHANGEDIR
+        )
+        try:
+            chosen, _custom_filter, _flags = win32gui.GetSaveFileNameW(
+                InitialDir=initial_dir,
+                Flags=flags,
+                File=default_name,
+                DefExt="kjlproj",
+                Title="Enregistrer le projet sous...",
+                Filter="Projet KJL Pro Tools (*.kjlproj)\0*.kjlproj\0JSON (*.json)\0*.json\0",
+                FilterIndex=1,
+            )
+        except Exception as err:
+            args = getattr(err, "args", ())
+            if len(args) >= 2 and args[0] == 0 and args[1] == "GetSaveFileNameW":
+                return jsonify({"success": True, "cancelled": True, "path": None})
+            raise
+    except Exception as err:
+        return api_error(f"Boîte d'enregistrement indisponible : {err}")
+
+    if not chosen:
+        return jsonify({"success": True, "cancelled": True, "path": None})
+    chosen = str(chosen)
+    if not (chosen.lower().endswith(".kjlproj") or chosen.lower().endswith(".json")):
+        chosen += ".kjlproj"
+    return jsonify({"success": True, "cancelled": False, "path": os.path.abspath(chosen)})
+
+
+# =========================================================================
+# AUTOCAD INSTALLED VERSIONS DETECTION & LAUNCHER
+# =========================================================================
+
+_ACAD_RELEASE_TO_YEAR = {
+    "R20.0": 2015,
+    "R20.1": 2016,
+    "R21.0": 2017,
+    "R22.0": 2018,
+    "R23.0": 2019,
+    "R23.1": 2020,
+    "R24.0": 2021,
+    "R24.1": 2022,
+    "R24.2": 2023,
+    "R24.3": 2024,
+    "R25.0": 2025,
+    "R25.1": 2026,
+    "R26.0": 2027,
+    "R26.1": 2028,
+}
+
+
+def _extract_year_from_text(*texts):
+    import re
+    for txt in texts:
+        if not txt:
+            continue
+        m = re.search(r"\b(20[1-3]\d)\b", str(txt))
+        if m:
+            try:
+                return int(m.group(1))
+            except ValueError:
+                pass
+    return 0
+
+
+def _read_pe_product_info(exe_path):
+    """Best-effort PE version lookup via win32api without invoking external binaries."""
+    info = {"fileVersion": "", "productName": ""}
+    if platform.system() != "Windows":
+        return info
+    try:
+        import win32api  # type: ignore
+
+        fixed = win32api.GetFileVersionInfo(exe_path, "\\")
+        if isinstance(fixed, dict):
+            ms = fixed.get("FileVersionMS", 0)
+            ls = fixed.get("FileVersionLS", 0)
+            info["fileVersion"] = f"{(ms >> 16) & 0xFFFF}.{ms & 0xFFFF}.{(ls >> 16) & 0xFFFF}.{ls & 0xFFFF}"
+
+        trans = win32api.GetFileVersionInfo(exe_path, "\\VarFileInfo\\Translation")
+        if trans:
+            lang, codepage = trans[0]
+            sub = f"\\StringFileInfo\\{lang:04X}{codepage:04X}\\ProductName"
+            pname = win32api.GetFileVersionInfo(exe_path, sub)
+            if pname:
+                info["productName"] = str(pname).strip()
+    except Exception:
+        pass
+    return info
+
+
+def _running_autocad_exes():
+    """Returns a set of normalized lowercase paths of currently running acad.exe / acadlt.exe."""
+    running = set()
+    if platform.system() != "Windows":
+        return running
+    try:
+        import psutil  # type: ignore
+
+        for proc in psutil.process_iter(["name", "exe"]):
+            pname = (proc.info.get("name") or "").lower()
+            if pname in ("acad.exe", "acadlt.exe"):
+                pexe = proc.info.get("exe") or ""
+                if pexe:
+                    running.add(os.path.normcase(os.path.abspath(pexe)))
+    except Exception:
+        pass
+    return running
+
+
+def discover_autocad_installations():
+    """Detects real AutoCAD installations via Windows Registry and standard Autodesk folders."""
+    if platform.system() != "Windows":
+        return []
+
+    found = {}  # norm_exe -> metadata dict
+    running_exes = _running_autocad_exes()
+
+    def register_candidate(install_dir, product_name="", release_key="", source="filesystem", exe_override=""):
+        if not install_dir and not exe_override:
+            return
+        candidates = []
+        if exe_override:
+            candidates.append(exe_override)
+        elif install_dir:
+            for bin_name in ("acad.exe", "acadlt.exe"):
+                candidates.append(os.path.join(install_dir, bin_name))
+
+        for exe_path in candidates:
+            if not exe_path or not os.path.isfile(exe_path):
+                continue
+            base_lower = os.path.basename(exe_path).lower()
+            if base_lower not in ("acad.exe", "acadlt.exe"):
+                continue
+
+            abs_exe = os.path.abspath(exe_path)
+            norm_exe = os.path.normcase(abs_exe)
+            dir_path = os.path.dirname(abs_exe)
+            folder_name = os.path.basename(dir_path)
+            is_lt = base_lower == "acadlt.exe" or "lt" in folder_name.lower().split()
+
+            rel_clean = str(release_key or "").strip()
+            year = _extract_year_from_text(product_name, folder_name)
+            if not year and rel_clean:
+                for prefix, mapped_year in _ACAD_RELEASE_TO_YEAR.items():
+                    if rel_clean.upper().startswith(prefix):
+                        year = mapped_year
+                        break
+
+            pe_info = _read_pe_product_info(abs_exe)
+            if not year:
+                year = _extract_year_from_text(pe_info.get("productName"))
+
+            display_name = str(product_name or "").strip()
+            if not display_name or display_name.lower() in ("autocad", "autocad application"):
+                if "autocad" in folder_name.lower():
+                    display_name = folder_name
+                elif year:
+                    display_name = f"AutoCAD {'LT ' if is_lt else ''}{year}"
+                else:
+                    display_name = pe_info.get("productName") or "AutoCAD"
+
+            entry_id = hashlib.sha256(norm_exe.encode("utf-8")).hexdigest()[:16]
+            existing = found.get(norm_exe)
+            if existing:
+                if source == "registry" and existing["source"] != "registry":
+                    existing["source"] = "registry"
+                if display_name and len(display_name) > len(existing["name"]) and "autocad" in display_name.lower():
+                    existing["name"] = display_name
+                if rel_clean and not existing["release"]:
+                    existing["release"] = rel_clean
+                if year and not existing["year"]:
+                    existing["year"] = year
+                continue
+
+            found[norm_exe] = {
+                "id": entry_id,
+                "name": display_name,
+                "version": pe_info.get("fileVersion") or rel_clean or (str(year) if year else ""),
+                "release": rel_clean,
+                "year": year,
+                "exePath": abs_exe,
+                "installDir": dir_path,
+                "isLT": is_lt,
+                "isRunning": norm_exe in running_exes,
+                "source": source,
+            }
+
+    # 1. Windows Registry scan (HKLM Autodesk\AutoCAD & AutoCAD LT)
+    try:
+        import winreg  # type: ignore
+
+        reg_roots = [
+            r"SOFTWARE\Autodesk\AutoCAD",
+            r"SOFTWARE\Autodesk\AutoCAD LT",
+        ]
+        wow_flags = [
+            winreg.KEY_READ | getattr(winreg, "KEY_WOW64_64KEY", 0),
+            winreg.KEY_READ | getattr(winreg, "KEY_WOW64_32KEY", 0),
+        ]
+
+        for reg_path in reg_roots:
+            for access_flag in wow_flags:
+                try:
+                    base_key = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, reg_path, 0, access_flag)
+                except OSError:
+                    continue
+                try:
+                    rel_count = winreg.QueryInfoKey(base_key)[0]
+                    for i in range(rel_count):
+                        rel_name = winreg.EnumKey(base_key, i)
+                        try:
+                            rel_key = winreg.OpenKey(base_key, rel_name, 0, access_flag)
+                        except OSError:
+                            continue
+                        try:
+                            # Direct AcadLocation on release key (sometimes present)
+                            try:
+                                loc, _ = winreg.QueryValueEx(rel_key, "AcadLocation")
+                                register_candidate(str(loc), "", rel_name, source="registry")
+                            except OSError:
+                                pass
+
+                            prod_count = winreg.QueryInfoKey(rel_key)[0]
+                            for j in range(prod_count):
+                                prod_sub = winreg.EnumKey(rel_key, j)
+                                try:
+                                    prod_key = winreg.OpenKey(rel_key, prod_sub, 0, access_flag)
+                                except OSError:
+                                    continue
+                                try:
+                                    acad_loc = ""
+                                    prod_name = ""
+                                    rel_val = rel_name
+                                    try:
+                                        acad_loc = str(winreg.QueryValueEx(prod_key, "AcadLocation")[0] or "").strip()
+                                    except OSError:
+                                        pass
+                                    try:
+                                        prod_name = str(winreg.QueryValueEx(prod_key, "ProductName")[0] or "").strip()
+                                    except OSError:
+                                        pass
+                                    try:
+                                        rel_prop = str(winreg.QueryValueEx(prod_key, "Release")[0] or "").strip()
+                                        if rel_prop:
+                                            rel_val = rel_prop
+                                    except OSError:
+                                        pass
+                                    if acad_loc:
+                                        register_candidate(acad_loc, prod_name, rel_val, source="registry")
+                                finally:
+                                    winreg.CloseKey(prod_key)
+                        finally:
+                            winreg.CloseKey(rel_key)
+                finally:
+                    winreg.CloseKey(base_key)
+
+        # App Paths fallback
+        for exe_key_name in ("acad.exe", "acadlt.exe"):
+            for access_flag in wow_flags:
+                try:
+                    ak = winreg.OpenKey(
+                        winreg.HKEY_LOCAL_MACHINE,
+                        rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe_key_name}",
+                        0,
+                        access_flag,
+                    )
+                except OSError:
+                    continue
+                try:
+                    try:
+                        val, _ = winreg.QueryValueEx(ak, "")
+                        if val:
+                            val = str(val).strip().strip('"')
+                            register_candidate(os.path.dirname(val), "", "", source="registry", exe_override=val)
+                    except OSError:
+                        pass
+                    try:
+                        pval, _ = winreg.QueryValueEx(ak, "Path")
+                        if pval:
+                            for seg in str(pval).split(";"):
+                                seg = seg.strip().strip('"')
+                                if seg:
+                                    register_candidate(seg, "", "", source="registry")
+                    except OSError:
+                        pass
+                finally:
+                    winreg.CloseKey(ak)
+    except Exception:
+        pass
+
+    # 2. Standard Autodesk installation folders
+    base_roots = []
+    for env_var in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)", "SystemDrive"):
+        val = os.environ.get(env_var)
+        if not val:
+            continue
+        if env_var == "SystemDrive" and not val.endswith("\\"):
+            val = val + "\\"
+        candidate_autodesk = os.path.join(val, "Autodesk")
+        if os.path.isdir(candidate_autodesk) and candidate_autodesk not in base_roots:
+            base_roots.append(candidate_autodesk)
+
+    for root_dir in base_roots:
+        try:
+            for entry_name in os.listdir(root_dir):
+                full_sub = os.path.join(root_dir, entry_name)
+                if os.path.isdir(full_sub) and "autocad" in entry_name.lower():
+                    register_candidate(full_sub, entry_name, "", source="filesystem")
+        except OSError:
+            continue
+
+    items = list(found.values())
+    items.sort(key=lambda x: (-int(x.get("year") or 0), bool(x.get("isLT")), str(x.get("name") or "").lower()))
+    return items
+
+
+def _focus_running_autocad_exe(target_exe_norm):
+    """If an AutoCAD window belonging to target_exe_norm already exists, bring it to front maximized."""
+    if platform.system() != "Windows":
+        return False
+    try:
+        import psutil  # type: ignore
+        import win32con  # type: ignore
+        import win32gui  # type: ignore
+        import win32process  # type: ignore
+
+        target_pids = set()
+        for proc in psutil.process_iter(["pid", "name", "exe"]):
+            pname = (proc.info.get("name") or "").lower()
+            pexe = proc.info.get("exe") or ""
+            if pname in ("acad.exe", "acadlt.exe") and pexe:
+                if os.path.normcase(os.path.abspath(pexe)) == target_exe_norm:
+                    target_pids.add(proc.info["pid"])
+
+        if not target_pids:
+            return False
+
+        matched_hwnds = []
+
+        def _enum_cb(hwnd, _):
+            if not win32gui.IsWindowVisible(hwnd):
+                return True
+            if win32gui.GetWindowTextLength(hwnd) == 0:
+                return True
+            _, pid = win32process.GetWindowThreadProcessId(hwnd)
+            if pid in target_pids:
+                title = win32gui.GetWindowText(hwnd) or ""
+                if "autocad" in title.lower():
+                    matched_hwnds.append(hwnd)
+            return True
+
+        win32gui.EnumWindows(_enum_cb, None)
+        if not matched_hwnds:
+            return False
+
+        hwnd = matched_hwnds[0]
+        win32gui.ShowWindow(hwnd, win32con.SW_MAXIMIZE)
+        try:
+            win32gui.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
+        return True
+    except Exception:
+        return False
+
+
+@app.route('/api/autocad_versions', methods=['GET', 'POST'])
+def api_autocad_versions():
+    """Lists real AutoCAD installations detected on this Windows machine."""
+    versions = discover_autocad_installations()
+    return jsonify({
+        "success": True,
+        "platform": platform.system(),
+        "versions": versions,
+    })
+
+
+@app.route('/api/launch_autocad', methods=['POST'])
+def api_launch_autocad():
+    """Launches (or activates) an allowlisted AutoCAD version installed on this workstation."""
+    if platform.system() != "Windows":
+        return api_error("Le lancement d'AutoCAD n'est disponible que sous Windows.", 400)
+
+    req_data = request.json or {}
+    version_id = str(req_data.get("versionId") or req_data.get("id") or "").strip()
+    if not version_id:
+        return api_error("Identifiant de version AutoCAD manquant.", 400)
+
+    installed = discover_autocad_installations()
+    target = next((item for item in installed if item["id"] == version_id), None)
+    if not target:
+        return api_error("Version AutoCAD sélectionnée introuvable ou non autorisée.", 404)
+
+    exe_path = target["exePath"]
+    norm_exe = os.path.normcase(os.path.abspath(exe_path))
+
+    if _focus_running_autocad_exe(norm_exe):
+        cad_logger.info("LAUNCHER", f"AutoCAD déjà ouvert mis au premier plan : {target['name']}")
+        return jsonify({
+            "success": True,
+            "action": "focused",
+            "version": target,
+        })
+
+    try:
+        creation_flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        proc = subprocess.Popen(
+            [exe_path],
+            cwd=target["installDir"],
+            close_fds=True,
+            creationflags=creation_flags,
+        )
+        cad_logger.success("LAUNCHER", f"Lancement de {target['name']} (PID {proc.pid}) : {exe_path}")
+        return jsonify({
+            "success": True,
+            "action": "launched",
+            "pid": proc.pid,
+            "version": target,
+        })
+    except Exception as err:
+        cad_logger.error("LAUNCHER", f"Impossible de lancer {target['name']} : {err}")
+        return api_error(f"Impossible de démarrer {target['name']} : {err}", 500)
+
+
+# =========================================================================
 # STATIC FILE SERVERS FOR FULL-STACK CONTEXT (SPA RUNNER)
 # =========================================================================
 
 @app.route('/', defaults={'path': ''})
-@app.route('/<path:path>')
+@app.route('/<path:path>', methods=['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'])
 def serve_react_app(path):
     """ Serve compiled React SPA static assets or index.html for router deep paths """
+    if path == 'api' or path.startswith('api/'):
+        return api_error(f"Endpoint API inconnu : /{path}", 404)
     dist_dir = os.path.join(BASE_DIR, "dist")
     if os.path.exists(dist_dir):
         if path != "" and os.path.exists(os.path.join(dist_dir, path)):

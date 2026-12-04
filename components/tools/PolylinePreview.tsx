@@ -4,14 +4,16 @@ import { Maximize2, ZoomIn, ZoomOut, Ruler, RefreshCw, GripVertical, Layers, Ale
 import { CADService } from '../../bridge';
 import { useToast } from '../ToastContext';
 import { readCachedJSON, writeCachedJSON } from '../../utils/localCache';
+import { workspaceStore } from '../../utils/workspaceStore';
+import {
+  drawPolylineOnCanvas,
+  getPolylineBounds,
+  PolylineVertex,
+  recalculatePolylineMetrics,
+  SampledCurvePoint
+} from '../../utils/polylineGeometry';
 
-interface Point {
-  x: number;
-  y: number;
-  z: number;
-  id: number;
-  dist: number;
-}
+type Point = PolylineVertex;
 
 interface PolylinePreviewProps {
   activeFile?: string;
@@ -29,26 +31,147 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
   const snapPointRef = useRef<Point | null>(null);
   const lastMouseRef = useRef({ x: 0, y: 0 });
   const [coords, setCoords] = useState<Point[]>([]);
+  const [sampledPoints, setSampledPoints] = useState<SampledCurvePoint[]>([]);
+  const [entityType, setEntityType] = useState<string>('Polyline');
+  const [polylineHandle, setPolylineHandle] = useState<string>('');
+  const [polylineLayer, setPolylineLayer] = useState<string>('0');
+  const [polylineSignature, setPolylineSignature] = useState<string>('');
+  const [trueLength, setTrueLength] = useState<number>(0);
+  const [trueArea, setTrueArea] = useState<number>(0);
   const [isClosed, setIsClosed] = useState(false);
   const [showNumbers, setShowNumbers] = useState(true);
   const [measureMode, setMeasureMode] = useState(false);
   const [showToolbar, setShowToolbar] = useState(false);
   const [syncStatus, setSyncStatus] = useState<'synced' | 'modified' | 'none'>('none');
-  
+  const [isSyncing, setIsSyncing] = useState(false);
+
+  const livePollInFlightRef = useRef(false);
+  const isDeletedInCadRef = useRef(false);
+  const modifiedAlertShownRef = useRef(false);
+
   const cacheKeyPolyline = useMemo(() => `kjl_opt_polyline_${activeFile || 'default'}`, [activeFile]);
+
+  const applySyncedPayload = (parsed: any) => {
+    if (!parsed) return;
+    if (Array.isArray(parsed.coords)) {
+      setCoords(parsed.coords);
+    }
+    if (Array.isArray(parsed.sampledPoints)) {
+      setSampledPoints(parsed.sampledPoints);
+    }
+    if (typeof parsed.entityType === 'string') {
+      setEntityType(parsed.entityType || 'Polyline');
+    }
+    if (typeof parsed.polylineHandle === 'string') {
+      setPolylineHandle(parsed.polylineHandle || '');
+    }
+    if (typeof parsed.polylineLayer === 'string') {
+      setPolylineLayer(parsed.polylineLayer || '0');
+    }
+    if (typeof parsed.polylineSignature === 'string') {
+      setPolylineSignature(parsed.polylineSignature || '');
+    }
+    if (typeof parsed.trueLength === 'number') {
+      setTrueLength(parsed.trueLength);
+    }
+    if (typeof parsed.trueArea === 'number') {
+      setTrueArea(parsed.trueArea);
+    }
+    if (typeof parsed.isClosed === 'boolean') {
+      setIsClosed(parsed.isClosed);
+    }
+    const nextStatus: 'synced' | 'modified' | 'none' =
+      parsed.syncStatus || (parsed.polylineHandle ? 'synced' : 'none');
+    setSyncStatus(nextStatus);
+    if (nextStatus === 'synced') {
+      modifiedAlertShownRef.current = false;
+      isDeletedInCadRef.current = false;
+    }
+  };
+
+  const persistAndBroadcast = (overrides: Record<string, any>) => {
+    const existing = readCachedJSON<any>(cacheKeyPolyline) || {};
+    const dataToSave = {
+      ...existing,
+      coords,
+      sampledPoints,
+      polylineHandle,
+      polylineLayer,
+      polylineSignature,
+      entityType,
+      trueLength,
+      trueArea,
+      isClosed,
+      syncStatus,
+      ...overrides,
+    };
+    workspaceStore.updateSection('polyline', dataToSave, activeFile);
+    const write = writeCachedJSON(cacheKeyPolyline, dataToSave);
+    if (!write.ok) {
+      addToast(`Cache polyligne non enregistré : ${write.error}`, 'error');
+      return;
+    }
+    window.dispatchEvent(
+      new CustomEvent('kjl-polyline-sync', {
+        detail: { cacheKey: cacheKeyPolyline, source: 'preview', data: dataToSave },
+      })
+    );
+  };
+
+  // Real-time synchronization from PolylineTools, workspace loads, or Nouveau
+  useEffect(() => {
+    const clearGeometry = () => {
+      setCoords([]);
+      setSampledPoints([]);
+      setPolylineHandle('');
+      setPolylineLayer('0');
+      setPolylineSignature('');
+      setEntityType('Polyline');
+      setTrueLength(0);
+      setTrueArea(0);
+      setIsClosed(false);
+      setSyncStatus('none');
+    };
+    const onSyncEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent).detail;
+      if (!detail || detail.cacheKey !== cacheKeyPolyline || detail.source === 'preview') return;
+      if (detail.data) {
+        applySyncedPayload(detail.data);
+      }
+    };
+    const onWorkspaceLoaded = (ev: Event) => {
+      const detail = (ev as CustomEvent).detail;
+      const poly = detail?.sections?.polyline;
+      if (poly && Array.isArray(poly.coords)) {
+        applySyncedPayload(poly);
+      } else {
+        clearGeometry();
+      }
+    };
+    window.addEventListener('kjl-polyline-sync', onSyncEvent);
+    window.addEventListener('kjl-workspace-loaded', onWorkspaceLoaded);
+    window.addEventListener('kjl-workspace-cleared', clearGeometry);
+    return () => {
+      window.removeEventListener('kjl-polyline-sync', onSyncEvent);
+      window.removeEventListener('kjl-workspace-loaded', onWorkspaceLoaded);
+      window.removeEventListener('kjl-workspace-cleared', clearGeometry);
+    };
+  }, [cacheKeyPolyline]);
 
   // Real-time synchronization when tab becomes active
   useEffect(() => {
     if (isActive) {
-      const parsed = readCachedJSON<any>(cacheKeyPolyline);
+      const wsState = workspaceStore.getState();
+      const wsPoly =
+        !activeFile || wsState.cadFileName === activeFile
+          ? workspaceStore.getSection('polyline')
+          : undefined;
+      const parsed = wsPoly ?? readCachedJSON<any>(cacheKeyPolyline);
       if (parsed && Array.isArray(parsed.coords)) {
-        setCoords(parsed.coords);
-        setIsClosed(!!parsed.isClosed);
-        setSyncStatus('none');
-        return;
+        applySyncedPayload(parsed);
       }
     }
-  }, [isActive, cacheKeyPolyline]);
+  }, [isActive, activeFile, cacheKeyPolyline]);
   
   // Transform State
   const [scale, setScale] = useState(1.0);
@@ -99,108 +222,176 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
 
   // Stats
   const totalLength = useMemo(() => {
-    if (coords.length < 2) return 0;
-    let len = coords[coords.length - 1].dist;
-    if (isClosed && coords.length > 2) {
-      const first = coords[0];
-      const last = coords[coords.length - 1];
-      const dx = first.x - last.x;
-      const dy = first.y - last.y;
-      const dz = (first.z || 0) - (last.z || 0);
-      len += Math.sqrt(dx * dx + dy * dy + dz * dz);
-    }
-    return len;
-  }, [coords, isClosed]);
+    if (trueLength > 0) return trueLength;
+    return recalculatePolylineMetrics(coords, isClosed).totalLength;
+  }, [coords, isClosed, trueLength]);
+
+  const applyCadSnapshotAndBroadcast = (data: any) => {
+    const coordsList = Array.isArray(data) ? data : (data?.coords || []);
+    const closedStatus = Array.isArray(data) ? false : !!data.isClosed;
+    const sampled = Array.isArray(data?.sampledPoints) ? data.sampledPoints : [];
+    const handle = data?.handle || '';
+    const layer = data?.layer || '0';
+    const sig = data?.signature || '';
+    const eType = data?.entityType || 'Polyline';
+    const len = typeof data?.trueLength === 'number' ? data.trueLength : 0;
+    const area = typeof data?.trueArea === 'number' ? data.trueArea : 0;
+
+    modifiedAlertShownRef.current = false;
+    isDeletedInCadRef.current = false;
+
+    setCoords(coordsList);
+    setSampledPoints(sampled);
+    setPolylineHandle(handle);
+    setPolylineLayer(layer);
+    setPolylineSignature(sig);
+    setEntityType(eType);
+    setTrueLength(len);
+    setTrueArea(area);
+    setIsClosed(closedStatus);
+    setSyncStatus('synced');
+
+    persistAndBroadcast({
+      coords: coordsList,
+      sampledPoints: sampled,
+      polylineHandle: handle,
+      polylineLayer: layer,
+      polylineSignature: sig,
+      entityType: eType,
+      trueLength: len,
+      trueArea: area,
+      isClosed: closedStatus,
+      syncStatus: 'synced',
+    });
+
+    return { coordsList, closedStatus };
+  };
 
   const fetchData = async () => {
+    setIsSyncing(true);
     try {
       const data = await CADService.selectPolyline();
       if (data?.error) {
-        setSyncStatus('none');
         addToast(`Lecture de la polyligne impossible : ${data.error}`, "error");
         return;
       }
       const coordsList = Array.isArray(data) ? data : (data?.coords || []);
       if (!Array.isArray(coordsList) || coordsList.length === 0) {
         setCoords([]);
+        setSampledPoints([]);
+        setPolylineHandle('');
+        setPolylineLayer('0');
+        setPolylineSignature('');
+        setTrueLength(0);
+        setTrueArea(0);
         setSyncStatus('none');
+        persistAndBroadcast({
+          coords: [],
+          sampledPoints: [],
+          polylineHandle: '',
+          polylineLayer: '0',
+          polylineSignature: '',
+          trueLength: 0,
+          trueArea: 0,
+          syncStatus: 'none',
+        });
         addToast("Aucune polyligne sélectionnée dans AutoCAD.", "info");
         return;
       }
-      const closedStatus = Array.isArray(data) ? false : !!data.isClosed;
-      setCoords(coordsList);
-      setIsClosed(closedStatus);
-      setSyncStatus('synced');
 
-      const dataToSave = {
-        coords: coordsList,
-        isClosed: closedStatus,
-        activeHandles: [],
-        activeType: null,
-        syncStatus: 'none'
-      };
-      const write = writeCachedJSON(cacheKeyPolyline, dataToSave);
-      if (!write.ok) {
-        addToast(`Cache polyligne non enregistré : ${write.error}`, "error");
-      }
+      const { coordsList: appliedCoords, closedStatus } = applyCadSnapshotAndBroadcast(data);
+      const arcCount = appliedCoords.filter((c: Point) => Math.abs(c.bulge || 0) > 1e-7).length;
+      addToast(
+        `Geometry Preview synchronisée (${appliedCoords.length} sommets${arcCount > 0 ? `, ${arcCount} arc(s)` : ''} • ${closedStatus ? 'Fermée' : 'Ouverte'}).`,
+        "success"
+      );
     } catch (e: any) {
-      setSyncStatus('none');
       addToast(`Lecture de la polyligne impossible : ${e?.message || String(e)}`, "error");
+    } finally {
+      setIsSyncing(false);
     }
   };
 
   useEffect(() => {
-    const parsed = readCachedJSON<any>(cacheKeyPolyline);
+    const wsState = workspaceStore.getState();
+    const wsPoly =
+      !activeFile || wsState.cadFileName === activeFile
+        ? workspaceStore.getSection('polyline')
+        : undefined;
+    const parsed = wsPoly ?? readCachedJSON<any>(cacheKeyPolyline);
     if (parsed && Array.isArray(parsed.coords)) {
-      setCoords(parsed.coords);
-      setIsClosed(!!parsed.isClosed);
-      setSyncStatus('none');
+      applySyncedPayload(parsed);
       return;
     }
-    fetchData();
-  }, [cacheKeyPolyline]);
+    setCoords([]);
+    setSampledPoints([]);
+    setPolylineHandle('');
+    setPolylineLayer('0');
+    setPolylineSignature('');
+    setEntityType('Polyline');
+    setTrueLength(0);
+    setTrueArea(0);
+    setIsClosed(false);
+    setSyncStatus('none');
+  }, [activeFile, cacheKeyPolyline]);
 
-  // Surveillance de modification de la polyligne (Polling)
+  // Surveillance live de modification de la polyligne -> fait clignoter le bouton en rouge néon
   useEffect(() => {
-    let interval: ReturnType<typeof setInterval>;
-    if (syncStatus === 'synced' && coords.length > 0) {
-      interval = setInterval(async () => {
-        try {
-          const isModified = await CADService.checkPolylineModified();
-          if (isModified) {
+    if (!isActive || !polylineHandle || syncStatus === 'none') return;
+
+    const poll = async () => {
+      if (livePollInFlightRef.current || isSyncing) return;
+      livePollInFlightRef.current = true;
+      try {
+        const res = await CADService.getTrackedPolyline(polylineHandle, polylineSignature);
+        if (!res) return;
+
+        if (res.deleted || res.exists === false) {
+          isDeletedInCadRef.current = true;
+          if (syncStatus !== 'modified') {
             setSyncStatus('modified');
+            persistAndBroadcast({ syncStatus: 'modified' });
           }
-        } catch (e) {
-          console.error("Polyline change check failed", e);
+          if (!modifiedAlertShownRef.current) {
+            modifiedAlertShownRef.current = true;
+            addToast("Polyligne supprimée dans AutoCAD. Cliquez sur le bouton rouge pour resynchroniser.", "warning");
+          }
+          return;
         }
-      }, 4000);
-    }
-    return () => { if (interval) clearInterval(interval); };
-  }, [syncStatus, coords]);
+
+        if (res.modified) {
+          isDeletedInCadRef.current = false;
+          if (syncStatus !== 'modified') {
+            setSyncStatus('modified');
+            persistAndBroadcast({ syncStatus: 'modified' });
+          }
+          if (!modifiedAlertShownRef.current) {
+            modifiedAlertShownRef.current = true;
+            addToast("Polyligne modifiée dans AutoCAD — cliquez sur le bouton rouge pour actualiser toutes les vues.", "warning");
+          }
+        }
+      } catch {
+        // Ignore transient AutoCAD busy tick
+      } finally {
+        livePollInFlightRef.current = false;
+      }
+    };
+
+    const interval = setInterval(poll, 1500);
+    return () => clearInterval(interval);
+  }, [isActive, syncStatus, polylineHandle, polylineSignature, isSyncing, addToast]);
 
   const bounds = useMemo(() => {
-    if (coords.length === 0) return null;
-
-    let minX = coords[0].x;
-    let maxX = coords[0].x;
-    let minY = coords[0].y;
-    let maxY = coords[0].y;
-
-    for (let i = 1; i < coords.length; i++) {
-      const point = coords[i];
-      minX = Math.min(minX, point.x);
-      maxX = Math.max(maxX, point.x);
-      minY = Math.min(minY, point.y);
-      maxY = Math.max(maxY, point.y);
-    }
+    const b = getPolylineBounds(coords, isClosed, sampledPoints);
+    if (!b) return null;
 
     return {
-      centerX: (minX + maxX) / 2,
-      centerY: (minY + maxY) / 2,
-      rangeX: maxX - minX || 1,
-      rangeY: maxY - minY || 1
+      centerX: (b.minX + b.maxX) / 2,
+      centerY: (b.minY + b.maxY) / 2,
+      rangeX: b.maxX - b.minX || 1,
+      rangeY: b.maxY - b.minY || 1
     };
-  }, [coords]);
+  }, [coords, isClosed, sampledPoints]);
 
   const getViewTransform = () => {
     const cw = canvasRef.current?.width || 800;
@@ -301,15 +492,7 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
       ctx.lineJoin = 'round';
 
       ctx.beginPath();
-      coords.forEach((p, i) => {
-        const s = worldToScreen(p.x, p.y);
-        if (i === 0) ctx.moveTo(s.x, s.y);
-        else ctx.lineTo(s.x, s.y);
-      });
-      if (isClosed) {
-        ctx.closePath();
-      }
-      ctx.stroke();
+      drawPolylineOnCanvas(ctx, coords, isClosed, worldToScreen, sampledPoints, entityType);
       ctx.shadowBlur = 0;
 
       coords.forEach((p, i) => {
@@ -457,7 +640,7 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
     }
     
     return () => window.removeEventListener('resize', handleResize);
-  }, [coords, isClosed, scale, offset, showNumbers, isActive, isDarkMode]);
+  }, [coords, sampledPoints, entityType, isClosed, scale, offset, showNumbers, isActive, isDarkMode]);
 
   useEffect(() => {
     drawOverlay();
@@ -533,6 +716,27 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
   };
 
   const handleSync = async () => {
+    if (syncStatus === 'modified' && polylineHandle && !isDeletedInCadRef.current) {
+      setIsSyncing(true);
+      try {
+        const res = await CADService.getTrackedPolyline(polylineHandle);
+        if (res && res.exists && Array.isArray(res.coords) && res.coords.length > 0) {
+          const { coordsList, closedStatus } = applyCadSnapshotAndBroadcast(res);
+          const arcCount = coordsList.filter((c: Point) => Math.abs(c.bulge || 0) > 1e-7).length;
+          addToast(
+            `Polyligne actualisée dans toutes les vues (${coordsList.length} sommets${arcCount > 0 ? `, ${arcCount} arc(s)` : ''} • ${closedStatus ? 'Fermée' : 'Ouverte'}).`,
+            'success'
+          );
+          return;
+        }
+        isDeletedInCadRef.current = true;
+      } catch (e: any) {
+        addToast(`Mise à jour impossible : ${e?.message || String(e)}`, 'error');
+        return;
+      } finally {
+        setIsSyncing(false);
+      }
+    }
     await fetchData();
   };
 
@@ -612,11 +816,7 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
             onClick={() => {
               const newClosedStatus = !isClosed;
               setIsClosed(newClosedStatus);
-              // Save to cache as well to sync across tabs
-              const parsed = readCachedJSON<any>(cacheKeyPolyline);
-              if (parsed) {
-                writeCachedJSON(cacheKeyPolyline, { ...parsed, isClosed: newClosedStatus });
-              }
+              persistAndBroadcast({ isClosed: newClosedStatus });
             }}
             className={`w-10 h-5 rounded-full relative transition-all ${isClosed ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-800'}`}
           >
@@ -659,17 +859,31 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
       <div className="absolute bottom-6 left-1/2 -translate-x-1/2 w-[90%] max-w-4xl p-3 bg-white/95 dark:bg-slate-900/90 backdrop-blur-xl border border-slate-200 dark:border-slate-700 rounded-3xl flex items-center justify-between gap-4 z-40 shadow-2xl">
         <div className="pl-3 text-[9px] font-mono text-slate-500 dark:text-slate-400 truncate">{activeFile || 'Aucun dessin actif'}</div>
         <button 
-          onClick={handleSync} 
+          onClick={handleSync}
+          disabled={isSyncing}
+          title={
+            syncStatus === 'modified'
+              ? 'La polyligne a changé dans AutoCAD : cliquez pour actualiser toutes les vues'
+              : 'Lire ou actualiser la polyligne depuis AutoCAD'
+          }
           className={`rounded-2xl font-black text-[11px] tracking-widest px-6 py-3 transition-all shadow-lg flex items-center gap-2 active:scale-95 border ${
             syncStatus === 'modified' 
-              ? 'bg-red-600 border-red-500 text-white animate-pulse shadow-[0_0_30px_rgba(220,38,38,0.5)]' 
+              ? 'animate-neon-red-btn border-red-300 text-white' 
               : syncStatus === 'synced'
                 ? 'bg-emerald-500 border-emerald-400 text-slate-950 shadow-emerald-500/20 hover:bg-emerald-400'
                 : 'bg-slate-100 dark:bg-slate-800 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-emerald-500/50'
           }`}
         >
-          {syncStatus === 'modified' ? <AlertOctagon size={16} /> : <RefreshCw size={16} className={syncStatus === 'none' ? 'animate-spin' : ''} />}
-          {syncStatus === 'modified' ? 'RE-SYNC REQUIRED (MODIFIED)' : syncStatus === 'synced' ? 'SYNCED WITH AUTOCAD' : 'READ POLYLINE FROM AUTOCAD'}
+          {syncStatus === 'modified' ? (
+            <AlertOctagon size={16} />
+          ) : (
+            <RefreshCw size={16} className={isSyncing ? 'animate-spin' : ''} />
+          )}
+          {syncStatus === 'modified'
+            ? 'POLYLIGNE MODIFIÉE • METTRE À JOUR'
+            : syncStatus === 'synced'
+              ? 'SYNCED WITH AUTOCAD'
+              : 'READ POLYLINE FROM AUTOCAD'}
         </button>
       </div>
 

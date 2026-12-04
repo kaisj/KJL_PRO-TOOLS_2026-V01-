@@ -100,7 +100,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       const data = await CADService.getLibraryAssets();
       setAssets(data);
     } catch (e) { 
-      console.error(e);
+      console.warn(e);
       addToast("Erreur lors de la récupération des blocs Cloud.", "error");
     } finally { 
       setLoading(false); 
@@ -114,7 +114,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       const data = await CADService.getLocalLibraryContent(localPath, recursive);
       setLocalItems(data);
     } catch (e) {
-      console.error(e);
+      console.warn(e);
       addToast(`Échec du scan du dossier "${localPath}".`, "error");
     } finally {
       setLoading(false);
@@ -128,7 +128,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       const data = await CADService.runVersionAudit();
       setAuditItems(data || []);
     } catch (e) {
-      console.error(e);
+      console.warn(e);
     } finally {
       setLoading(false);
     }
@@ -146,7 +146,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
         setSelectedDuplicateHash(null);
       }
     } catch (e) {
-      console.error(e);
+      console.warn(e);
       addToast("Erreur lors de l'analyse des doublons binaire.", "error");
     } finally {
       setLoading(false);
@@ -160,7 +160,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       const items = await CADService.getTrashItems();
       setTrashItems(items || []);
     } catch (e) {
-      console.error(e);
+      console.warn(e);
     } finally {
       setLoading(false);
     }
@@ -172,7 +172,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       const colls = await CADService.getVirtualCollections();
       setVirtualCollections(colls || {});
     } catch (e) {
-      console.error(e);
+      console.warn(e);
     }
   };
 
@@ -211,7 +211,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
         addToast(`Dossier actif configuré : ${path}`, "info");
       }
     } catch (e) {
-      console.error(e);
+      console.warn(e);
       addToast("Sélection de dossier système active.", "info");
     }
   };
@@ -228,7 +228,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
         addToast("Impossible d'insérer le bloc dans AutoCAD.", "error");
       }
     } catch (e) {
-      console.error(e);
+      console.warn(e);
       addToast(`Insertion AutoCAD impossible : ${e instanceof Error ? e.message : String(e)}`, "error");
     } finally {
       setLoading(false);
@@ -246,7 +246,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
         addToast(`Erreur système : ${res.error || "Fichier inaccessible"}`, "error");
       }
     } catch (e: any) {
-      console.error(e);
+      console.warn(e);
       addToast(`Ouverture impossible : ${e?.message || String(e)}`, "error");
     } finally {
       setLoading(false);
@@ -265,7 +265,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
         addToast(`Mise à jour impossible : ${res.error || 'réponse inattendue du bridge AutoCAD'}`, "error");
       }
     } catch (e: any) {
-      console.error(e);
+      console.warn(e);
       addToast(`Mise à jour impossible : ${e?.message || String(e)}`, "error");
     } finally {
       setLoading(false);

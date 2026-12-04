@@ -45,7 +45,7 @@ const CoordinateLabeler: React.FC<{ onClose: () => void }> = ({ onClose }) => {
         setHandles(res.handles);
       }
     } catch (e) {
-      console.error(e);
+      console.warn(e);
     } finally {
       setIsProcessing(false);
     }

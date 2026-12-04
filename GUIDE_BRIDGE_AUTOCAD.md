@@ -38,22 +38,37 @@ complet pour la compilation ou l'exécution du bridge.
 
 ## Installer ou mettre à jour le plugin AutoCAD
 
-Depuis PowerShell, placez-vous à la racine du dépôt. Le script d'installation
-utilise les sorties compilées des deux cibles .NET; reconstruisez-les avant la
-première installation ou après une modification du plugin :
+Avant de copier ou mettre à jour les bundles, enregistrez vos dessins puis
+fermez toutes les instances d'AutoCAD (une DLL déjà chargée est verrouillée par
+Windows).
+
+Le déploiement est désormais **100 % relatif** (fonctionne quel que soit le nom
+du dossier du projet, avec espaces ou parenthèses, et détecte automatiquement
+AutoCAD 2025/2026/2027 pour compiler et copier les bundles) :
+
+- **Depuis la racine du dépôt** (recommandé) :
 
 ```powershell
-dotnet build .\acad_plugin\KJLProToolsBridge\KJLProToolsBridge.csproj -c Release
+.\deploy_plugin.ps1
 ```
 
-Avant de copier ou mettre à jour les bundles, enregistrez les dessins puis
-fermez toutes les instances d'AutoCAD. Une DLL déjà chargée est verrouillée par
-Windows et l'installation échouera si AutoCAD l'utilise encore. Lancez ensuite : place vous dan le dossier (PS C:\Users\jlass\PycharmProjects\KJ_Tools\kjl-pro-tools-2026_LY\kjl-pro-tools-2026\acad_plugin>) et taper la commande ci dessous
+ou via npm (contourne aussi une éventuelle restriction `ExecutionPolicy`) :
 
 ```powershell
-.\acad_plugin\install_bundle.ps1
-#
+npm run deploy:plugin
 ```
+
+- **Si votre terminal est déjà dans le dossier `acad_plugin\`** :
+
+```powershell
+.\install_bundle.ps1
+```
+
+Options utiles :
+
+- `-SkipBuild` : installe uniquement les DLL déjà compilées sans relancer `dotnet build`.
+- `-AutoCADDir "D:\Autodesk\AutoCAD 2026"` : indique un dossier AutoCAD personnalisé si installé hors `C:\Program Files\Autodesk\`.
+- Compilation manuelle éventuelle depuis la racine : `dotnet build ".\acad_plugin\KJLProToolsBridge\KJLProToolsBridge.csproj" -c Release`.
 
 
 
@@ -234,22 +249,23 @@ Les changements de position, rotation et échelle appliquent le même
 changement géométrique aux références d'attributs pour qu'elles restent
 attachées au bloc; leur texte et leur couleur ne sont pas modifiés par l'onglet
 **Occurrences**. La coloration ne change que la couleur de l'insertion.
-**Excel** exporte le point d'insertion, la rotation et les échelles de toutes
-les occurrences chargées (5 000 au maximum par scan).
 
-L'onglet **Attributs** est une fonction distincte : cochez les occurrences,
-choisissez un tag, un format et un départ/pas, puis appliquez la séquence
-directement dans AutoCAD. L'ordre des cases cochées est conservé. Les formats
-numérique, alphabétique (`A`, `B`… `Z`, `AA`…) et alphanumérique sont proposés;
-pour ce dernier, le départ peut être par exemple `A01` ou `LOT-A`. Un préfixe
-et un suffixe facultatifs peuvent entourer chaque valeur. Les occurrences sans
-le tag demandé sont ignorées et signalées. L'application utilise une seule
-transaction AutoCAD, annulable avec `UNDO`; il n'y a pas d'aperçu préalable.
-Les XRefs restent en lecture seule. **Réaligner sur définition** est une action
-distincte avec confirmation : elle restaure la position, la rotation et
-l'échelle du tag choisi depuis la définition du bloc, tout en conservant son
-texte, sa couleur et son calque. Elle sert à réparer les attributs déjà
-décalés; les repositionnements manuels de ce tag sont remplacés.
+L'onglet **Renumérotation & Attributs** propose un tri spatial intelligent
+(gauche → droite, haut → bas, serpentins aller-retour ou le long d'une polyligne
+sélectionnée dans AutoCAD via `/cad/pick_renumber_polyline`), avec un aperçu en
+temps réel avant d'appliquer la séquence dans une seule transaction annulable.
+**Réaligner sur définition** restaure la position, la rotation et l'échelle du
+tag choisi depuis la définition du bloc tout en conservant son texte, sa couleur
+et son calque.
+
+L'onglet **Blocs Dynamiques** lit les paramètres dynamiques complets (états de
+visibilité, distances, angles, symétries/flips, listes de valeurs autorisées)
+et permet de les ajuster individuellement ou en lot directement dans AutoCAD.
+
+L'onglet **Excel ↔ Handle** exporte le classeur `.xlsx` complet (`Handle`, `Bloc`,
+`Calque`, `X/Y/Z`, `Rotation`, `Échelles`, `ATTR:*` et `DYN:*`) et permet de
+réimporter le fichier modifié en ciblant exactement les mêmes entités AutoCAD par
+leur `Handle`, avec aperçu des différences avant application.
 
 Les champs d'occurrence se synchronisent automatiquement après une courte
 pause de saisie (ou dès que le champ perd le focus); le dessin AutoCAD est
@@ -286,6 +302,15 @@ conservé pour que `UNDO` puisse rétablir le lien; **Synchroniser** nettoie ces
 orphelins. Après `UNDO` ou `REDO`, utilisez **Actualiser** dans le panneau pour
 relire l'état du DWG. Le bouton Excel exporte le texte, la séquence, les
 Handles source et libellé ainsi que les coordonnées affichées.
+
+## Outils Polylignes, Implantation, Calepinage & Métré par Calque
+
+L'onglet **Polylignes** prend en charge la géométrie exacte des courbes AutoCAD (`Polyline`, `Polyline2d`, `Polyline3d`, `Arc`, `Spline`, `Line`) :
+
+- **Visual Geometry Canvas (fidélité arcs & live update)** : les segments courbes (`Bulge`) et splines sont rendus fidèlement (arcs SVG `A` exacts et échantillonnage curviligne) avec calcul exact des longueurs curvilignes et surfaces. Tant que **Surveillance Live CAD** est actif, toute modification de la polyligne dans AutoCAD met automatiquement à jour la miniature et le tableau de sommets via `/cad/get_tracked_polyline`.
+- **Tableau d'implantation automatique** (`/cad/create_implantation_table`) : génère un tableau AutoCAD formaté (`Point`, `X`, `Y`, `Z`, `Cumul`, `Segment / Rayon` et ligne de synthèse) avec choix du point d'insertion dans le dessin.
+- **Calepinage / répartition intelligente** (`/cad/distribute_blocks_polyline`) : répartit des blocs par **Pas fixe**, **Division égale** ou **Milieux de segments** le long de la courbe réelle (`Curve.GetPointAtDist` + `GetFirstDerivative`), avec orientation tangente automatique, décalage latéral et aperçu temps réel dans le canvas.
+- **Métré dynamique par calque avec MLeader lié** (`CadTakeoffOps`, `/cad/get_layer_takeoff`, `/cad/place_takeoff_mleader`, `/cad/sync_takeoff_mleaders`) : calcule linéaires (`ml`) et surfaces (`m²`) par calque et pose des `MLeader` liés par XData (`KJL_TAKEOFF_MLEADER_V1`) qui se mettent à jour automatiquement lorsque la géométrie du calque change dans AutoCAD.
 
 ## Après désinstallation ou réinstallation d'AutoCAD
 

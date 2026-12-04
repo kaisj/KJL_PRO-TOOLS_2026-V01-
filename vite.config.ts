@@ -12,7 +12,20 @@ export default defineConfig(({ mode }) => {
           '/api': {
             target: 'http://127.0.0.1:5000',
             changeOrigin: true,
-            secure: false
+            secure: false,
+            configure: (proxy) => {
+              proxy.on('error', (_err, _req, res) => {
+                if (res && 'writeHead' in res && !res.headersSent) {
+                  res.writeHead(502, { 'Content-Type': 'application/json' });
+                }
+                if (res && 'end' in res && !res.writableEnded) {
+                  res.end(JSON.stringify({
+                    success: false,
+                    error: "Backend Python/AutoCAD indisponible sur le port 5000."
+                  }));
+                }
+              });
+            }
           }
         },
       },

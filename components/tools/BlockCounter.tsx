@@ -26,6 +26,7 @@ import BlockLabelerPanel from './BlockLabelerPanel';
 import { aciHex } from '../../utils/blockHighlightColors';
 import { useToast } from '../ToastContext';
 import { readCachedJSON, writeCachedJSON } from '../../utils/localCache';
+import { workspaceStore } from '../../utils/workspaceStore';
 
 type SortKey = 'name' | 'count' | 'type';
 type SortOrder = 'asc' | 'desc' | null;
@@ -192,6 +193,7 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
       setData(rows);
       setSelectedBlockNames((current) => current.filter((name) => rows.some((item) => item.name === name)));
       setLastScanDocument(activeFile);
+      workspaceStore.updateSection('blockCounter', rows, activeFile);
       const write = writeCachedJSON(cacheKey, rows);
       if (!write.ok) {
         addToast(`Scan terminé mais cache local non enregistré : ${write.error}`, "error");
@@ -236,24 +238,68 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
     );
   };
 
-  // Drawing changes reset the view; live scans are started only by the Scan button.
+  // Auto-restore saved block inventory for the active CAD drawing (from disk workspace or cache)
   useEffect(() => {
     stopProgressPolling();
-    setData([]);
     setScanError(null);
-    setLastScanType('none');
     setLastScanDocument('');
     setSelectedBlockNames([]);
     setHighlightInfo(null);
     setIsScanning(false);
     setScanTimeMs(0);
+
+    const wsState = workspaceStore.getState();
+    const wsRows =
+      !activeFile || wsState.cadFileName === activeFile
+        ? workspaceStore.getSection('blockCounter')
+        : undefined;
+    const restored = normalizeRows(wsRows ?? readCachedBlocks(cacheKey));
+    if (restored.length > 0) {
+      setData(restored);
+      setLastScanType('cache');
+    } else {
+      setData([]);
+      setLastScanType('none');
+    }
   }, [activeFile, cacheKey]);
 
+  // Listen to explicit workspace Open / New / Disk-load events
   useEffect(() => {
-    setSelectedBlockNames([]);
-    setHighlightInfo(null);
-    setLastScanDocument('');
-  }, [activeFile]);
+    const onWorkspaceLoaded = (ev: Event) => {
+      const detail = (ev as CustomEvent).detail;
+      if (!detail) return;
+      const rows = normalizeRows(detail.sections?.blockCounter);
+      setScanError(null);
+      setLastScanDocument('');
+      setSelectedBlockNames([]);
+      setHighlightInfo(null);
+      setScanTimeMs(0);
+      if (rows.length > 0) {
+        setData(rows);
+        setLastScanType('cache');
+      } else {
+        setData([]);
+        setLastScanType('none');
+      }
+    };
+    const onWorkspaceCleared = () => {
+      stopProgressPolling();
+      setData([]);
+      setScanError(null);
+      setLastScanType('none');
+      setLastScanDocument('');
+      setSelectedBlockNames([]);
+      setHighlightInfo(null);
+      setIsScanning(false);
+      setScanTimeMs(0);
+    };
+    window.addEventListener('kjl-workspace-loaded', onWorkspaceLoaded);
+    window.addEventListener('kjl-workspace-cleared', onWorkspaceCleared);
+    return () => {
+      window.removeEventListener('kjl-workspace-loaded', onWorkspaceLoaded);
+      window.removeEventListener('kjl-workspace-cleared', onWorkspaceCleared);
+    };
+  }, []);
 
   const matchesWildcard = (text: string, pattern: string) => {
     if (!pattern) return true;

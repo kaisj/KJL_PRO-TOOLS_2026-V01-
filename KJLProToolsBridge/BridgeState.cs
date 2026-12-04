@@ -1,0 +1,443 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.IO;
+using System.Windows.Threading;
+using Autodesk.AutoCAD.ApplicationServices;
+using Autodesk.AutoCAD.DatabaseServices;
+using AcadApp = Autodesk.AutoCAD.ApplicationServices.Core.Application;
+
+namespace KJLProToolsBridge;
+
+public sealed record OpenDrawingInfo(string name, string path, bool is_active);
+
+public sealed record BridgeSnapshot(
+    bool connected,
+    string cad_state,
+    string active_document,
+    string document_path,
+    string active_layer,
+    int selection_count,
+    List<OpenDrawingInfo> open_documents,
+    List<string> active_commands,
+    bool is_saving,
+    string autocad_version,
+    int process_id,
+    long updated_at_ms
+);
+
+public sealed class ApiException : Exception
+{
+    public int StatusCode { get; }
+    public ApiException(int statusCode, string message) : base(message)
+    {
+        StatusCode = statusCode;
+    }
+}
+
+public sealed class BridgeRuntime
+{
+    private readonly Dispatcher _uiDispatcher;
+    private readonly ConcurrentQueue<Action> _idleQueue = new();
+    private readonly HashSet<IntPtr> _hookedDocs = new();
+    private readonly HashSet<IntPtr> _hookedDbs = new();
+    private readonly object _eventLock = new();
+    private readonly HashSet<string> _activeCommands = new(StringComparer.OrdinalIgnoreCase);
+    private int _activeSaveCount;
+    private long _lastIdleRefreshTick;
+    private volatile BridgeSnapshot _snapshot;
+
+    public BridgeRuntime(Dispatcher uiDispatcher)
+    {
+        _uiDispatcher = uiDispatcher;
+        _snapshot = CreateEmptySnapshot("starting");
+    }
+
+    public BridgeSnapshot GetSnapshot() => _snapshot;
+
+    public bool IsBusyOrSaving
+    {
+        get
+        {
+            lock (_eventLock)
+            {
+                return _activeSaveCount > 0 || _activeCommands.Count > 0;
+            }
+        }
+    }
+
+    public bool IsSaving
+    {
+        get
+        {
+            lock (_eventLock)
+            {
+                return _activeSaveCount > 0;
+            }
+        }
+    }
+
+    public void AttachEvents()
+    {
+        var dm = AcadApp.DocumentManager;
+        dm.DocumentActivated += OnDocumentCollectionChanged;
+        dm.DocumentBecameCurrent += OnDocumentCollectionChanged;
+        dm.DocumentCreated += OnDocumentCreated;
+        dm.DocumentDestroyed += OnDocumentDestroyed;
+        AcadApp.Idle += OnApplicationIdle;
+
+        foreach (Document doc in dm)
+        {
+            HookDocument(doc);
+        }
+        RefreshSnapshot();
+    }
+
+    public void DetachEvents()
+    {
+        try
+        {
+            var dm = AcadApp.DocumentManager;
+            dm.DocumentActivated -= OnDocumentCollectionChanged;
+            dm.DocumentBecameCurrent -= OnDocumentCollectionChanged;
+            dm.DocumentCreated -= OnDocumentCreated;
+            dm.DocumentDestroyed -= OnDocumentDestroyed;
+            AcadApp.Idle -= OnApplicationIdle;
+        }
+        catch
+        {
+            // Ignore shutdown detach failures.
+        }
+    }
+
+    /// <summary>
+    /// Marshals a CAD operation onto AutoCAD's main UI thread safely.
+    /// Never fails on transient AutoSave or DocumentLock contention:
+    /// waits until AutoCAD finishes saving / idle and executes cleanly.
+    /// </summary>
+    public Task<T> InvokeOnCadThreadAsync<T>(Func<Document, T> work, bool requireDocument = true, int timeoutMs = 60000)
+    {
+        var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var deadline = Environment.TickCount64 + timeoutMs;
+
+        void TryExecute()
+        {
+            if (tcs.Task.IsCompleted) return;
+            if (Environment.TickCount64 > deadline)
+            {
+                tcs.TrySetException(new ApiException(504, "Délai d'attente dépassé : AutoCAD est occupé par une opération longue."));
+                return;
+            }
+
+            if (IsSaving)
+            {
+                ScheduleRetry(TryExecute, 60);
+                return;
+            }
+
+            try
+            {
+                var doc = AcadApp.DocumentManager.MdiActiveDocument;
+                if (requireDocument && doc == null)
+                {
+                    tcs.TrySetException(new ApiException(503, "Aucun dessin AutoCAD actif. Ouvrez un dessin puis réessayez."));
+                    return;
+                }
+
+                if (doc != null)
+                {
+                    using (doc.LockDocument())
+                    {
+                        var result = work(doc);
+                        tcs.TrySetResult(result);
+                    }
+                }
+                else
+                {
+                    var result = work(null!);
+                    tcs.TrySetResult(result);
+                }
+                RefreshSnapshot();
+            }
+            catch (Autodesk.AutoCAD.Runtime.Exception acadEx) when (IsTransientLockOrBusy(acadEx))
+            {
+                ScheduleRetry(TryExecute, 80);
+            }
+            catch (ApiException apiEx)
+            {
+                tcs.TrySetException(apiEx);
+            }
+            catch (Exception ex)
+            {
+                tcs.TrySetException(ex);
+            }
+        }
+
+        _uiDispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(TryExecute));
+        return tcs.Task;
+    }
+
+    /// <summary>
+    /// Executes an interactive operation (e.g. Editor.GetEntity) in AutoCAD's official command context.
+    /// Never blocks /cad/state or other background status reads.
+    /// </summary>
+    public async Task<T> ExecuteInCommandContextAsync<T>(Func<Document, T> work, int timeoutMs = 120000, bool bringToFront = false)
+    {
+        var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cts = new CancellationTokenSource(timeoutMs);
+        using var reg = cts.Token.Register(() =>
+            tcs.TrySetException(new ApiException(504, "Délai d'attente dépassé lors de la commande interactive AutoCAD.")));
+
+        var doc = await InvokeOnCadThreadAsync(d =>
+        {
+            if (bringToFront)
+                CadHelpers.BringAutoCADToFrontMaximized();
+            return d;
+        }, requireDocument: true, timeoutMs: 10000);
+        if (doc == null)
+        {
+            throw new ApiException(503, "Aucun dessin AutoCAD actif.");
+        }
+
+        await AcadApp.DocumentManager.ExecuteInCommandContextAsync(
+            _ =>
+            {
+                try
+                {
+                    if (bringToFront)
+                        CadHelpers.BringAutoCADToFrontMaximized();
+                    var active = AcadApp.DocumentManager.MdiActiveDocument ?? doc;
+                    var result = work(active);
+                    tcs.TrySetResult(result);
+                    RefreshSnapshot();
+                }
+                catch (Exception ex)
+                {
+                    tcs.TrySetException(ex);
+                }
+                return Task.CompletedTask;
+            },
+            null);
+
+        return await tcs.Task;
+    }
+
+    private void ScheduleRetry(Action action, int delayMs)
+    {
+        _idleQueue.Enqueue(action);
+        var timer = new DispatcherTimer(DispatcherPriority.Background, _uiDispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(delayMs)
+        };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            action();
+        };
+        timer.Start();
+    }
+
+    private static bool IsTransientLockOrBusy(Autodesk.AutoCAD.Runtime.Exception ex)
+    {
+        var status = ex.ErrorStatus;
+        return status == Autodesk.AutoCAD.Runtime.ErrorStatus.LockViolation
+            || status == Autodesk.AutoCAD.Runtime.ErrorStatus.LockConflict
+            || status == Autodesk.AutoCAD.Runtime.ErrorStatus.NotApplicable
+            || status == Autodesk.AutoCAD.Runtime.ErrorStatus.Vetoed;
+    }
+
+    private void OnDocumentCreated(object? sender, DocumentCollectionEventArgs e)
+    {
+        if (e.Document != null) HookDocument(e.Document);
+        RefreshSnapshot();
+    }
+
+    private void OnDocumentDestroyed(object? sender, DocumentDestroyedEventArgs e)
+    {
+        RefreshSnapshot();
+    }
+
+    private void OnDocumentCollectionChanged(object? sender, DocumentCollectionEventArgs e)
+    {
+        if (e.Document != null) HookDocument(e.Document);
+        RefreshSnapshot();
+    }
+
+    private void OnApplicationIdle(object? sender, EventArgs e)
+    {
+        while (_idleQueue.TryDequeue(out var pending))
+        {
+            try { pending(); } catch { /* handled inside TryExecute */ }
+        }
+
+        var now = Environment.TickCount64;
+        if (now - _lastIdleRefreshTick >= 800)
+        {
+            _lastIdleRefreshTick = now;
+            RefreshSnapshot();
+        }
+    }
+
+    private void HookDocument(Document doc)
+    {
+        if (doc == null) return;
+        lock (_eventLock)
+        {
+            if (_hookedDocs.Add(doc.UnmanagedObject))
+            {
+                doc.CommandWillStart += (_, args) =>
+                {
+                    lock (_eventLock)
+                    {
+                        if (!string.IsNullOrWhiteSpace(args.GlobalCommandName))
+                            _activeCommands.Add(args.GlobalCommandName);
+                    }
+                    RefreshSnapshot();
+                };
+                doc.CommandEnded += (_, args) => RemoveCommandAndRefresh(args.GlobalCommandName);
+                doc.CommandCancelled += (_, args) => RemoveCommandAndRefresh(args.GlobalCommandName);
+                doc.CommandFailed += (_, args) => RemoveCommandAndRefresh(args.GlobalCommandName);
+                doc.ImpliedSelectionChanged += (_, _) => RefreshSnapshot();
+            }
+
+            var db = doc.Database;
+            if (db != null && _hookedDbs.Add(db.UnmanagedObject))
+            {
+                db.BeginSave += (_, _) =>
+                {
+                    lock (_eventLock) { _activeSaveCount++; }
+                    RefreshSnapshot();
+                };
+                db.SaveComplete += (_, _) => EndSaveAndRefresh();
+                db.AbortSave += (_, _) => EndSaveAndRefresh();
+            }
+        }
+    }
+
+    private void RemoveCommandAndRefresh(string? cmd)
+    {
+        lock (_eventLock)
+        {
+            if (!string.IsNullOrWhiteSpace(cmd))
+                _activeCommands.Remove(cmd);
+        }
+        RefreshSnapshot();
+    }
+
+    private void EndSaveAndRefresh()
+    {
+        lock (_eventLock)
+        {
+            if (_activeSaveCount > 0) _activeSaveCount--;
+        }
+        RefreshSnapshot();
+    }
+
+    public void RefreshSnapshot()
+    {
+        try
+        {
+            var dm = AcadApp.DocumentManager;
+            var activeDoc = dm.MdiActiveDocument;
+            var openDocs = new List<OpenDrawingInfo>();
+
+            string activeName = "";
+            string activePath = "";
+            string activeLayer = "";
+            int selectionCount = 0;
+
+            if (activeDoc != null)
+            {
+                activeName = Path.GetFileName(activeDoc.Name);
+                activePath = activeDoc.Database?.Filename ?? activeDoc.Name ?? "";
+                try
+                {
+                    var db = activeDoc.Database;
+                    if (db != null)
+                    {
+                        using var tr = db.TransactionManager.StartOpenCloseTransaction();
+                        if (tr.GetObject(db.Clayer, OpenMode.ForRead) is LayerTableRecord ltr)
+                        {
+                            activeLayer = ltr.Name ?? "0";
+                        }
+                        tr.Commit();
+                    }
+                }
+                catch
+                {
+                    activeLayer = "0";
+                }
+
+                try
+                {
+                    var sel = activeDoc.Editor?.SelectImplied();
+                    if (sel != null && sel.Status == Autodesk.AutoCAD.EditorInput.PromptStatus.OK && sel.Value != null)
+                    {
+                        selectionCount = sel.Value.Count;
+                    }
+                }
+                catch
+                {
+                    selectionCount = 0;
+                }
+            }
+
+            foreach (Document doc in dm)
+            {
+                var docName = Path.GetFileName(doc.Name) ?? "";
+                var docPath = doc.Database?.Filename ?? doc.Name ?? "";
+                bool isActive = activeDoc != null && doc.UnmanagedObject == activeDoc.UnmanagedObject;
+                openDocs.Add(new OpenDrawingInfo(docName, docPath, isActive));
+            }
+
+            List<string> cmds;
+            bool saving;
+            lock (_eventLock)
+            {
+                cmds = _activeCommands.ToList();
+                saving = _activeSaveCount > 0;
+            }
+
+            string cadState = saving
+                ? "saving"
+                : cmds.Count > 0
+                    ? "busy"
+                    : activeDoc == null
+                        ? "no_document"
+                        : "ready";
+
+            _snapshot = new BridgeSnapshot(
+                connected: true,
+                cad_state: cadState,
+                active_document: activeName,
+                document_path: activePath,
+                active_layer: activeLayer,
+                selection_count: selectionCount,
+                open_documents: openDocs,
+                active_commands: cmds,
+                is_saving: saving,
+                autocad_version: AcadApp.Version?.ToString() ?? "",
+                process_id: Environment.ProcessId,
+                updated_at_ms: DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+            );
+        }
+        catch
+        {
+            // Keep last valid snapshot if AutoCAD is transiently mid-transition.
+        }
+    }
+
+    private static BridgeSnapshot CreateEmptySnapshot(string state) => new(
+        connected: true,
+        cad_state: state,
+        active_document: "",
+        document_path: "",
+        active_layer: "",
+        selection_count: 0,
+        open_documents: new List<OpenDrawingInfo>(),
+        active_commands: new List<string>(),
+        is_saving: false,
+        autocad_version: AcadApp.Version?.ToString() ?? "",
+        process_id: Environment.ProcessId,
+        updated_at_ms: DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+    );
+}

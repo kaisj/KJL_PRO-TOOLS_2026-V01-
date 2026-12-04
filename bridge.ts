@@ -177,6 +177,19 @@ export interface OpenDrawing {
   is_active: boolean;
 }
 
+export interface InstalledAutoCADVersion {
+  id: string;
+  name: string;
+  version: string;
+  release: string;
+  year: number;
+  exePath: string;
+  installDir: string;
+  isLT: boolean;
+  isRunning: boolean;
+  source: string;
+}
+
 export type HeartbeatCallback = (state: HeartbeatState) => void;
 
 class CADHeartbeatClass {
@@ -473,10 +486,88 @@ export const CADService = {
     return requestAPI("get_styles", { type });
   },
   async selectPolyline() {
-    return requestAPI("select_polyline", {});
+    return requestAPI("select_polyline", {}, 125000);
   },
   async checkPolylineModified() {
     return requestAPI("check_polyline_modified", {});
+  },
+  async getTrackedPolyline(handle?: string, lastSignature?: string) {
+    return requestAPI("get_tracked_polyline", { handle, lastSignature }, 15000);
+  },
+  async zoomPolyline(handle?: string) {
+    return requestAPI("zoom_polyline", { handle }, 30000);
+  },
+  async reversePolyline(handle?: string) {
+    return requestAPI("reverse_polyline", { handle }, 30000);
+  },
+  async drawPolyline(payload: { coords: any[]; isClosed?: boolean; layer?: string }) {
+    return requestAPI("draw_polyline", payload, 45000);
+  },
+  async createImplantationTable(payload: {
+    polylineHandle?: string;
+    coords?: any[];
+    isClosed?: boolean;
+    title?: string;
+    prefix?: string;
+    precision?: number;
+    layer?: string;
+    textHeight?: number;
+    includeSegmentInfo?: boolean;
+    interactivePlacement?: boolean;
+  }) {
+    return requestAPI("create_implantation_table", payload, 125000);
+  },
+  async distributeBlocksOnPolyline(payload: {
+    polylineHandle?: string;
+    coords?: any[];
+    isClosed?: boolean;
+    mode: 'fixed_step' | 'equal_division' | 'segment_midpoints';
+    step?: number;
+    count?: number;
+    startOffset?: number;
+    endMargin?: number;
+    includeStart?: boolean;
+    includeEnd?: boolean;
+    alignTangent?: boolean;
+    angleOffsetDeg?: number;
+    lateralOffset?: number;
+    dryRun?: boolean;
+    blockName?: string;
+    scale?: number;
+    layer?: string;
+    autoCreateBlock?: boolean;
+    autoNumber?: boolean;
+    attrTag?: string;
+    startNumber?: number;
+    padding?: number;
+    numberPrefix?: string;
+  }) {
+    return requestAPI("distribute_blocks_polyline", payload, 120000);
+  },
+  async getLayerTakeoff(unitScale: number = 1.0) {
+    return requestAPI("get_layer_takeoff", { unitScale }, 60000);
+  },
+  async placeTakeoffMLeader(payload: {
+    layerName: string;
+    unitScale?: number;
+    precision?: number;
+    showLength?: boolean;
+    showArea?: boolean;
+    unitLabelLength?: string;
+    unitLabelArea?: string;
+    areaMode?: 'auto' | 'curves' | 'hatch' | 'sum';
+    mleaderScale?: number;
+    mleaderLayer?: string;
+    mleaderStyle?: string;
+    interactive?: boolean;
+  }) {
+    return requestAPI("place_takeoff_mleader", payload, 125000);
+  },
+  async syncTakeoffMLeaders(layerName?: string, unitScale?: number) {
+    return requestAPI("sync_takeoff_mleaders", { layerName, unitScale }, 60000);
+  },
+  async deleteTakeoffMLeaders(layerName?: string) {
+    return requestAPI("delete_takeoff_mleaders", { layerName }, 60000);
   },
   async checkObjects() {
     return requestAPI("check_objects", {});
@@ -508,7 +599,7 @@ export const CADService = {
     return requestFileAPI("export_counter_xlsx", { rows, activeFile }, 120000);
   },
   async runBlockCountSelection() {
-    return requestAPI("run_block_count_selection", {});
+    return requestAPI("run_block_count_selection", {}, 180000);
   },
   async colorizeSelectedBlocks(color: {
     mode: 'aci' | 'rgb';
@@ -636,8 +727,24 @@ export const CADService = {
     step: string;
     prefix: string;
     suffix: string;
+    sortMode?: "selection" | "left_right_top_bottom" | "top_bottom_left_right" | "serpentine_lr" | "serpentine_tb" | "polyline";
+    rowTolerance?: number;
+    polylineHandle?: string;
+    reverseOrder?: boolean;
   }) {
     return requestAPI("renumber_block_attributes", update, 120000);
+  },
+  async pickRenumberPolyline() {
+    return requestAPI("pick_renumber_polyline", {}, 125000);
+  },
+  async sortInstancesAlongPolyline(payload: {
+    name: string;
+    expectedDocument: string;
+    polylineHandle: string;
+    handles: string[];
+    reverseOrder?: boolean;
+  }) {
+    return requestAPI("sort_instances_along_polyline", payload, 60000);
   },
   async realignBlockAttributes(update: {
     name: string;
@@ -646,6 +753,36 @@ export const CADService = {
     attributeTag: string;
   }) {
     return requestAPI("realign_block_attributes", update, 120000);
+  },
+  async updateDynamicProperties(payload: {
+    name: string;
+    expectedDocument: string;
+    handles: string[];
+    updates: Array<{ name: string; value: string | number }>;
+  }) {
+    return requestAPI("update_dynamic_properties", payload, 120000);
+  },
+  async batchImportBlockInstances(payload: {
+    name: string;
+    expectedDocument: string;
+    rows: Array<{
+      handle: string;
+      layer?: string;
+      x?: number;
+      y?: number;
+      z?: number;
+      rotationDegrees?: number;
+      scaleX?: number;
+      scaleY?: number;
+      scaleZ?: number;
+      attributes?: Record<string, string>;
+      dynamicProperties?: Record<string, string | number>;
+    }>;
+    applyGeometry?: boolean;
+    applyAttributes?: boolean;
+    applyDynamicProperties?: boolean;
+  }) {
+    return requestAPI("batch_import_block_instances", payload, 180000);
   },
   async colorBlockInstance(name: string, handle: string, expectedDocument: string, color: { red: number; green: number; blue: number }) {
     return requestAPI("color_block_instance", { name, handle, expectedDocument, ...color }, 30000);
@@ -705,6 +842,23 @@ export const CADService = {
   async activateDocument(file: string) {
     return requestAPI("activate_document", { file });
   },
+  async getInstalledAutoCADVersions(): Promise<{
+    success: boolean;
+    platform: string;
+    versions: InstalledAutoCADVersion[];
+    error?: string;
+  }> {
+    return requestAPI("autocad_versions", {}, 15000);
+  },
+  async launchAutoCAD(versionId: string): Promise<{
+    success: boolean;
+    action: 'launched' | 'focused';
+    pid?: number;
+    version: InstalledAutoCADVersion;
+    error?: string;
+  }> {
+    return requestAPI("launch_autocad", { versionId }, 15000);
+  },
 
   // Coordinate Labeler
   async fetchMLeaderStyles() {
@@ -727,6 +881,28 @@ export const CADService = {
   },
   async deleteBlockLabelSet(blockName: string, expectedDocument: string) {
     return requestAPI("delete_block_label_set", { blockName, expectedDocument }, 120000);
+  },
+
+  // Workspace Project Persistence (.kjlproj on disk, per CAD file)
+  async listWorkspaces() {
+    const res = await fetch(`${FLASK_HOST}/api/workspace_list`, { method: "GET" });
+    if (!res.ok) throw new Error(`API 'workspace_list' : HTTP ${res.status}`);
+    return res.json();
+  },
+  async loadWorkspace(query: { id?: string; cadFileName?: string; cadFilePath?: string; filePath?: string }) {
+    return requestAPI("workspace_load", query, 30000);
+  },
+  async saveWorkspace(payload: { id?: string; cadFileName?: string; cadFilePath?: string; snapshot: any; targetPath?: string }) {
+    return requestAPI("workspace_save", payload, 30000);
+  },
+  async deleteWorkspace(id: string) {
+    return requestAPI("workspace_delete", { id }, 15000);
+  },
+  async chooseWorkspaceOpen(initialDir?: string) {
+    return requestAPI("workspace_choose_open", { initialDir }, 300000);
+  },
+  async chooseWorkspaceSaveAs(defaultName: string, initialDir?: string) {
+    return requestAPI("workspace_choose_save_as", { defaultName, initialDir }, 300000);
   },
 
   // Diagnostic & CAD Logging API

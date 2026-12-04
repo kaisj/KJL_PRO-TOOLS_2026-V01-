@@ -10,6 +10,7 @@ import { aciHex } from '../../utils/blockHighlightColors';
 import { Tooltip } from '../Tooltip';
 import { useToast } from '../ToastContext';
 import { readCachedJSON, writeCachedJSON, pruneOversizedCache } from '../../utils/localCache';
+import { workspaceStore } from '../../utils/workspaceStore';
 import BlockLabelerPanel from './BlockLabelerPanel';
 import BlockInstanceEditor from './BlockInstanceEditor';
 
@@ -214,7 +215,11 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
 
   const updateInsertionPoint = (name: string, point: Point) => {
     setInsertionPoints(prev => ({ ...prev, [name]: point }));
-    setLocalInsertionOverrides(prev => ({ ...prev, [name]: point }));
+    setLocalInsertionOverrides(prev => {
+      const next = { ...prev, [name]: point };
+      workspaceStore.updateSection('blockInsertionPoints', next, activeFile);
+      return next;
+    });
   };
 
   const cacheKeyDefs = useMemo(() => `kjl_opt_block_defs_${activeFile || 'default'}`, [activeFile]);
@@ -279,17 +284,18 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
         setBlocks(data);
         setDefinitionsFile(activeFile);
         setDefinitionsReady(true);
+        workspaceStore.updateSection('blockDefinitions', data, activeFile);
         const write = writeCachedJSON(cacheKeyDefs, data);
         if (!write.ok) {
           addToast(`Cache des définitions non enregistré : ${write.error}`, "error");
         }
         addToast(`[${activeFile || 'Dessin'}] ${data.length} définitions réelles lues depuis AutoCAD.`, "success");
       } else {
-        addToast(`Échec de la récupération des définitions : ${data?.error || 'réponse inattendue'}`, "error");
+        addToast(`Échec de la récupération des définitions : ${(data as any)?.error || 'réponse inattendue'}`, "error");
       }
     }
     catch (e: any) {
-      console.error(e);
+      console.warn(e);
       setDefinitionsFile('');
       setDefinitionsReady(false);
       addToast(`Échec de la récupération des définitions de blocs : ${e?.message || String(e)}`, "error");
@@ -315,24 +321,104 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     setSelectedPurgeNames([]);
   };
 
+  // Auto-restore saved block definitions on activeFile change (from disk workspace or cache)
   useEffect(() => {
-    invalidateDefinitions();
+    stopDefsProgressPolling();
     setInstanceEditorBlock(null);
     setLoading(false);
     setDefsProgress({ running: false, phase: '', processed: 0, total: 0, elapsedMs: 0 });
+    setSelectedBlockNames([]);
+    setBlockDetails(null);
+    setPurgeCandidates([]);
+    setSelectedPurgeNames([]);
+
+    const wsState = workspaceStore.getState();
+    const wsDefs =
+      !activeFile || wsState.cadFileName === activeFile
+        ? workspaceStore.getSection('blockDefinitions')
+        : undefined;
+    const restoredDefs = Array.isArray(wsDefs)
+      ? wsDefs
+      : readCachedJSON<BlockDefinition[]>(cacheKeyDefs);
+
+    if (activeFile && Array.isArray(restoredDefs) && restoredDefs.length > 0) {
+      setBlocks(restoredDefs);
+      setDefinitionsFile(activeFile);
+      setDefinitionsReady(true);
+      setActiveBlockName((curr) =>
+        curr && restoredDefs.some((b) => b.name === curr) ? curr : (restoredDefs[0]?.name || null)
+      );
+    } else {
+      invalidateDefinitions();
+    }
   }, [activeFile, cacheKeyDefs]);
 
-  // Read real insertion points from AutoCAD; only locally edited values override them.
+  // Listen to explicit workspace Open / New / Disk-load events
+  useEffect(() => {
+    const onWorkspaceLoaded = (ev: Event) => {
+      const detail = (ev as CustomEvent).detail;
+      if (!detail) return;
+      stopDefsProgressPolling();
+      setLoading(false);
+      setSelectedBlockNames([]);
+      setBlockDetails(null);
+      setPurgeCandidates([]);
+      setSelectedPurgeNames([]);
+
+      const defs = detail.sections?.blockDefinitions;
+      const targetFile = detail.cadFileName || activeFile;
+      if (Array.isArray(defs) && defs.length > 0) {
+        setBlocks(defs);
+        setDefinitionsFile(targetFile);
+        setDefinitionsReady(true);
+        setActiveBlockName(defs[0]?.name || null);
+      } else {
+        invalidateDefinitions();
+      }
+
+      const overrides = detail.sections?.blockInsertionPoints;
+      if (overrides && typeof overrides === 'object') {
+        setLocalInsertionOverrides(overrides);
+        setInsertionPoints({ ...overrides });
+      } else {
+        setLocalInsertionOverrides({});
+        setInsertionPoints({});
+      }
+    };
+    const onWorkspaceCleared = () => {
+      invalidateDefinitions();
+      setLocalInsertionOverrides({});
+      setInstanceEditorBlock(null);
+      setLoading(false);
+      setDefsProgress({ running: false, phase: '', processed: 0, total: 0, elapsedMs: 0 });
+    };
+    window.addEventListener('kjl-workspace-loaded', onWorkspaceLoaded);
+    window.addEventListener('kjl-workspace-cleared', onWorkspaceCleared);
+    return () => {
+      window.removeEventListener('kjl-workspace-loaded', onWorkspaceLoaded);
+      window.removeEventListener('kjl-workspace-cleared', onWorkspaceCleared);
+    };
+  }, [activeFile]);
+
+  // Read real insertion points from AutoCAD when connected; restore saved overrides when offline.
   useEffect(() => {
     let alive = true;
     // Free space from legacy caches that stored the whole CAD insertion set.
     for (const key of pruneOversizedCache()) {
       console.warn(`[BlockManager] ancien cache volumineux supprimé : ${key}`);
     }
-    const savedOverrides = readCachedJSON<Record<string, Point>>(cacheKeyInsertions) || {};
+    const wsState = workspaceStore.getState();
+    const wsOverrides =
+      !activeFile || wsState.cadFileName === activeFile
+        ? workspaceStore.getSection('blockInsertionPoints')
+        : undefined;
+    const savedOverrides =
+      (wsOverrides && typeof wsOverrides === 'object'
+        ? wsOverrides
+        : readCachedJSON<Record<string, Point>>(cacheKeyInsertions)) || {};
     setLocalInsertionOverrides(savedOverrides);
 
-    if (!activeFile || !definitionsReady || definitionsFile !== activeFile) {
+    if (!activeFile || !definitionsReady || definitionsFile !== activeFile || !isConnected) {
       setInsertionPoints({ ...savedOverrides });
       setInsertionPointsReady(false);
       return () => { alive = false; };
@@ -344,14 +430,14 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
         setInsertionPoints({ ...points, ...savedOverrides });
       })
       .catch((err: any) => {
-        console.error(err);
+        console.warn(err);
       })
       .finally(() => {
         if (alive) setInsertionPointsReady(true);
       });
 
     return () => { alive = false; };
-  }, [activeFile, cacheKeyInsertions, definitionsFile, definitionsReady]);
+  }, [activeFile, cacheKeyInsertions, definitionsFile, definitionsReady, isConnected]);
 
   useEffect(() => {
     const firstBlock = blocks[0]?.name;
@@ -374,6 +460,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     let alive = true;
     if (
       !activeFile ||
+      !isConnected ||
       !definitionsReady ||
       definitionsFile !== activeFile ||
       !insertionPointsReady ||
@@ -391,14 +478,14 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
       })
       .catch((err: any) => {
         if (!alive) return;
-        console.error(err);
+        console.warn(err);
         setBlockDetails(null);
       })
       .finally(() => {
         if (alive) setDetailsLoading(false);
       });
     return () => { alive = false; };
-  }, [activeFile, activeBlockName, blocks, definitionsFile, definitionsReady, insertionPointsReady]);
+  }, [activeFile, activeBlockName, blocks, definitionsFile, definitionsReady, insertionPointsReady, isConnected]);
 
   const filteredBlocks = useMemo(() => {
     const result = (blocks || []).filter(b => b.name.toLowerCase().includes(searchQuery.toLowerCase()));
@@ -505,7 +592,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
         setExportPath(folder);
       }
     } catch (e) {
-      console.error(e);
+      console.warn(e);
     }
   };
 

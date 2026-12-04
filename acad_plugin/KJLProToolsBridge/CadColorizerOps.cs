@@ -302,6 +302,7 @@ public sealed class CadColorizerOps
                 return impliedBlockIds;
         }
 
+        CadHelpers.BringAutoCADToFrontMaximized();
         var options = new PromptSelectionOptions { MessageForAdding = prompt };
         var filter = new SelectionFilter(new[]
         {
@@ -328,6 +329,7 @@ public sealed class CadColorizerOps
                 return impliedBlockIds[0];
         }
 
+        CadHelpers.BringAutoCADToFrontMaximized();
         var options = new PromptEntityOptions("\nSélectionnez UN bloc à analyser avec X-Ray : ");
         options.SetRejectMessage("\nL’objet sélectionné doit être une insertion de bloc.");
         options.AddAllowedClass(typeof(BlockReference), false);

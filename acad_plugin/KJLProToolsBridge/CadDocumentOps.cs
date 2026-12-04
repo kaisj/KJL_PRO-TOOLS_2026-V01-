@@ -1,4 +1,7 @@
+using System.Globalization;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Autodesk.AutoCAD.ApplicationServices;
 using Autodesk.AutoCAD.Colors;
@@ -13,7 +16,7 @@ public sealed class CadDocumentOps
 {
     private readonly BridgeRuntime _runtime;
     private string? _lastPolylineHandle;
-    private List<double[]> _lastPolylinePoints = new();
+    private string? _lastPolylineSignature;
     private readonly Dictionary<string, (double x, double y, double z)> _coordinateLabels = new();
 
     public CadDocumentOps(BridgeRuntime runtime)
@@ -73,8 +76,16 @@ public sealed class CadDocumentOps
                 var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
                 foreach (ObjectId id in bt)
                 {
-                    if (tr.GetObject(id, OpenMode.ForRead) is BlockTableRecord btr && !btr.Name.StartsWith('*'))
+                    if (tr.GetObject(id, OpenMode.ForRead) is BlockTableRecord btr
+                        && !btr.IsLayout
+                        && !btr.IsAnonymous
+                        && !btr.IsFromExternalReference
+                        && !btr.IsFromOverlayReference
+                        && !btr.IsDependent
+                        && !btr.Name.StartsWith('*'))
+                    {
                         names.Add(btr.Name);
+                    }
                 }
             }
             else if (styleType is "mleaders" or "mleader" or "mleader_styles" or "mleaderstyles")
@@ -248,11 +259,14 @@ public sealed class CadDocumentOps
         return _runtime.ExecuteInCommandContextAsync<object>(doc =>
         {
             var ed = doc.Editor;
-            var opts = new PromptEntityOptions("\n[KJL Pro] Sélectionnez une Polyligne : ");
-            opts.SetRejectMessage("\nL'entité sélectionnée n'est pas une polyligne.");
+            var opts = new PromptEntityOptions("\n[KJL Pro] Sélectionnez une Polyligne ou Courbe : ");
+            opts.SetRejectMessage("\nL'entité sélectionnée n'est pas une polyligne ou courbe prise en charge.");
             opts.AddAllowedClass(typeof(Polyline), true);
             opts.AddAllowedClass(typeof(Polyline2d), true);
             opts.AddAllowedClass(typeof(Polyline3d), true);
+            opts.AddAllowedClass(typeof(Spline), true);
+            opts.AddAllowedClass(typeof(Arc), true);
+            opts.AddAllowedClass(typeof(Line), true);
 
             var res = ed.GetEntity(opts);
             if (res.Status != PromptStatus.OK)
@@ -260,6 +274,7 @@ public sealed class CadDocumentOps
                 return new
                 {
                     coords = Array.Empty<object>(),
+                    sampledPoints = Array.Empty<object>(),
                     isClosed = false,
                     error = "Aucune polyligne sélectionnée."
                 };
@@ -267,42 +282,25 @@ public sealed class CadDocumentOps
 
             using var tr = doc.Database.TransactionManager.StartTransaction();
             var ent = tr.GetObject(res.ObjectId, OpenMode.ForRead);
-            var pts = ExtractPolylineVertices(ent, tr, out bool isClosed);
+            var snapshot = BuildPolylineSnapshot(ent, tr);
+            tr.Commit();
 
-            if (pts.Count == 0)
+            if (snapshot == null || snapshot.Coords.Count == 0)
             {
                 return new
                 {
                     coords = Array.Empty<object>(),
+                    sampledPoints = Array.Empty<object>(),
                     isClosed = false,
                     error = "L'entité sélectionnée ne contient aucun sommet exploitable."
                 };
             }
 
-            _lastPolylineHandle = res.ObjectId.Handle.ToString();
-            _lastPolylinePoints = pts.Select(p => new[] { p.X, p.Y, p.Z }).ToList();
+            _lastPolylineHandle = snapshot.Handle;
+            _lastPolylineSignature = snapshot.Signature;
 
-            var coords = new List<object>();
-            double total = 0.0;
-            for (int i = 0; i < pts.Count; i++)
-            {
-                if (i > 0)
-                {
-                    total += pts[i].DistanceTo(pts[i - 1]);
-                }
-                coords.Add(new
-                {
-                    id = i + 1,
-                    x = pts[i].X,
-                    y = pts[i].Y,
-                    z = pts[i].Z,
-                    dist = total
-                });
-            }
-
-            tr.Commit();
-            return new { coords, isClosed };
-        });
+            return ToPolylinePayload(snapshot, modified: false, tracked: true, exists: true);
+        }, bringToFront: true);
     }
 
     public Task<object> CheckPolylineModifiedAsync()
@@ -311,7 +309,7 @@ public sealed class CadDocumentOps
             throw new ApiException(400, "Aucune polyligne suivie par le bridge.");
 
         var handle = _lastPolylineHandle;
-        var prevPts = _lastPolylinePoints;
+        var prevSig = _lastPolylineSignature ?? "";
 
         return _runtime.InvokeOnCadThreadAsync<object>(doc =>
         {
@@ -320,23 +318,704 @@ public sealed class CadDocumentOps
 
             using var tr = doc.Database.TransactionManager.StartTransaction();
             var ent = tr.GetObject(id, OpenMode.ForRead);
-            var currentPts = ExtractPolylineVertices(ent, tr, out _);
+            var snapshot = BuildPolylineSnapshot(ent, tr);
             tr.Commit();
 
-            if (currentPts.Count != prevPts.Count) return true;
-            for (int i = 0; i < currentPts.Count; i++)
+            if (snapshot == null) return true;
+            return !string.Equals(snapshot.Signature, prevSig, StringComparison.Ordinal);
+        });
+    }
+
+    public Task<object> GetTrackedPolylineAsync(JsonElement body)
+    {
+        var requestedHandle = CadHelpers.GetString(body, "handle").Trim();
+        var clientSig = CadHelpers.GetString(body, "lastSignature").Trim();
+        var handle = !string.IsNullOrEmpty(requestedHandle) ? requestedHandle : _lastPolylineHandle;
+
+        if (string.IsNullOrEmpty(handle))
+        {
+            return Task.FromResult<object>(new
             {
-                var p = currentPts[i];
-                var prev = prevPts[i];
-                if (Math.Abs(p.X - prev[0]) > 0.0001
-                    || Math.Abs(p.Y - prev[1]) > 0.0001
-                    || Math.Abs(p.Z - prev[2]) > 0.0001)
+                tracked = false,
+                exists = false,
+                modified = false
+            });
+        }
+
+        return _runtime.InvokeOnCadThreadAsync<object>(doc =>
+        {
+            if (!CadHelpers.TryResolveHandle(doc.Database, handle, out var id))
+            {
+                if (string.Equals(_lastPolylineHandle, handle, StringComparison.OrdinalIgnoreCase))
                 {
-                    return true;
+                    _lastPolylineHandle = null;
+                    _lastPolylineSignature = null;
+                }
+                return new
+                {
+                    tracked = true,
+                    exists = false,
+                    deleted = true,
+                    modified = true,
+                    handle
+                };
+            }
+
+            using var tr = doc.Database.TransactionManager.StartTransaction();
+            var ent = tr.GetObject(id, OpenMode.ForRead);
+            var snapshot = BuildPolylineSnapshot(ent, tr);
+            tr.Commit();
+
+            if (snapshot == null)
+            {
+                return new
+                {
+                    tracked = true,
+                    exists = false,
+                    deleted = true,
+                    modified = true,
+                    handle
+                };
+            }
+
+            var baseline = !string.IsNullOrEmpty(clientSig)
+                ? clientSig
+                : (string.Equals(_lastPolylineHandle, handle, StringComparison.OrdinalIgnoreCase)
+                    ? (_lastPolylineSignature ?? "")
+                    : "");
+
+            bool changed = !string.Equals(snapshot.Signature, baseline, StringComparison.Ordinal);
+            _lastPolylineHandle = snapshot.Handle;
+            _lastPolylineSignature = snapshot.Signature;
+
+            return ToPolylinePayload(snapshot, modified: changed, tracked: true, exists: true);
+        });
+    }
+
+    public Task<object> ZoomPolylineAsync(JsonElement body)
+    {
+        var requestedHandle = CadHelpers.GetString(body, "handle").Trim();
+        var handle = !string.IsNullOrEmpty(requestedHandle) ? requestedHandle : _lastPolylineHandle;
+        if (string.IsNullOrEmpty(handle))
+            throw new ApiException(400, "Aucune polyligne active à cadrer dans AutoCAD.");
+
+        return _runtime.ExecuteInCommandContextAsync<object>(doc =>
+        {
+            var db = doc.Database;
+            ObjectId entId;
+            Extents3d? extents = null;
+            Point3d fallbackCenter = Point3d.Origin;
+
+            using (var tr = db.TransactionManager.StartTransaction())
+            {
+                if (!CadHelpers.TryResolveHandle(db, handle, out entId))
+                    throw new ApiException(404, "La polyligne ciblée n'existe plus dans le dessin actif.");
+                if (tr.GetObject(entId, OpenMode.ForRead) is not Entity ent)
+                    throw new ApiException(409, "L'entité ciblée n'est pas un objet graphique.");
+
+                try
+                {
+                    extents = ent.GeometricExtents;
+                }
+                catch
+                {
+                    var pts = ExtractPolylineVertices(ent, tr, out _);
+                    if (pts.Count > 0)
+                    {
+                        double minX = pts.Min(p => p.X), maxX = pts.Max(p => p.X);
+                        double minY = pts.Min(p => p.Y), maxY = pts.Max(p => p.Y);
+                        double minZ = pts.Min(p => p.Z), maxZ = pts.Max(p => p.Z);
+                        extents = new Extents3d(new Point3d(minX, minY, minZ), new Point3d(maxX, maxY, maxZ));
+                    }
+                }
+                tr.Commit();
+            }
+
+            var center = extents.HasValue
+                ? new Point3d(
+                    (extents.Value.MinPoint.X + extents.Value.MaxPoint.X) * 0.5,
+                    (extents.Value.MinPoint.Y + extents.Value.MaxPoint.Y) * 0.5,
+                    (extents.Value.MinPoint.Z + extents.Value.MaxPoint.Z) * 0.5)
+                : fallbackCenter;
+            double width = extents.HasValue ? Math.Abs(extents.Value.MaxPoint.X - extents.Value.MinPoint.X) : 10.0;
+            double height = extents.HasValue ? Math.Abs(extents.Value.MaxPoint.Y - extents.Value.MinPoint.Y) : 10.0;
+            double halfW = Math.Max(width * 0.65, 2.0);
+            double halfH = Math.Max(height * 0.65, 2.0);
+
+            var minimum = new Point3d(center.X - halfW, center.Y - halfH, center.Z);
+            var maximum = new Point3d(center.X + halfW, center.Y + halfH, center.Z);
+
+            doc.Editor.SetImpliedSelection(new[] { entId });
+            doc.Editor.Command("_.ZOOM", "_W", minimum, maximum);
+            doc.Editor.Regen();
+            return new { success = true, handle };
+        }, bringToFront: true);
+    }
+
+    public Task<object> ReversePolylineAsync(JsonElement body)
+    {
+        var requestedHandle = CadHelpers.GetString(body, "handle").Trim();
+        var handle = !string.IsNullOrEmpty(requestedHandle) ? requestedHandle : _lastPolylineHandle;
+        if (string.IsNullOrEmpty(handle))
+            throw new ApiException(400, "Aucune polyligne active à inverser.");
+
+        return _runtime.InvokeOnCadThreadAsync<object>(doc =>
+        {
+            var db = doc.Database;
+            using var tr = db.TransactionManager.StartTransaction();
+            if (!CadHelpers.TryResolveHandle(db, handle, out var entId))
+                throw new ApiException(404, "La polyligne ciblée n'existe plus dans le dessin actif.");
+
+            var obj = tr.GetObject(entId, OpenMode.ForWrite);
+            if (obj is Polyline pl)
+            {
+                int n = pl.NumberOfVertices;
+                if (n < 2)
+                    throw new ApiException(400, "La polyligne doit contenir au moins 2 sommets.");
+
+                var verts = new List<(Point2d pos, double bulge, double sw, double ew)>(n);
+                for (int i = 0; i < n; i++)
+                {
+                    verts.Add((pl.GetPoint2dAt(i), pl.GetBulgeAt(i), pl.GetStartWidthAt(i), pl.GetEndWidthAt(i)));
+                }
+
+                bool closed = pl.Closed;
+                for (int k = 0; k < n; k++)
+                {
+                    int srcVertIdx = n - 1 - k;
+                    pl.SetPointAt(k, verts[srcVertIdx].pos);
+
+                    int segIdx = k < n - 1 ? (n - 2 - k) : (closed ? n - 1 : -1);
+                    if (segIdx >= 0)
+                    {
+                        pl.SetBulgeAt(k, -verts[segIdx].bulge);
+                        pl.SetStartWidthAt(k, verts[segIdx].ew);
+                        pl.SetEndWidthAt(k, verts[segIdx].sw);
+                    }
+                    else
+                    {
+                        pl.SetBulgeAt(k, 0.0);
+                        pl.SetStartWidthAt(k, 0.0);
+                        pl.SetEndWidthAt(k, 0.0);
+                    }
                 }
             }
-            return false;
+            else if (obj is Polyline2d pl2)
+            {
+                var vObjs = new List<Vertex2d>();
+                foreach (ObjectId vId in pl2)
+                {
+                    if (tr.GetObject(vId, OpenMode.ForWrite) is Vertex2d v &&
+                        (pl2.PolyType == Poly2dType.SimplePoly || v.VertexType != Vertex2dType.SplineControlVertex))
+                    {
+                        vObjs.Add(v);
+                    }
+                }
+                int n = vObjs.Count;
+                if (n < 2)
+                    throw new ApiException(400, "La polyligne 2D doit contenir au moins 2 sommets.");
+
+                var orig = vObjs.Select(v => (pos: v.Position, bulge: v.Bulge)).ToList();
+                bool closed = pl2.Closed;
+                for (int k = 0; k < n; k++)
+                {
+                    vObjs[k].Position = orig[n - 1 - k].pos;
+                    int segIdx = k < n - 1 ? (n - 2 - k) : (closed ? n - 1 : -1);
+                    vObjs[k].Bulge = segIdx >= 0 ? -orig[segIdx].bulge : 0.0;
+                }
+            }
+            else if (obj is Polyline3d pl3)
+            {
+                var vObjs = new List<PolylineVertex3d>();
+                foreach (ObjectId vId in pl3)
+                {
+                    if (tr.GetObject(vId, OpenMode.ForWrite) is PolylineVertex3d v &&
+                        (pl3.PolyType == Poly3dType.SimplePoly || v.VertexType != Vertex3dType.ControlVertex))
+                    {
+                        vObjs.Add(v);
+                    }
+                }
+                int n = vObjs.Count;
+                if (n < 2)
+                    throw new ApiException(400, "La polyligne 3D doit contenir au moins 2 sommets.");
+
+                var origPos = vObjs.Select(v => v.Position).ToList();
+                for (int k = 0; k < n; k++)
+                    vObjs[k].Position = origPos[n - 1 - k];
+            }
+            else if (obj is Line line)
+            {
+                var s = line.StartPoint;
+                line.StartPoint = line.EndPoint;
+                line.EndPoint = s;
+            }
+            else
+            {
+                throw new ApiException(400, $"L'inversion directe n'est pas prise en charge pour le type '{obj.GetType().Name}'.");
+            }
+
+            var snapshot = BuildPolylineSnapshot(obj, tr);
+            tr.Commit();
+            doc.Editor.Regen();
+
+            if (snapshot == null)
+                throw new ApiException(500, "Impossible de relire la polyligne inversée.");
+
+            _lastPolylineHandle = snapshot.Handle;
+            _lastPolylineSignature = snapshot.Signature;
+
+            return ToPolylinePayload(snapshot, modified: false, tracked: true, exists: true, success: true, extraMessage: "Sens de la polyligne inversé.");
         });
+    }
+
+    public Task<object> DrawPolylineAsync(JsonElement body)
+    {
+        if (!body.TryGetProperty("coords", out var coordsEl) || coordsEl.ValueKind != JsonValueKind.Array || coordsEl.GetArrayLength() < 2)
+            throw new ApiException(400, "Au moins 2 sommets sont requis pour tracer une polyligne dans AutoCAD.");
+
+        var vertices = new List<(double x, double y, double z, double bulge)>();
+        foreach (var pt in coordsEl.EnumerateArray())
+        {
+            double x = CadHelpers.GetDouble(pt, "x", double.NaN);
+            double y = CadHelpers.GetDouble(pt, "y", double.NaN);
+            double z = CadHelpers.GetDouble(pt, "z", 0.0);
+            double bulge = CadHelpers.GetDouble(pt, "bulge", 0.0);
+            if (double.IsFinite(x) && double.IsFinite(y))
+                vertices.Add((x, y, double.IsFinite(z) ? z : 0.0, double.IsFinite(bulge) ? bulge : 0.0));
+        }
+
+        if (vertices.Count < 2)
+            throw new ApiException(400, "Coordonnées invalides : au moins 2 points XY valides sont requis.");
+
+        bool isClosed = CadHelpers.GetBool(body, "isClosed", false);
+        var requestedLayer = CadHelpers.GetString(body, "layer", "").Trim();
+
+        return _runtime.ExecuteInCommandContextAsync<object>(doc =>
+        {
+            var db = doc.Database;
+            PolylineSnapshot? snapshot;
+            ObjectId newId;
+
+            using (var tr = db.TransactionManager.StartTransaction())
+            {
+                var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+                var ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
+
+                var pl = new Polyline(vertices.Count)
+                {
+                    Closed = isClosed,
+                    Elevation = vertices[0].z
+                };
+                if (!string.IsNullOrEmpty(requestedLayer) && requestedLayer != "0")
+                {
+                    pl.LayerId = EnsureLayer(db, tr, requestedLayer);
+                }
+
+                for (int i = 0; i < vertices.Count; i++)
+                {
+                    pl.AddVertexAt(i, new Point2d(vertices[i].x, vertices[i].y), vertices[i].bulge, 0.0, 0.0);
+                }
+
+                newId = ms.AppendEntity(pl);
+                tr.AddNewlyCreatedDBObject(pl, true);
+                snapshot = BuildPolylineSnapshot(pl, tr);
+                tr.Commit();
+            }
+
+            if (snapshot == null)
+                throw new ApiException(500, "Impossible de lire la polyligne créée.");
+
+            double minX = vertices.Min(v => v.x), maxX = vertices.Max(v => v.x);
+            double minY = vertices.Min(v => v.y), maxY = vertices.Max(v => v.y);
+            double cx = (minX + maxX) * 0.5, cy = (minY + maxY) * 0.5;
+            double halfW = Math.Max((maxX - minX) * 0.65, 2.0);
+            double halfH = Math.Max((maxY - minY) * 0.65, 2.0);
+
+            doc.Editor.SetImpliedSelection(new[] { newId });
+            doc.Editor.Command(
+                "_.ZOOM", "_W",
+                new Point3d(cx - halfW, cy - halfH, vertices[0].z),
+                new Point3d(cx + halfW, cy + halfH, vertices[0].z)
+            );
+            doc.Editor.Regen();
+
+            _lastPolylineHandle = snapshot.Handle;
+            _lastPolylineSignature = snapshot.Signature;
+
+            return ToPolylinePayload(snapshot, modified: false, tracked: true, exists: true, success: true, extraMessage: $"Polyligne créée (#{snapshot.Handle}).");
+        });
+    }
+
+    private static object ToPolylinePayload(
+        PolylineSnapshot snapshot,
+        bool modified,
+        bool tracked,
+        bool exists,
+        bool success = true,
+        string? extraMessage = null) => new
+    {
+        success,
+        message = extraMessage,
+        tracked,
+        exists,
+        modified,
+        handle = snapshot.Handle,
+        layer = snapshot.Layer,
+        entityType = snapshot.EntityType,
+        isClosed = snapshot.IsClosed,
+        hasCurves = snapshot.HasCurves,
+        trueLength = snapshot.TrueLength,
+        trueArea = snapshot.TrueArea,
+        signature = snapshot.Signature,
+        coords = snapshot.Coords.Select(c => new
+        {
+            id = c.Id,
+            x = c.X,
+            y = c.Y,
+            z = c.Z,
+            dist = c.Dist,
+            bulge = c.Bulge,
+            segmentType = c.SegmentType,
+            radius = c.Radius
+        }).ToList(),
+        sampledPoints = snapshot.SampledPoints.Select(p => new
+        {
+            x = p.X,
+            y = p.Y,
+            z = p.Z,
+            dist = p.Dist
+        }).ToList()
+    };
+
+    private static PolylineSnapshot? BuildPolylineSnapshot(DBObject obj, Transaction tr)
+    {
+        if (obj is not Entity ent) return null;
+
+        var handle = ent.Handle.ToString();
+        var layer = string.IsNullOrEmpty(ent.Layer) ? "0" : ent.Layer;
+        var coords = new List<PolylineVertexInfo>();
+        var sampled = new List<SampledCurvePoint>();
+        bool isClosed = false;
+        bool hasCurves = false;
+        double trueLength = 0.0;
+        double trueArea = 0.0;
+        string entityType = ent.GetType().Name;
+
+        if (ent is Curve curve)
+        {
+            isClosed = curve.Closed;
+            try
+            {
+                trueLength = Math.Abs(curve.GetDistanceAtParameter(curve.EndParam) - curve.GetDistanceAtParameter(curve.StartParam));
+                if (!double.IsFinite(trueLength)) trueLength = 0.0;
+            }
+            catch
+            {
+                trueLength = 0.0;
+            }
+
+            if (isClosed)
+            {
+                try
+                {
+                    trueArea = Math.Abs(curve.Area);
+                    if (!double.IsFinite(trueArea)) trueArea = 0.0;
+                }
+                catch
+                {
+                    trueArea = 0.0;
+                }
+            }
+        }
+
+        if (ent is Polyline pl)
+        {
+            entityType = "Polyline";
+            isClosed = pl.Closed;
+            int count = pl.NumberOfVertices;
+            double accum = 0.0;
+
+            for (int i = 0; i < count; i++)
+            {
+                var p = pl.GetPoint3dAt(i);
+                double bulge = pl.GetBulgeAt(i);
+                if (Math.Abs(bulge) > 1e-7) hasCurves = true;
+
+                double dist = accum;
+                try
+                {
+                    dist = pl.GetDistanceAtParameter(i);
+                }
+                catch
+                {
+                    dist = accum;
+                }
+
+                double? radius = null;
+                string segType = "Line";
+                int nextIdx = (i + 1) % count;
+                if (i < count - 1 || isClosed)
+                {
+                    var pNext = pl.GetPoint3dAt(nextIdx);
+                    double chord = Hypot2D(pNext.X - p.X, pNext.Y - p.Y);
+                    if (Math.Abs(bulge) > 1e-7 && chord > 1e-9)
+                    {
+                        segType = "Arc";
+                        double theta = 4.0 * Math.Atan(bulge);
+                        double r = chord * (1.0 + bulge * bulge) / (4.0 * Math.Abs(bulge));
+                        radius = r;
+                        accum += r * Math.Abs(theta);
+                    }
+                    else
+                    {
+                        accum += p.DistanceTo(pNext);
+                    }
+                }
+
+                coords.Add(new PolylineVertexInfo(i + 1, p.X, p.Y, p.Z, dist, bulge, segType, radius));
+            }
+
+            if (trueLength <= 0.0 && accum > 0.0) trueLength = accum;
+            sampled = SampleBulgePolylinePoints(coords, isClosed);
+        }
+        else if (ent is Polyline2d pl2)
+        {
+            entityType = "Polyline2d";
+            isClosed = pl2.Closed;
+            var rawVerts = new List<(Point3d pt, double bulge)>();
+            foreach (ObjectId vId in pl2)
+            {
+                if (tr.GetObject(vId, OpenMode.ForRead) is Vertex2d v)
+                {
+                    if (pl2.PolyType != Poly2dType.SimplePoly && v.VertexType == Vertex2dType.SplineControlVertex)
+                        continue;
+                    rawVerts.Add((v.Position, v.Bulge));
+                    if (Math.Abs(v.Bulge) > 1e-7) hasCurves = true;
+                }
+            }
+            if (pl2.PolyType != Poly2dType.SimplePoly) hasCurves = true;
+
+            double accum = 0.0;
+            for (int i = 0; i < rawVerts.Count; i++)
+            {
+                var (p, bulge) = rawVerts[i];
+                double? radius = null;
+                string segType = Math.Abs(bulge) > 1e-7 ? "Arc" : "Line";
+                double segLen = 0.0;
+                if (i < rawVerts.Count - 1 || isClosed)
+                {
+                    var pNext = rawVerts[(i + 1) % rawVerts.Count].pt;
+                    double chord = Hypot2D(pNext.X - p.X, pNext.Y - p.Y);
+                    if (Math.Abs(bulge) > 1e-7 && chord > 1e-9)
+                    {
+                        double theta = 4.0 * Math.Atan(bulge);
+                        double r = chord * (1.0 + bulge * bulge) / (4.0 * Math.Abs(bulge));
+                        radius = r;
+                        segLen = r * Math.Abs(theta);
+                    }
+                    else
+                    {
+                        segLen = p.DistanceTo(pNext);
+                    }
+                }
+                coords.Add(new PolylineVertexInfo(i + 1, p.X, p.Y, p.Z, accum, bulge, segType, radius));
+                accum += segLen;
+            }
+            if (trueLength <= 0.0 && accum > 0.0) trueLength = accum;
+            sampled = pl2.PolyType == Poly2dType.SimplePoly
+                ? SampleBulgePolylinePoints(coords, isClosed)
+                : SampleCurveByDistance(pl2, trueLength, 96);
+        }
+        else if (ent is Polyline3d pl3)
+        {
+            entityType = "Polyline3d";
+            isClosed = pl3.Closed;
+            var pts = new List<Point3d>();
+            foreach (ObjectId vId in pl3)
+            {
+                if (tr.GetObject(vId, OpenMode.ForRead) is PolylineVertex3d v)
+                {
+                    if (pl3.PolyType != Poly3dType.SimplePoly && v.VertexType == Vertex3dType.ControlVertex)
+                        continue;
+                    pts.Add(v.Position);
+                }
+            }
+            if (pl3.PolyType != Poly3dType.SimplePoly) hasCurves = true;
+            double accum = 0.0;
+            for (int i = 0; i < pts.Count; i++)
+            {
+                if (i > 0) accum += pts[i].DistanceTo(pts[i - 1]);
+                coords.Add(new PolylineVertexInfo(i + 1, pts[i].X, pts[i].Y, pts[i].Z, accum, 0.0, "Line", null));
+            }
+            sampled = pl3.PolyType == Poly3dType.SimplePoly
+                ? coords.Select(c => new SampledCurvePoint(c.X, c.Y, c.Z, c.Dist)).ToList()
+                : SampleCurveByDistance(pl3, trueLength, 96);
+        }
+        else if (ent is Arc arc)
+        {
+            entityType = "Arc";
+            hasCurves = true;
+            isClosed = false;
+            double sweep = arc.EndAngle - arc.StartAngle;
+            if (sweep < 0) sweep += 2.0 * Math.PI;
+            double bulge = Math.Tan(sweep / 4.0);
+            coords.Add(new PolylineVertexInfo(1, arc.StartPoint.X, arc.StartPoint.Y, arc.StartPoint.Z, 0.0, bulge, "Arc", arc.Radius));
+            coords.Add(new PolylineVertexInfo(2, arc.EndPoint.X, arc.EndPoint.Y, arc.EndPoint.Z, trueLength, 0.0, "Line", null));
+            sampled = SampleCurveByDistance(arc, trueLength, 48);
+        }
+        else if (ent is Spline spline)
+        {
+            entityType = "Spline";
+            hasCurves = true;
+            isClosed = spline.Closed;
+            if (spline.NumFitPoints > 0)
+            {
+                for (int i = 0; i < spline.NumFitPoints; i++)
+                {
+                    var fp = spline.GetFitPointAt(i);
+                    double dist = 0.0;
+                    try { dist = spline.GetDistAtPoint(spline.GetClosestPointTo(fp, false)); } catch { }
+                    coords.Add(new PolylineVertexInfo(i + 1, fp.X, fp.Y, fp.Z, dist, 0.0, "Spline", null));
+                }
+            }
+            else
+            {
+                sampled = SampleCurveByDistance(spline, trueLength, 72);
+                for (int i = 0; i < Math.Min(sampled.Count, 24); i++)
+                {
+                    int idx = sampled.Count <= 24 ? i : (int)Math.Round(i * (sampled.Count - 1) / 23.0);
+                    var sp = sampled[idx];
+                    coords.Add(new PolylineVertexInfo(i + 1, sp.X, sp.Y, sp.Z, sp.Dist, 0.0, "Spline", null));
+                }
+            }
+            if (sampled.Count == 0)
+                sampled = SampleCurveByDistance(spline, trueLength, 96);
+        }
+        else if (ent is Line line)
+        {
+            entityType = "Line";
+            coords.Add(new PolylineVertexInfo(1, line.StartPoint.X, line.StartPoint.Y, line.StartPoint.Z, 0.0, 0.0, "Line", null));
+            coords.Add(new PolylineVertexInfo(2, line.EndPoint.X, line.EndPoint.Y, line.EndPoint.Z, trueLength, 0.0, "Line", null));
+            sampled.Add(new SampledCurvePoint(line.StartPoint.X, line.StartPoint.Y, line.StartPoint.Z, 0.0));
+            sampled.Add(new SampledCurvePoint(line.EndPoint.X, line.EndPoint.Y, line.EndPoint.Z, trueLength));
+        }
+
+        var sigBuilder = new StringBuilder();
+        var inv = CultureInfo.InvariantCulture;
+        double constWidth = ent is Polyline polyW ? polyW.ConstantWidth : 0.0;
+        sigBuilder.Append(entityType).Append('|').Append(layer).Append('|').Append(isClosed ? '1' : '0')
+            .Append('|').Append(ent.ColorIndex)
+            .Append('|').Append(ent.Linetype ?? "")
+            .Append('|').Append(constWidth.ToString("F4", inv))
+            .Append('|').Append(trueLength.ToString("F5", inv))
+            .Append('|').Append(trueArea.ToString("F5", inv));
+        foreach (var c in coords)
+        {
+            sigBuilder.Append(';').Append(c.X.ToString("F5", inv))
+                .Append(',').Append(c.Y.ToString("F5", inv))
+                .Append(',').Append(c.Z.ToString("F5", inv))
+                .Append(',').Append(c.Bulge.ToString("F6", inv));
+        }
+        if (entityType == "Spline")
+        {
+            foreach (var sp in sampled)
+            {
+                sigBuilder.Append('#').Append(sp.X.ToString("F4", inv)).Append(',').Append(sp.Y.ToString("F4", inv));
+            }
+        }
+        var sigHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sigBuilder.ToString())))[..24];
+
+        return new PolylineSnapshot(
+            handle,
+            layer,
+            entityType,
+            isClosed,
+            hasCurves,
+            trueLength,
+            trueArea,
+            sigHash,
+            coords,
+            sampled);
+    }
+
+    private static List<SampledCurvePoint> SampleBulgePolylinePoints(List<PolylineVertexInfo> coords, bool isClosed)
+    {
+        var pts = new List<SampledCurvePoint>();
+        if (coords.Count == 0) return pts;
+
+        int segCount = isClosed && coords.Count >= 2 ? coords.Count : Math.Max(0, coords.Count - 1);
+        double accum = 0.0;
+
+        for (int i = 0; i < segCount; i++)
+        {
+            var p1 = coords[i];
+            var p2 = coords[(i + 1) % coords.Count];
+            if (i == 0) pts.Add(new SampledCurvePoint(p1.X, p1.Y, p1.Z, 0.0));
+
+            double dx = p2.X - p1.X;
+            double dy = p2.Y - p1.Y;
+            double chord = Math.Sqrt(dx * dx + dy * dy);
+            double b = p1.Bulge;
+
+            if (Math.Abs(b) > 1e-7 && chord > 1e-9)
+            {
+                double theta = 4.0 * Math.Atan(b);
+                double r = chord * (1.0 + b * b) / (4.0 * Math.Abs(b));
+                double d = chord * (1.0 - b * b) / (4.0 * b);
+                double ux = dx / chord;
+                double uy = dy / chord;
+                double nx = -uy;
+                double ny = ux;
+                double cx = (p1.X + p2.X) * 0.5 + d * nx;
+                double cy = (p1.Y + p2.Y) * 0.5 + d * ny;
+                double a1 = Math.Atan2(p1.Y - cy, p1.X - cx);
+                double arcLen = r * Math.Abs(theta);
+                int steps = Math.Clamp((int)Math.Ceiling(Math.Abs(theta) / (Math.PI / 24.0)), 8, 48);
+
+                for (int s = 1; s <= steps; s++)
+                {
+                    double t = (double)s / steps;
+                    double ang = a1 + t * theta;
+                    double x = s == steps ? p2.X : cx + r * Math.Cos(ang);
+                    double y = s == steps ? p2.Y : cy + r * Math.Sin(ang);
+                    double z = p1.Z + t * (p2.Z - p1.Z);
+                    pts.Add(new SampledCurvePoint(x, y, z, accum + t * arcLen));
+                }
+                accum += arcLen;
+            }
+            else
+            {
+                double dz = p2.Z - p1.Z;
+                accum += Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                pts.Add(new SampledCurvePoint(p2.X, p2.Y, p2.Z, accum));
+            }
+        }
+        return pts;
+    }
+
+    private static List<SampledCurvePoint> SampleCurveByDistance(Curve curve, double totalLength, int segments)
+    {
+        var pts = new List<SampledCurvePoint>();
+        if (totalLength <= 1e-9)
+        {
+            pts.Add(new SampledCurvePoint(curve.StartPoint.X, curve.StartPoint.Y, curve.StartPoint.Z, 0.0));
+            return pts;
+        }
+        int n = Math.Clamp(segments, 8, 120);
+        for (int i = 0; i <= n; i++)
+        {
+            double dist = Math.Clamp(totalLength * i / n, 0.0, totalLength);
+            try
+            {
+                var p = curve.GetPointAtDist(dist);
+                pts.Add(new SampledCurvePoint(p.X, p.Y, p.Z, dist));
+            }
+            catch
+            {
+                // Skip degenerate end rounding
+            }
+        }
+        return pts;
     }
 
     private static List<Point3d> ExtractPolylineVertices(DBObject ent, Transaction tr, out bool isClosed)
@@ -463,6 +1142,7 @@ public sealed class CadDocumentOps
         {
             return _runtime.InvokeOnCadThreadAsync<object>(doc =>
             {
+                CadHelpers.BringAutoCADToFrontMaximized();
                 var abs = Path.GetFullPath(filepath).Replace('\\', '/');
                 doc.SendStringToExecute($"_-INSERT \"{abs}\" ", true, false, false);
                 return new
@@ -652,7 +1332,9 @@ public sealed class CadDocumentOps
             {
                 double scale = CadHelpers.GetDouble(config, "mleaderScale", 2.5);
                 string layerName = CadHelpers.GetString(config, "mleaderLayer", "0");
-                string styleName = CadHelpers.GetString(config, "selectedMLeaderStyle");
+                string styleName = CadHelpers.GetString(config, "selectedMleaderStyle");
+                if (string.IsNullOrEmpty(styleName))
+                    styleName = CadHelpers.GetString(config, "selectedMLeaderStyle");
                 if (string.IsNullOrEmpty(styleName))
                     styleName = CadHelpers.GetString(config, "mleaderStyle");
                 string template = CadHelpers.GetString(config, "textContent");
@@ -792,6 +1474,19 @@ public sealed class CadDocumentOps
         body.TryGetProperty("params", out var p);
         var handlesList = handlesEl.EnumerateArray().Select(x => x.GetString() ?? "").Where(s => !string.IsNullOrEmpty(s)).ToList();
 
+        var coordsList = new List<Point3d>();
+        if (p.ValueKind == JsonValueKind.Object && p.TryGetProperty("coords", out var coordsEl) && coordsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var pt in coordsEl.EnumerateArray())
+            {
+                coordsList.Add(new Point3d(
+                    CadHelpers.GetDouble(pt, "x", 0.0),
+                    CadHelpers.GetDouble(pt, "y", 0.0),
+                    CadHelpers.GetDouble(pt, "z", 0.0)
+                ));
+            }
+        }
+
         return _runtime.InvokeOnCadThreadAsync<object>(doc =>
         {
             var db = doc.Database;
@@ -799,8 +1494,9 @@ public sealed class CadDocumentOps
             var failed = new List<object>();
 
             using var tr = db.TransactionManager.StartTransaction();
-            foreach (var handle in handlesList)
+            for (int i = 0; i < handlesList.Count; i++)
             {
+                var handle = handlesList[i];
                 try
                 {
                     if (!CadHelpers.TryResolveHandle(db, handle, out var id))
@@ -809,19 +1505,103 @@ public sealed class CadDocumentOps
                     var obj = tr.GetObject(id, OpenMode.ForWrite);
                     if (obj is BlockReference br)
                     {
-                        double scale = CadHelpers.GetDouble(p, "blockScale", 1.0);
+                        double scale = Math.Max(1e-4, CadHelpers.GetDouble(p, "blockScale", 1.0));
                         double rot = CadHelpers.GetDouble(p, "blockRotation", 0.0) * Math.PI / 180.0;
                         br.ScaleFactors = new Scale3d(scale);
                         br.Rotation = rot;
+
+                        bool autoNumber = CadHelpers.GetBool(p, "autoNumber", false);
+                        string attrTag = CadHelpers.GetString(p, "attrTag", "NUM").ToUpperInvariant();
+                        if (autoNumber && br.AttributeCollection.Count > 0)
+                        {
+                            foreach (ObjectId attId in br.AttributeCollection)
+                            {
+                                if (tr.GetObject(attId, OpenMode.ForWrite) is AttributeReference attRef && !attRef.IsErased)
+                                {
+                                    if (string.IsNullOrEmpty(attrTag) || attRef.Tag.Equals(attrTag, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        attRef.TextString = (i + 1).ToString();
+                                        attRef.RecordGraphicsModified(true);
+                                    }
+                                }
+                            }
+                        }
+
+                        br.RecordGraphicsModified(true);
                     }
                     else if (obj is MText mt)
                     {
-                        mt.TextHeight = CadHelpers.GetDouble(p, "textHeight", 2.5);
+                        mt.TextHeight = Math.Max(1e-4, CadHelpers.GetDouble(p, "textHeight", 2.5));
                         mt.Rotation = CadHelpers.GetDouble(p, "textRotation", 0.0) * Math.PI / 180.0;
+
+                        string textLayerName = CadHelpers.GetString(p, "textLayer");
+                        if (!string.IsNullOrWhiteSpace(textLayerName))
+                            mt.LayerId = EnsureLayer(db, tr, textLayerName);
+
+                        if (i < coordsList.Count)
+                        {
+                            double ox = CadHelpers.GetDouble(p, "offsetX", 0.0);
+                            double oy = CadHelpers.GetDouble(p, "offsetY", 0.0);
+                            var pt = coordsList[i];
+                            mt.Location = new Point3d(pt.X + ox, pt.Y + oy, pt.Z);
+                        }
+
+                        mt.RecordGraphicsModified(true);
                     }
                     else if (obj is MLeader ml)
                     {
-                        ml.Scale = CadHelpers.GetDouble(p, "mleaderScale", 2.5);
+                        string styleName = CadHelpers.GetString(p, "selectedMleaderStyle");
+                        if (string.IsNullOrEmpty(styleName))
+                            styleName = CadHelpers.GetString(p, "selectedMLeaderStyle");
+                        if (string.IsNullOrEmpty(styleName))
+                            styleName = CadHelpers.GetString(p, "mleaderStyle");
+
+                        if (!string.IsNullOrEmpty(styleName))
+                        {
+                            var dict = (DBDictionary)tr.GetObject(db.MLeaderStyleDictionaryId, OpenMode.ForRead);
+                            if (dict.Contains(styleName))
+                            {
+                                var targetStyleId = dict.GetAt(styleName);
+                                if (ml.MLeaderStyle != targetStyleId)
+                                    ml.MLeaderStyle = targetStyleId;
+                            }
+                        }
+
+                        ml.Scale = Math.Max(1e-4, CadHelpers.GetDouble(p, "mleaderScale", 2.5));
+
+                        string mlLayerName = CadHelpers.GetString(p, "mleaderLayer");
+                        if (!string.IsNullOrWhiteSpace(mlLayerName))
+                            ml.LayerId = EnsureLayer(db, tr, mlLayerName);
+
+                        ml.RecordGraphicsModified(true);
+                    }
+                    else if (obj is AlignedDimension dim)
+                    {
+                        string dimStyleName = CadHelpers.GetString(p, "selectedDimStyle");
+                        if (!string.IsNullOrEmpty(dimStyleName))
+                        {
+                            var dst = (DimStyleTable)tr.GetObject(db.DimStyleTableId, OpenMode.ForRead);
+                            if (dst.Has(dimStyleName) && dim.DimensionStyle != dst[dimStyleName])
+                                dim.DimensionStyle = dst[dimStyleName];
+                        }
+
+                        if (i + 1 < coordsList.Count)
+                        {
+                            double offset = CadHelpers.GetDouble(p, "dimOffset", 2.0);
+                            var p1 = coordsList[i];
+                            var p2 = coordsList[i + 1];
+                            double dx = p2.X - p1.X;
+                            double dy = p2.Y - p1.Y;
+                            double length = Math.Sqrt(dx * dx + dy * dy);
+                            if (length > 0.001)
+                            {
+                                double tx = (p1.X + p2.X) / 2.0 - (dy / length) * offset;
+                                double ty = (p1.Y + p2.Y) / 2.0 + (dx / length) * offset;
+                                dim.DimLinePoint = new Point3d(tx, ty, p1.Z);
+                            }
+                        }
+
+                        dim.RecordGraphicsModified(true);
                     }
                     updated.Add(handle);
                 }
@@ -831,7 +1611,14 @@ public sealed class CadDocumentOps
                 }
             }
             tr.Commit();
-            doc.Editor.Regen();
+            try
+            {
+                doc.Editor.Regen();
+            }
+            catch
+            {
+                // Ignore transient regen issues
+            }
 
             return new
             {
@@ -1198,6 +1985,582 @@ public sealed class CadDocumentOps
         });
     }
 
+    public Task<object> CreateImplantationTableAsync(JsonElement body)
+    {
+        var polylineHandle = CadHelpers.GetString(body, "polylineHandle").Trim();
+        string title = CadHelpers.GetString(body, "title", "TABLEAU D'IMPLANTATION").Trim();
+        if (string.IsNullOrEmpty(title)) title = "TABLEAU D'IMPLANTATION";
+        string prefix = CadHelpers.GetString(body, "prefix", "PT-");
+        int precision = Math.Clamp(CadHelpers.GetInt(body, "precision", 3), 0, 6);
+        string layerName = CadHelpers.GetString(body, "layer", "KJL_IMPLANTATION").Trim();
+        if (string.IsNullOrEmpty(layerName)) layerName = "KJL_IMPLANTATION";
+        double textHeight = Math.Clamp(CadHelpers.GetDouble(body, "textHeight", 2.5), 0.1, 1000.0);
+        bool includeSegmentInfo = CadHelpers.GetBool(body, "includeSegmentInfo", true);
+        bool interactivePlacement = CadHelpers.GetBool(body, "interactivePlacement", true);
+        bool isClosed = CadHelpers.GetBool(body, "isClosed", false);
+
+        var inputPoints = ParseInputVertices(body);
+
+        Func<Document, object> buildTable = doc =>
+        {
+            var db = doc.Database;
+            List<PolylineVertexInfo> rows = inputPoints;
+            double totalLength = 0.0;
+            double totalArea = 0.0;
+
+            using var tr = db.TransactionManager.StartTransaction();
+            if (!string.IsNullOrEmpty(polylineHandle) && CadHelpers.TryResolveHandle(db, polylineHandle, out var polyId))
+            {
+                var ent = tr.GetObject(polyId, OpenMode.ForRead);
+                var snap = BuildPolylineSnapshot(ent, tr);
+                if (snap != null && snap.Coords.Count > 0)
+                {
+                    rows = snap.Coords;
+                    isClosed = snap.IsClosed;
+                    totalLength = snap.TrueLength;
+                    totalArea = snap.TrueArea;
+                }
+            }
+
+            if (rows.Count == 0)
+                throw new ApiException(400, "Aucun sommet disponible pour générer le tableau d'implantation.");
+
+            if (totalLength <= 0.0 && rows.Count > 1)
+            {
+                totalLength = rows[^1].Dist;
+                if (isClosed)
+                {
+                    var pLast = rows[^1];
+                    var pFirst = rows[0];
+                    totalLength += Hypot2D(pFirst.X - pLast.X, pFirst.Y - pLast.Y);
+                }
+            }
+
+            Point3d insertion = Point3d.Origin;
+            if (interactivePlacement)
+            {
+                var pOpts = new PromptPointOptions("\n[KJL Implantation] Point d'insertion du tableau : ")
+                {
+                    AllowNone = true
+                };
+                var pRes = doc.Editor.GetPoint(pOpts);
+                if (pRes.Status == PromptStatus.Cancel)
+                    return new { success = false, cancelled = true, error = "Insertion annulée." };
+                if (pRes.Status == PromptStatus.OK)
+                    insertion = pRes.Value;
+                else
+                {
+                    try
+                    {
+                        using var view = doc.Editor.GetCurrentView();
+                        insertion = new Point3d(view.CenterPoint.X, view.CenterPoint.Y, 0.0);
+                    }
+                    catch { insertion = Point3d.Origin; }
+                }
+            }
+            else
+            {
+                try
+                {
+                    using var view = doc.Editor.GetCurrentView();
+                    insertion = new Point3d(view.CenterPoint.X, view.CenterPoint.Y, 0.0);
+                }
+                catch { insertion = Point3d.Origin; }
+            }
+
+            var layerId = EnsureLayer(db, tr, layerName);
+            var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+            var ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
+
+            int colCount = includeSegmentInfo ? 6 : 5;
+            int totalRows = 2 + rows.Count + 1; // title + headers + points + summary
+            var table = new Table();
+            table.SetDatabaseDefaults(db);
+            table.LayerId = layerId;
+            table.Position = insertion;
+            table.SetSize(totalRows, colCount);
+
+            double rowH = textHeight * 2.4;
+            table.SetRowHeight(rowH);
+            double[] widths = includeSegmentInfo
+                ? new[] { textHeight * 8.0, textHeight * 11.0, textHeight * 11.0, textHeight * 9.0, textHeight * 11.0, textHeight * 13.0 }
+                : new[] { textHeight * 8.0, textHeight * 11.0, textHeight * 11.0, textHeight * 9.0, textHeight * 11.0 };
+
+            for (int c = 0; c < colCount; c++)
+                table.Columns[c].Width = widths[c];
+
+            var inv = CultureInfo.InvariantCulture;
+            var fmt = $"F{precision}";
+
+            // Title row
+            var titleRange = CellRange.Create(table, 0, 0, 0, colCount - 1);
+            table.MergeCells(titleRange);
+            table.Cells[0, 0].TextString = title;
+            table.Cells[0, 0].TextHeight = textHeight * 1.25;
+            table.Cells[0, 0].Alignment = CellAlignment.MiddleCenter;
+            try
+            {
+                table.Cells[0, 0].BackgroundColor = Color.FromColorIndex(ColorMethod.ByAci, 8);
+                table.Cells[0, 0].ContentColor = Color.FromColorIndex(ColorMethod.ByAci, 7);
+            }
+            catch { }
+
+            // Header row
+            string[] headers = includeSegmentInfo
+                ? new[] { "Point", "X", "Y", "Z", "Cumul", "Segment / Rayon" }
+                : new[] { "Point", "X", "Y", "Z", "Cumul" };
+
+            for (int c = 0; c < colCount; c++)
+            {
+                table.Cells[1, c].TextString = headers[c];
+                table.Cells[1, c].TextHeight = textHeight;
+                table.Cells[1, c].Alignment = CellAlignment.MiddleCenter;
+                try
+                {
+                    table.Cells[1, c].BackgroundColor = Color.FromColorIndex(ColorMethod.ByAci, 9);
+                }
+                catch { }
+            }
+
+            // Data rows
+            for (int i = 0; i < rows.Count; i++)
+            {
+                int r = i + 2;
+                var v = rows[i];
+                table.Cells[r, 0].TextString = $"{prefix}{v.Id}";
+                table.Cells[r, 0].Alignment = CellAlignment.MiddleCenter;
+                table.Cells[r, 1].TextString = v.X.ToString(fmt, inv);
+                table.Cells[r, 1].Alignment = CellAlignment.MiddleRight;
+                table.Cells[r, 2].TextString = v.Y.ToString(fmt, inv);
+                table.Cells[r, 2].Alignment = CellAlignment.MiddleRight;
+                table.Cells[r, 3].TextString = v.Z.ToString(fmt, inv);
+                table.Cells[r, 3].Alignment = CellAlignment.MiddleRight;
+                table.Cells[r, 4].TextString = v.Dist.ToString(fmt, inv);
+                table.Cells[r, 4].Alignment = CellAlignment.MiddleRight;
+
+                if (includeSegmentInfo)
+                {
+                    string segText;
+                    if (i == rows.Count - 1 && !isClosed)
+                        segText = "Fin";
+                    else if (Math.Abs(v.Bulge) > 1e-7 && v.Radius.HasValue)
+                        segText = $"Arc R={v.Radius.Value.ToString(fmt, inv)}";
+                    else if (string.Equals(v.SegmentType, "Spline", StringComparison.OrdinalIgnoreCase))
+                        segText = "Spline";
+                    else
+                        segText = "Droite";
+
+                    table.Cells[r, 5].TextString = segText;
+                    table.Cells[r, 5].Alignment = CellAlignment.MiddleCenter;
+                }
+
+                for (int c = 0; c < colCount; c++)
+                    table.Cells[r, c].TextHeight = textHeight * 0.9;
+            }
+
+            // Summary footer row
+            int footerRow = 2 + rows.Count;
+            var footerRange = CellRange.Create(table, footerRow, 0, footerRow, colCount - 1);
+            table.MergeCells(footerRange);
+            string summaryText = isClosed && totalArea > 0
+                ? $"Total: {rows.Count} sommets | L = {totalLength.ToString(fmt, inv)} | S = {totalArea.ToString(fmt, inv)}"
+                : $"Total: {rows.Count} sommets | Longueur cumulée = {totalLength.ToString(fmt, inv)}";
+            table.Cells[footerRow, 0].TextString = summaryText;
+            table.Cells[footerRow, 0].TextHeight = textHeight * 0.9;
+            table.Cells[footerRow, 0].Alignment = CellAlignment.MiddleCenter;
+
+            table.GenerateLayout();
+            ms.AppendEntity(table);
+            tr.AddNewlyCreatedDBObject(table, true);
+            string tableHandle = table.Handle.ToString();
+            tr.Commit();
+            doc.Editor.Regen();
+
+            return new
+            {
+                success = true,
+                handle = tableHandle,
+                rowCount = rows.Count,
+                layer = layerName,
+                totalLength,
+                totalArea,
+                insertionPoint = new { x = insertion.X, y = insertion.Y, z = insertion.Z }
+            };
+        };
+
+        if (interactivePlacement)
+            return _runtime.ExecuteInCommandContextAsync(buildTable, bringToFront: true);
+
+        return _runtime.InvokeOnCadThreadAsync(buildTable);
+    }
+
+    public Task<object> DistributeBlocksOnPolylineAsync(JsonElement body)
+    {
+        var polylineHandle = CadHelpers.GetString(body, "polylineHandle").Trim();
+        var mode = CadHelpers.GetString(body, "mode", "fixed_step").Trim().ToLowerInvariant();
+        if (mode is not ("fixed_step" or "equal_division" or "segment_midpoints"))
+            mode = "fixed_step";
+
+        double step = CadHelpers.GetDouble(body, "step", 5.0);
+        int count = Math.Clamp(CadHelpers.GetInt(body, "count", 10), 1, 5000);
+        double startOffset = Math.Max(0.0, CadHelpers.GetDouble(body, "startOffset", 0.0));
+        double endMargin = Math.Max(0.0, CadHelpers.GetDouble(body, "endMargin", 0.0));
+        bool includeStart = CadHelpers.GetBool(body, "includeStart", true);
+        bool includeEnd = CadHelpers.GetBool(body, "includeEnd", true);
+        bool alignTangent = CadHelpers.GetBool(body, "alignTangent", true);
+        double angleOffsetDeg = CadHelpers.GetDouble(body, "angleOffsetDeg", 0.0);
+        double lateralOffset = CadHelpers.GetDouble(body, "lateralOffset", 0.0);
+
+        bool dryRun = CadHelpers.GetBool(body, "dryRun", false);
+        string blockName = CadHelpers.GetString(body, "blockName", "PT").Trim().ToUpperInvariant();
+        double blockScale = CadHelpers.GetDouble(body, "scale", 1.0);
+        if (!double.IsFinite(blockScale) || blockScale <= 0) blockScale = 1.0;
+        string layerName = CadHelpers.GetString(body, "layer", "KJL_CALEPINAGE").Trim();
+        if (string.IsNullOrEmpty(layerName)) layerName = "KJL_CALEPINAGE";
+        bool autoCreateBlock = CadHelpers.GetBool(body, "autoCreateBlock", true);
+        bool autoNumber = CadHelpers.GetBool(body, "autoNumber", true);
+        string attrTag = CadHelpers.GetString(body, "attrTag", "NUM").Trim().ToUpperInvariant();
+        int startNumber = CadHelpers.GetInt(body, "startNumber", 1);
+        int padding = Math.Clamp(CadHelpers.GetInt(body, "padding", 2), 1, 6);
+        string numberPrefix = CadHelpers.GetString(body, "numberPrefix", "");
+        bool isClosed = CadHelpers.GetBool(body, "isClosed", false);
+
+        var inputCoords = ParseInputVertices(body);
+
+        return _runtime.InvokeOnCadThreadAsync<object>(doc =>
+        {
+            var db = doc.Database;
+            using var tr = db.TransactionManager.StartTransaction();
+
+            Curve? targetCurve = null;
+            Polyline? ownedTempPoly = null;
+
+            try
+            {
+                if (!string.IsNullOrEmpty(polylineHandle) && CadHelpers.TryResolveHandle(db, polylineHandle, out var polyId))
+                {
+                    targetCurve = tr.GetObject(polyId, OpenMode.ForRead) as Curve;
+                }
+
+                if (targetCurve == null)
+                {
+                    if (inputCoords.Count < 2)
+                        throw new ApiException(400, "Sélectionnez ou fournissez une polyligne d'au moins 2 points.");
+
+                    ownedTempPoly = new Polyline();
+                    for (int i = 0; i < inputCoords.Count; i++)
+                    {
+                        var v = inputCoords[i];
+                        ownedTempPoly.AddVertexAt(i, new Point2d(v.X, v.Y), v.Bulge, 0.0, 0.0);
+                    }
+                    ownedTempPoly.Elevation = inputCoords[0].Z;
+                    ownedTempPoly.Closed = isClosed && inputCoords.Count >= 2;
+                    targetCurve = ownedTempPoly;
+                }
+
+                double totalLength = Math.Abs(targetCurve.GetDistanceAtParameter(targetCurve.EndParam) - targetCurve.GetDistanceAtParameter(targetCurve.StartParam));
+                if (!double.IsFinite(totalLength) || totalLength <= 1e-7)
+                    throw new ApiException(400, "La polyligne a une longueur nulle.");
+
+                var distances = ComputeDistributionDistances(
+                    targetCurve,
+                    totalLength,
+                    mode,
+                    step,
+                    count,
+                    startOffset,
+                    endMargin,
+                    includeStart,
+                    includeEnd);
+
+                if (distances.Count == 0)
+                    throw new ApiException(400, "Aucun point de répartition calculé avec ces paramètres.");
+
+                var inv = CultureInfo.InvariantCulture;
+                var placements = new List<CalepinagePlacement>();
+
+                for (int i = 0; i < distances.Count; i++)
+                {
+                    double d = Math.Clamp(distances[i], 0.0, totalLength);
+                    var basePt = targetCurve.GetPointAtDist(d);
+                    var tangentVec = SafeTangentAtDist(targetCurve, d, totalLength);
+                    double tangentRad = Math.Atan2(tangentVec.Y, tangentVec.X);
+                    double nx = -Math.Sin(tangentRad);
+                    double ny = Math.Cos(tangentRad);
+
+                    var insertPt = new Point3d(
+                        basePt.X + nx * lateralOffset,
+                        basePt.Y + ny * lateralOffset,
+                        basePt.Z);
+
+                    double finalRotRad = (alignTangent ? tangentRad : 0.0) + angleOffsetDeg * Math.PI / 180.0;
+                    double finalRotDeg = finalRotRad * 180.0 / Math.PI;
+                    double tangentDeg = tangentRad * 180.0 / Math.PI;
+                    string label = autoNumber
+                        ? $"{numberPrefix}{(startNumber + i).ToString($"D{padding}", inv)}"
+                        : "";
+
+                    placements.Add(new CalepinagePlacement(
+                        i + 1,
+                        insertPt.X,
+                        insertPt.Y,
+                        insertPt.Z,
+                        basePt.X,
+                        basePt.Y,
+                        d,
+                        tangentDeg,
+                        finalRotDeg,
+                        finalRotRad,
+                        label));
+                }
+
+                if (dryRun)
+                {
+                    tr.Commit();
+                    return new
+                    {
+                        success = true,
+                        dryRun = true,
+                        totalLength,
+                        count = placements.Count,
+                        placements = placements.Select(p => new
+                        {
+                            index = p.Index,
+                            x = p.X,
+                            y = p.Y,
+                            z = p.Z,
+                            baseX = p.BaseX,
+                            baseY = p.BaseY,
+                            dist = p.Dist,
+                            tangentDeg = p.TangentDeg,
+                            angleDeg = p.AngleDeg,
+                            label = p.Label
+                        }).ToList()
+                    };
+                }
+
+                if (string.IsNullOrEmpty(blockName))
+                    throw new ApiException(400, "Nom de bloc manquant.");
+
+                var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+                var ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
+                ObjectId blockDefId;
+                if (bt.Has(blockName))
+                {
+                    blockDefId = bt[blockName];
+                }
+                else if (autoCreateBlock)
+                {
+                    bt.UpgradeOpen();
+                    var bdef = new BlockTableRecord { Name = blockName, Origin = Point3d.Origin };
+                    blockDefId = bt.Add(bdef);
+                    tr.AddNewlyCreatedDBObject(bdef, true);
+                    var c = new Circle(Point3d.Origin, Vector3d.ZAxis, 1.0);
+                    bdef.AppendEntity(c);
+                    tr.AddNewlyCreatedDBObject(c, true);
+                    var arrow = new Line(Point3d.Origin, new Point3d(1.6, 0.0, 0.0));
+                    bdef.AppendEntity(arrow);
+                    tr.AddNewlyCreatedDBObject(arrow, true);
+                    if (!string.IsNullOrEmpty(attrTag))
+                    {
+                        var ad = new AttributeDefinition(new Point3d(0.0, 1.4, 0.0), "1", attrTag, "Numéro", db.Textstyle) { Height = 1.0 };
+                        bdef.AppendEntity(ad);
+                        tr.AddNewlyCreatedDBObject(ad, true);
+                    }
+                }
+                else
+                {
+                    throw new ApiException(404, $"Définition de bloc '{blockName}' introuvable dans le dessin actif.");
+                }
+
+                var targetLayerId = EnsureLayer(db, tr, layerName);
+                var handles = new List<string>();
+
+                foreach (var p in placements)
+                {
+                    var br = new BlockReference(new Point3d(p.X, p.Y, p.Z), blockDefId)
+                    {
+                        ScaleFactors = new Scale3d(blockScale),
+                        Rotation = p.AngleRad,
+                        LayerId = targetLayerId
+                    };
+                    ms.AppendEntity(br);
+                    tr.AddNewlyCreatedDBObject(br, true);
+                    CreateAttributesForBlockReference(
+                        br,
+                        blockDefId,
+                        tr,
+                        autoNumber && !string.IsNullOrEmpty(attrTag) ? (attrTag, p.Label) : null);
+                    handles.Add(br.Handle.ToString());
+                }
+
+                tr.Commit();
+                doc.Editor.Regen();
+
+                return new
+                {
+                    success = true,
+                    dryRun = false,
+                    totalLength,
+                    count = handles.Count,
+                    handles,
+                    blockName,
+                    layer = layerName,
+                    placements = placements.Select(p => new
+                    {
+                        index = p.Index,
+                        x = p.X,
+                        y = p.Y,
+                        z = p.Z,
+                        baseX = p.BaseX,
+                        baseY = p.BaseY,
+                        dist = p.Dist,
+                        tangentDeg = p.TangentDeg,
+                        angleDeg = p.AngleDeg,
+                        label = p.Label
+                    }).ToList()
+                };
+            }
+            finally
+            {
+                ownedTempPoly?.Dispose();
+            }
+        });
+    }
+
+    private static List<double> ComputeDistributionDistances(
+        Curve curve,
+        double totalLength,
+        string mode,
+        double step,
+        int count,
+        double startOffset,
+        double endMargin,
+        bool includeStart,
+        bool includeEnd)
+    {
+        var distances = new List<double>();
+        double usableEnd = Math.Max(0.0, totalLength - endMargin);
+
+        if (mode == "segment_midpoints")
+        {
+            if (curve is Polyline pl && pl.NumberOfVertices > 1)
+            {
+                int segs = pl.Closed ? pl.NumberOfVertices : pl.NumberOfVertices - 1;
+                for (int i = 0; i < segs; i++)
+                {
+                    double d0 = 0.0;
+                    double d1 = totalLength;
+                    try { d0 = pl.GetDistanceAtParameter(i); } catch { }
+                    try { d1 = i + 1 < pl.NumberOfVertices ? pl.GetDistanceAtParameter(i + 1) : totalLength; } catch { d1 = totalLength; }
+                    if (d1 > d0 + 1e-7)
+                        distances.Add(0.5 * (d0 + d1));
+                }
+                return distances;
+            }
+            // Fallback for non-LWPolyline curves: divide into `count` midpoints
+            int segCount = Math.Max(1, count);
+            for (int i = 0; i < segCount; i++)
+                distances.Add(totalLength * (i + 0.5) / segCount);
+            return distances;
+        }
+
+        if (mode == "equal_division")
+        {
+            if (includeStart && includeEnd)
+            {
+                if (count == 1)
+                {
+                    distances.Add(totalLength * 0.5);
+                }
+                else
+                {
+                    for (int i = 0; i < count; i++)
+                        distances.Add(totalLength * i / (count - 1));
+                }
+            }
+            else
+            {
+                for (int i = 0; i < count; i++)
+                    distances.Add(totalLength * (i + 0.5) / count);
+            }
+            return distances;
+        }
+
+        // fixed_step
+        if (step <= 1e-6)
+            throw new ApiException(400, "Le pas de répartition doit être strictement positif.");
+
+        double cursor = includeStart ? startOffset : startOffset + step;
+        int guard = 0;
+        while (cursor <= usableEnd + 1e-6 && guard < 5000)
+        {
+            distances.Add(Math.Min(cursor, totalLength));
+            cursor += step;
+            guard++;
+        }
+
+        if (includeEnd && usableEnd > startOffset + 1e-6)
+        {
+            if (distances.Count == 0 || Math.Abs(distances[^1] - usableEnd) > 1e-4)
+                distances.Add(usableEnd);
+        }
+
+        return distances;
+    }
+
+    private static Vector3d SafeTangentAtDist(Curve curve, double dist, double totalLength)
+    {
+        try
+        {
+            var deriv = curve.GetFirstDerivative(dist);
+            if (deriv.Length > 1e-9)
+                return deriv.GetNormal();
+        }
+        catch { }
+
+        double dA = Math.Max(0.0, dist - Math.Min(0.01, totalLength * 0.001));
+        double dB = Math.Min(totalLength, dist + Math.Min(0.01, totalLength * 0.001));
+        if (dB > dA + 1e-9)
+        {
+            try
+            {
+                var pA = curve.GetPointAtDist(dA);
+                var pB = curve.GetPointAtDist(dB);
+                var diff = pB - pA;
+                if (diff.Length > 1e-9) return diff.GetNormal();
+            }
+            catch { }
+        }
+        return Vector3d.XAxis;
+    }
+
+    private static List<PolylineVertexInfo> ParseInputVertices(JsonElement body)
+    {
+        var list = new List<PolylineVertexInfo>();
+        if (!body.TryGetProperty("coords", out var coordsEl) || coordsEl.ValueKind != JsonValueKind.Array)
+            return list;
+
+        int idx = 1;
+        foreach (var pt in coordsEl.EnumerateArray())
+        {
+            double x = CadHelpers.GetDouble(pt, "x", 0.0);
+            double y = CadHelpers.GetDouble(pt, "y", 0.0);
+            double z = CadHelpers.GetDouble(pt, "z", 0.0);
+            double dist = CadHelpers.GetDouble(pt, "dist", 0.0);
+            double bulge = CadHelpers.GetDouble(pt, "bulge", 0.0);
+            string segType = CadHelpers.GetString(pt, "segmentType", Math.Abs(bulge) > 1e-7 ? "Arc" : "Line");
+            double? radius = null;
+            if (pt.TryGetProperty("radius", out var rEl) && rEl.ValueKind == JsonValueKind.Number && rEl.TryGetDouble(out var rVal))
+                radius = rVal;
+
+            list.Add(new PolylineVertexInfo(idx++, x, y, z, dist, bulge, segType, radius));
+        }
+        return list;
+    }
+
+    private static double Hypot2D(double dx, double dy) => Math.Sqrt(dx * dx + dy * dy);
+
     private static ObjectId EnsureLayer(Database db, Transaction tr, string layerName)
     {
         if (string.IsNullOrWhiteSpace(layerName)) return db.Clayer;
@@ -1234,4 +2597,41 @@ public sealed class CadDocumentOps
             tr.AddNewlyCreatedDBObject(attRef, true);
         }
     }
+
+    private sealed record PolylineVertexInfo(
+        int Id,
+        double X,
+        double Y,
+        double Z,
+        double Dist,
+        double Bulge,
+        string SegmentType,
+        double? Radius);
+
+    private sealed record SampledCurvePoint(double X, double Y, double Z, double Dist);
+
+    private sealed record PolylineSnapshot(
+        string Handle,
+        string Layer,
+        string EntityType,
+        bool IsClosed,
+        bool HasCurves,
+        double TrueLength,
+        double TrueArea,
+        string Signature,
+        List<PolylineVertexInfo> Coords,
+        List<SampledCurvePoint> SampledPoints);
+
+    private sealed record CalepinagePlacement(
+        int Index,
+        double X,
+        double Y,
+        double Z,
+        double BaseX,
+        double BaseY,
+        double Dist,
+        double TangentDeg,
+        double AngleDeg,
+        double AngleRad,
+        string Label);
 }

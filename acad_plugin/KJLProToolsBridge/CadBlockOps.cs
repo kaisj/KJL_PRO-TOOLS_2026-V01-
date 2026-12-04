@@ -58,6 +58,7 @@ public sealed class CadBlockOps
             var db = doc.Database;
             var counts = new Dictionary<string, int>(StringComparer.Ordinal);
             var isDynamic = new Dictionary<string, bool>(StringComparer.Ordinal);
+            var isXrefMap = new Dictionary<string, bool>(StringComparer.Ordinal);
 
             _scanRunning = true;
             _scanProcessed = 0;
@@ -79,6 +80,16 @@ public sealed class CadBlockOps
                         bool dyn = rawName.StartsWith("*U", StringComparison.Ordinal) || br.IsDynamicBlock;
                         if (dyn || !isDynamic.ContainsKey(effName))
                             isDynamic[effName] = dyn;
+                        if (!isXrefMap.ContainsKey(effName))
+                        {
+                            bool xref = false;
+                            if (!br.BlockTableRecord.IsNull &&
+                                tr.GetObject(br.BlockTableRecord, OpenMode.ForRead) is BlockTableRecord defBtr)
+                            {
+                                xref = defBtr.IsFromExternalReference || defBtr.IsFromOverlayReference;
+                            }
+                            isXrefMap[effName] = xref;
+                        }
                         _scanProcessed++;
                     }
                 }
@@ -95,7 +106,8 @@ public sealed class CadBlockOps
                 {
                     name = kv.Key,
                     count = kv.Value,
-                    type = isDynamic.GetValueOrDefault(kv.Key) ? "Dynamic" : "Static"
+                    type = isDynamic.GetValueOrDefault(kv.Key) ? "Dynamic" : "Static",
+                    isXref = isXrefMap.GetValueOrDefault(kv.Key)
                 })
                 .ToList();
         });
@@ -167,21 +179,44 @@ public sealed class CadBlockOps
 
     public Task<object> RunBlockCountSelectionAsync()
     {
-        return _runtime.InvokeOnCadThreadAsync<object>(doc =>
+        return _runtime.ExecuteInCommandContextAsync<object>(doc =>
         {
             var ed = doc.Editor;
-            var sel = ed.SelectImplied();
-            if (sel.Status != PromptStatus.OK || sel.Value == null || sel.Value.Count == 0)
-                throw new ApiException(404, "Aucun bloc sélectionné dans AutoCAD.");
+            ObjectId[] selectedIds = Array.Empty<ObjectId>();
+
+            var implied = ed.SelectImplied();
+            if (implied.Status == PromptStatus.OK && implied.Value != null && implied.Value.Count > 0)
+            {
+                selectedIds = implied.Value.GetObjectIds()
+                    .Where(id => string.Equals(id.ObjectClass?.DxfName, "INSERT", StringComparison.OrdinalIgnoreCase))
+                    .ToArray();
+            }
+
+            if (selectedIds.Length == 0)
+            {
+                CadHelpers.BringAutoCADToFrontMaximized();
+                var options = new PromptSelectionOptions
+                {
+                    MessageForAdding = "\n[KJL Pro] Sélectionnez les blocs à compter : "
+                };
+                var filter = new SelectionFilter(new[]
+                {
+                    new TypedValue((int)DxfCode.Start, "INSERT")
+                });
+                var res = ed.GetSelection(options, filter);
+                if (res.Status != PromptStatus.OK || res.Value == null || res.Value.Count == 0)
+                    throw new ApiException(400, "Sélection AutoCAD annulée ou vide.");
+
+                selectedIds = res.Value.GetObjectIds();
+            }
 
             var counts = new Dictionary<string, int>(StringComparer.Ordinal);
             var isDynamic = new Dictionary<string, bool>(StringComparer.Ordinal);
 
             using var tr = doc.Database.TransactionManager.StartTransaction();
-            foreach (SelectedObject so in sel.Value)
+            foreach (var objId in selectedIds)
             {
-                if (so == null) continue;
-                if (tr.GetObject(so.ObjectId, OpenMode.ForRead) is not BlockReference br) continue;
+                if (tr.GetObject(objId, OpenMode.ForRead) is not BlockReference br) continue;
                 var name = CadHelpers.GetEffectiveBlockName(br, tr, out _);
                 if (string.IsNullOrEmpty(name)) continue;
 
@@ -202,7 +237,7 @@ public sealed class CadBlockOps
                     type = isDynamic.GetValueOrDefault(kv.Key) ? "Dynamic" : "Static"
                 })
                 .ToList();
-        });
+        }, timeoutMs: 180000);
     }
 
     public Task<object> GetBlockInsertionPointsAsync()
@@ -280,43 +315,43 @@ public sealed class CadBlockOps
                     }
                     if (instances.Count >= maxInstances) continue;
 
-                    instances.Add(new
-                    {
-                        handle = br.Handle.ToString(),
-                        x = br.Position.X,
-                        y = br.Position.Y,
-                        z = br.Position.Z,
-                        layer = br.Layer ?? "",
-                        scaleX = br.ScaleFactors.X,
-                        scaleY = br.ScaleFactors.Y,
-                        scaleZ = br.ScaleFactors.Z,
-                        rotation = br.Rotation,
-                        dynamicName = raw.StartsWith("*U", StringComparison.Ordinal) ? raw : "",
-                        attributes = ReadBlockAttributes(br, tr)
-                    });
+                    instances.Add(BuildInstanceDto(br, tr, raw));
                 }
             }
 
             if (firstRef != null)
             {
                 attributes.AddRange(ReadBlockAttributes(firstRef, tr));
+            }
 
-                try
+            var seenProps = new Dictionary<string, Dictionary<string, object?>>(StringComparer.OrdinalIgnoreCase);
+            void CollectProps(BlockReference brRef)
+            {
+                foreach (var prop in ReadDynamicProperties(brRef))
                 {
-                    foreach (DynamicBlockReferenceProperty prop in firstRef.DynamicBlockReferencePropertyCollection)
-                    {
-                        properties.Add(new
-                        {
-                            name = prop.PropertyName ?? "",
-                            value = prop.Value?.ToString()
-                        });
-                    }
-                }
-                catch
-                {
-                    // Non-dynamic block
+                    var propName = prop["name"]?.ToString() ?? "";
+                    if (!string.IsNullOrEmpty(propName) && !seenProps.ContainsKey(propName))
+                        seenProps[propName] = prop;
                 }
             }
+            if (firstRef != null) CollectProps(firstRef);
+            foreach (var layoutBtrId in CadHelpers.GetAllLayoutBlockIds(db, tr))
+            {
+                if (seenProps.Count > 0) break;
+                var layoutBtr = (BlockTableRecord)tr.GetObject(layoutBtrId, OpenMode.ForRead);
+                foreach (ObjectId entId in layoutBtr)
+                {
+                    if (tr.GetObject(entId, OpenMode.ForRead) is not BlockReference br) continue;
+                    var effective = CadHelpers.GetEffectiveBlockName(br, tr, out var raw);
+                    if (!string.Equals(name, effective, StringComparison.Ordinal)
+                        && !string.Equals(name, raw, StringComparison.Ordinal))
+                        continue;
+                    CollectProps(br);
+                    if (seenProps.Count > 0) break;
+                }
+            }
+            foreach (var prop in seenProps.Values)
+                properties.Add(prop);
 
             if (definition == null && matched == 0)
                 throw new ApiException(404, $"Définition de bloc introuvable : {name}");
@@ -461,18 +496,7 @@ public sealed class CadBlockOps
             if (transformChanged)
                 TransformAttachedAttributes(tr, blockReference, oldBlockTransform, oldScale);
 
-            var updatedInstance = new
-            {
-                handle = blockReference.Handle.ToString(),
-                x = blockReference.Position.X,
-                y = blockReference.Position.Y,
-                z = blockReference.Position.Z,
-                layer = blockReference.Layer ?? "",
-                scaleX = blockReference.ScaleFactors.X,
-                scaleY = blockReference.ScaleFactors.Y,
-                scaleZ = blockReference.ScaleFactors.Z,
-                rotation = blockReference.Rotation
-            };
+            var updatedInstance = BuildInstanceDto(blockReference, tr);
             tr.Commit();
             doc.Editor.Regen();
             return new { success = true, instance = updatedInstance };
@@ -547,18 +571,7 @@ public sealed class CadBlockOps
                 if (transformChanged)
                     TransformAttachedAttributes(tr, blockReference, oldBlockTransform, oldScale);
 
-                updatedInstances.Add(new
-                {
-                    handle = blockReference.Handle.ToString(),
-                    x = blockReference.Position.X,
-                    y = blockReference.Position.Y,
-                    z = blockReference.Position.Z,
-                    layer = blockReference.Layer ?? "",
-                    scaleX = blockReference.ScaleFactors.X,
-                    scaleY = blockReference.ScaleFactors.Y,
-                    scaleZ = blockReference.ScaleFactors.Z,
-                    rotation = blockReference.Rotation
-                });
+                updatedInstances.Add(BuildInstanceDto(blockReference, tr));
             }
 
             tr.Commit();
@@ -713,6 +726,136 @@ public sealed class CadBlockOps
         });
     }
 
+    public Task<object> PickRenumberPolylineAsync()
+    {
+        return _runtime.ExecuteInCommandContextAsync<object>(doc =>
+        {
+            var ed = doc.Editor;
+            var opts = new PromptEntityOptions("\n[KJL Pro] Sélectionnez une polyligne, ligne, arc ou spline pour ordonner la numérotation : ");
+            opts.SetRejectMessage("\nL'entité sélectionnée n'est pas une courbe exploitable (Polyligne, Ligne, Arc ou Spline).");
+            opts.AddAllowedClass(typeof(Polyline), true);
+            opts.AddAllowedClass(typeof(Polyline2d), true);
+            opts.AddAllowedClass(typeof(Polyline3d), true);
+            opts.AddAllowedClass(typeof(Line), true);
+            opts.AddAllowedClass(typeof(Arc), true);
+            opts.AddAllowedClass(typeof(Spline), true);
+
+            var res = ed.GetEntity(opts);
+            if (res.Status != PromptStatus.OK)
+            {
+                return new
+                {
+                    success = false,
+                    cancelled = true,
+                    error = "Sélection annulée."
+                };
+            }
+
+            using var tr = doc.Database.TransactionManager.StartTransaction();
+            if (tr.GetObject(res.ObjectId, OpenMode.ForRead) is not Curve curve)
+                throw new ApiException(409, "L'entité sélectionnée n'est pas une courbe exploitable.");
+
+            double length = 0;
+            try
+            {
+                length = curve.GetDistanceAtParameter(curve.EndParam);
+            }
+            catch
+            {
+                // Fallback if distance cannot be queried
+            }
+
+            var dto = new
+            {
+                success = true,
+                cancelled = false,
+                handle = curve.Handle.ToString(),
+                entityType = curve.GetRXClass().DxfName ?? "CURVE",
+                layer = curve.Layer ?? "",
+                length,
+                closed = curve.Closed
+            };
+            tr.Commit();
+            return dto;
+        }, bringToFront: true);
+    }
+
+    public Task<object> SortInstancesAlongPolylineAsync(JsonElement body)
+    {
+        var name = CadHelpers.GetString(body, "name").Trim();
+        var expectedDocument = CadHelpers.GetString(body, "expectedDocument").Trim();
+        var polylineHandle = CadHelpers.GetString(body, "polylineHandle").Trim();
+        var reverseOrder = CadHelpers.GetBool(body, "reverseOrder", false);
+
+        if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(polylineHandle))
+            throw new ApiException(400, "Le bloc et la polyligne cible sont requis.");
+        if (!body.TryGetProperty("handles", out var handlesElement) || handlesElement.ValueKind != JsonValueKind.Array)
+            throw new ApiException(400, "Sélectionnez les occurrences à ordonner.");
+
+        var seenHandles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var handles = handlesElement.EnumerateArray()
+            .Where(item => item.ValueKind == JsonValueKind.String)
+            .Select(item => item.GetString()?.Trim() ?? "")
+            .Where(handle => !string.IsNullOrEmpty(handle) && seenHandles.Add(handle))
+            .ToArray();
+        if (handles.Length == 0 || handles.Length > 5000)
+            throw new ApiException(400, "La sélection doit contenir entre 1 et 5 000 occurrences.");
+
+        return _runtime.InvokeOnCadThreadAsync<object>(doc =>
+        {
+            CadHelpers.EnsureExpectedDocument(doc, expectedDocument, required: true);
+            var db = doc.Database;
+            using var tr = db.TransactionManager.StartTransaction();
+
+            if (!CadHelpers.TryResolveHandle(db, polylineHandle, out var curveId))
+                throw new ApiException(404, $"La polyligne {polylineHandle} n'existe plus.");
+            if (tr.GetObject(curveId, OpenMode.ForRead) is not Curve curve)
+                throw new ApiException(409, $"L'entité {polylineHandle} n'est pas une courbe.");
+
+            double length = 0;
+            try
+            {
+                length = curve.GetDistanceAtParameter(curve.EndParam);
+            }
+            catch
+            {
+            }
+
+            var items = new List<(string handle, double dist, double offset)>(handles.Length);
+            foreach (var handle in handles)
+            {
+                if (!CadHelpers.TryResolveHandle(db, handle, out var instanceId))
+                    throw new ApiException(404, $"L'occurrence {handle} n'existe plus. Actualisez la liste.");
+                if (tr.GetObject(instanceId, OpenMode.ForRead) is not BlockReference br)
+                    throw new ApiException(409, $"L'entité {handle} n'est plus une insertion de bloc.");
+
+                var (dist, offset) = MeasureAlongCurve(curve, br.Position);
+                items.Add((handle, dist, offset));
+            }
+
+            var ordered = items
+                .OrderBy(x => x.dist)
+                .ThenBy(x => x.handle, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (reverseOrder)
+                ordered.Reverse();
+
+            tr.Commit();
+            return new
+            {
+                success = true,
+                polylineHandle,
+                length,
+                ordered = ordered.Select(x => new
+                {
+                    handle = x.handle,
+                    dist = x.dist,
+                    offset = x.offset
+                }).ToList()
+            };
+        });
+    }
+
     public Task<object> RenumberBlockAttributesAsync(JsonElement body)
     {
         var name = CadHelpers.GetString(body, "name").Trim();
@@ -722,6 +865,13 @@ public sealed class CadBlockOps
         var start = CadHelpers.GetString(body, "start").Trim();
         var prefix = CadHelpers.GetString(body, "prefix");
         var suffix = CadHelpers.GetString(body, "suffix");
+        var sortMode = CadHelpers.GetString(body, "sortMode", "selection").Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(sortMode)) sortMode = "selection";
+        var rowTolerance = CadHelpers.GetDouble(body, "rowTolerance", 0.5);
+        if (!double.IsFinite(rowTolerance) || rowTolerance < 0)
+            rowTolerance = 0.5;
+        var polylineHandle = CadHelpers.GetString(body, "polylineHandle").Trim();
+        var reverseOrder = CadHelpers.GetBool(body, "reverseOrder", false);
 
         if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(attributeTag))
             throw new ApiException(400, "Le bloc et le tag d'attribut sont requis.");
@@ -731,6 +881,8 @@ public sealed class CadBlockOps
             throw new ApiException(400, "Le format de numérotation est invalide.");
         if (start.Length > 128 || prefix.Length > 128 || suffix.Length > 128)
             throw new ApiException(400, "Le départ, le préfixe et le suffixe sont limités à 128 caractères.");
+        if (sortMode == "polyline" && string.IsNullOrEmpty(polylineHandle))
+            throw new ApiException(400, "Sélectionnez d'abord une polyligne dans AutoCAD.");
         if (!body.TryGetProperty("handles", out var handlesElement) || handlesElement.ValueKind != JsonValueKind.Array)
             throw new ApiException(400, "Sélectionnez les occurrences à numéroter.");
 
@@ -773,9 +925,17 @@ public sealed class CadBlockOps
             CadHelpers.EnsureExpectedDocument(doc, expectedDocument, required: true);
             var db = doc.Database;
             using var tr = db.TransactionManager.StartTransaction();
-            var updates = new List<object>();
-            var skipped = new List<object>();
 
+            Curve? guideCurve = null;
+            if (sortMode == "polyline")
+            {
+                if (!CadHelpers.TryResolveHandle(db, polylineHandle, out var curveId))
+                    throw new ApiException(404, $"La polyligne {polylineHandle} n'existe plus.");
+                guideCurve = tr.GetObject(curveId, OpenMode.ForRead) as Curve
+                    ?? throw new ApiException(409, $"L'entité {polylineHandle} n'est pas une courbe exploitable.");
+            }
+
+            var resolved = new List<(string handle, BlockReference br, double x, double y, double curveDist)>(handles.Length);
             foreach (var handle in handles)
             {
                 if (!CadHelpers.TryResolveHandle(db, handle, out var instanceId))
@@ -790,6 +950,20 @@ public sealed class CadBlockOps
                     && definition.IsFromExternalReference)
                     throw new ApiException(409, "Les attributs des occurrences de XRef ne peuvent pas être modifiés.");
 
+                double curveDist = 0;
+                if (guideCurve != null)
+                    (curveDist, _) = MeasureAlongCurve(guideCurve, blockReference.Position);
+
+                resolved.Add((handle, blockReference, blockReference.Position.X, blockReference.Position.Y, curveDist));
+            }
+
+            var ordered = OrderInstancesSpatially(resolved, sortMode, rowTolerance, reverseOrder);
+            var updates = new List<object>();
+            var skipped = new List<object>();
+
+            foreach (var item in ordered)
+            {
+                var blockReference = item.br;
                 ObjectId targetAttributeId = ObjectId.Null;
                 foreach (ObjectId attributeId in blockReference.AttributeCollection)
                 {
@@ -803,7 +977,7 @@ public sealed class CadBlockOps
 
                 if (targetAttributeId.IsNull)
                 {
-                    skipped.Add(new { handle, reason = $"Le tag « {attributeTag} » est absent." });
+                    skipped.Add(new { handle = item.handle, reason = $"Le tag « {attributeTag} » est absent." });
                     continue;
                 }
 
@@ -827,7 +1001,7 @@ public sealed class CadBlockOps
                 targetAttribute.TextString = prefix + sequenceValue + suffix;
                 updates.Add(new
                 {
-                    handle,
+                    handle = item.handle,
                     tag = targetAttribute.Tag ?? attributeTag,
                     text = targetAttribute.TextString ?? ""
                 });
@@ -836,6 +1010,311 @@ public sealed class CadBlockOps
             tr.Commit();
             doc.Editor.Regen();
             return new { success = true, updated = updates.Count, updates, skipped };
+        });
+    }
+
+    public Task<object> UpdateDynamicPropertiesAsync(JsonElement body)
+    {
+        var name = CadHelpers.GetString(body, "name").Trim();
+        var expectedDocument = CadHelpers.GetString(body, "expectedDocument").Trim();
+        if (string.IsNullOrEmpty(name))
+            throw new ApiException(400, "Nom de bloc manquant.");
+        if (!body.TryGetProperty("handles", out var handlesElement) || handlesElement.ValueKind != JsonValueKind.Array)
+            throw new ApiException(400, "Sélectionnez les occurrences à modifier.");
+        if (!body.TryGetProperty("updates", out var updatesElement) || updatesElement.ValueKind != JsonValueKind.Array || updatesElement.GetArrayLength() == 0)
+            throw new ApiException(400, "Indiquez au moins un paramètre dynamique à modifier.");
+
+        var seenHandles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var handles = handlesElement.EnumerateArray()
+            .Where(item => item.ValueKind == JsonValueKind.String)
+            .Select(item => item.GetString()?.Trim() ?? "")
+            .Where(handle => !string.IsNullOrEmpty(handle) && seenHandles.Add(handle))
+            .ToArray();
+        if (handles.Length == 0 || handles.Length > 5000)
+            throw new ApiException(400, "La sélection doit contenir entre 1 et 5 000 occurrences.");
+
+        var requestedUpdates = new List<(string propName, JsonElement value)>();
+        foreach (var item in updatesElement.EnumerateArray())
+        {
+            var propName = CadHelpers.GetString(item, "name").Trim();
+            if (string.IsNullOrEmpty(propName)) continue;
+            if (!item.TryGetProperty("value", out var valueEl)) continue;
+            requestedUpdates.Add((propName, valueEl.Clone()));
+        }
+        if (requestedUpdates.Count == 0)
+            throw new ApiException(400, "Aucun paramètre dynamique valide fourni.");
+
+        return _runtime.InvokeOnCadThreadAsync<object>(doc =>
+        {
+            CadHelpers.EnsureExpectedDocument(doc, expectedDocument, required: true);
+            var db = doc.Database;
+            using var tr = db.TransactionManager.StartTransaction();
+
+            var updatedInstances = new List<object>();
+            var skipped = new List<object>();
+            int propertiesUpdated = 0;
+
+            foreach (var handle in handles)
+            {
+                if (!CadHelpers.TryResolveHandle(db, handle, out var instanceId))
+                    throw new ApiException(404, $"L'occurrence {handle} n'existe plus. Actualisez la liste.");
+                if (tr.GetObject(instanceId, OpenMode.ForWrite) is not BlockReference br)
+                    throw new ApiException(409, $"L'entité {handle} n'est plus une insertion de bloc.");
+
+                var effectiveName = CadHelpers.GetEffectiveBlockName(br, tr, out _);
+                if (!string.Equals(effectiveName, name, StringComparison.Ordinal))
+                    throw new ApiException(409, $"L'occurrence {handle} ne correspond plus au type de bloc affiché.");
+                if (tr.GetObject(br.BlockTableRecord, OpenMode.ForRead) is BlockTableRecord definition
+                    && definition.IsFromExternalReference)
+                    throw new ApiException(409, "Les occurrences de XRef ne peuvent pas être modifiées.");
+
+                var propMap = new Dictionary<string, DynamicBlockReferenceProperty>(StringComparer.OrdinalIgnoreCase);
+                try
+                {
+                    foreach (DynamicBlockReferenceProperty prop in br.DynamicBlockReferencePropertyCollection)
+                    {
+                        var pName = prop.PropertyName ?? "";
+                        if (!string.IsNullOrEmpty(pName) && !propMap.ContainsKey(pName))
+                            propMap[pName] = prop;
+                    }
+                }
+                catch
+                {
+                    // Non-dynamic instance
+                }
+
+                int instanceApplied = 0;
+                foreach (var (propName, valueEl) in requestedUpdates)
+                {
+                    if (!propMap.TryGetValue(propName, out var prop))
+                    {
+                        skipped.Add(new { handle, reason = $"Paramètre dynamique « {propName} » absent." });
+                        continue;
+                    }
+                    if (prop.ReadOnly)
+                    {
+                        skipped.Add(new { handle, reason = $"Paramètre « {propName} » en lecture seule." });
+                        continue;
+                    }
+                    SetDynamicPropertyValue(prop, valueEl);
+                    instanceApplied++;
+                    propertiesUpdated++;
+                }
+
+                if (instanceApplied > 0)
+                {
+                    br.RecordGraphicsModified(true);
+                    updatedInstances.Add(BuildInstanceDto(br, tr));
+                }
+            }
+
+            tr.Commit();
+            doc.Editor.Regen();
+            return new
+            {
+                success = true,
+                updated = updatedInstances.Count,
+                propertiesUpdated,
+                skipped,
+                instances = updatedInstances
+            };
+        });
+    }
+
+    public Task<object> BatchImportBlockInstancesAsync(JsonElement body)
+    {
+        var name = CadHelpers.GetString(body, "name").Trim();
+        var expectedDocument = CadHelpers.GetString(body, "expectedDocument").Trim();
+        var applyGeometry = CadHelpers.GetBool(body, "applyGeometry", true);
+        var applyAttributes = CadHelpers.GetBool(body, "applyAttributes", true);
+        var applyDynamicProperties = CadHelpers.GetBool(body, "applyDynamicProperties", true);
+
+        if (string.IsNullOrEmpty(name))
+            throw new ApiException(400, "Nom de bloc manquant.");
+        if (!body.TryGetProperty("rows", out var rowsEl) || rowsEl.ValueKind != JsonValueKind.Array || rowsEl.GetArrayLength() == 0)
+            throw new ApiException(400, "Aucune ligne Excel à importer.");
+        if (rowsEl.GetArrayLength() > 5000)
+            throw new ApiException(400, "L'import groupé est limité à 5 000 occurrences par lot.");
+
+        var rowList = new List<JsonElement>();
+        foreach (var item in rowsEl.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.Object)
+                rowList.Add(item.Clone());
+        }
+        if (rowList.Count == 0)
+            throw new ApiException(400, "Aucune ligne valide détectée.");
+
+        return _runtime.InvokeOnCadThreadAsync<object>(doc =>
+        {
+            CadHelpers.EnsureExpectedDocument(doc, expectedDocument, required: true);
+            var db = doc.Database;
+            using var tr = db.TransactionManager.StartTransaction();
+            var layers = (LayerTable)tr.GetObject(db.LayerTableId, OpenMode.ForRead);
+
+            var updatedInstances = new List<object>();
+            var skipped = new List<object>();
+            int attributesUpdated = 0;
+            int dynamicPropsUpdated = 0;
+
+            foreach (var row in rowList)
+            {
+                var handle = CadHelpers.GetString(row, "handle").Trim();
+                if (string.IsNullOrEmpty(handle))
+                {
+                    skipped.Add(new { handle = "?", reason = "Handle manquant." });
+                    continue;
+                }
+                if (!CadHelpers.TryResolveHandle(db, handle, out var instanceId))
+                {
+                    skipped.Add(new { handle, reason = "Handle introuvable dans ce dessin." });
+                    continue;
+                }
+                if (tr.GetObject(instanceId, OpenMode.ForWrite) is not BlockReference br)
+                {
+                    skipped.Add(new { handle, reason = "L'entité n'est plus une insertion de bloc." });
+                    continue;
+                }
+
+                var effectiveName = CadHelpers.GetEffectiveBlockName(br, tr, out _);
+                if (!string.Equals(effectiveName, name, StringComparison.Ordinal))
+                {
+                    skipped.Add(new { handle, reason = $"Type différent (« {effectiveName} » au lieu de « {name} »)." });
+                    continue;
+                }
+                if (tr.GetObject(br.BlockTableRecord, OpenMode.ForRead) is BlockTableRecord definition
+                    && definition.IsFromExternalReference)
+                {
+                    skipped.Add(new { handle, reason = "Occurrence XRef en lecture seule." });
+                    continue;
+                }
+
+                bool modifiedThisRow = false;
+
+                if (applyGeometry)
+                {
+                    var layerName = CadHelpers.GetString(row, "layer").Trim();
+                    if (!string.IsNullOrEmpty(layerName) && !string.Equals(br.Layer, layerName, StringComparison.Ordinal))
+                    {
+                        if (!layers.Has(layerName))
+                            throw new ApiException(400, $"Le calque « {layerName} » (Handle {handle}) n'existe pas dans ce dessin.");
+                        br.Layer = layerName;
+                        modifiedThisRow = true;
+                    }
+
+                    var optX = GetOptionalFiniteDouble(row, "x");
+                    var optY = GetOptionalFiniteDouble(row, "y");
+                    var optZ = GetOptionalFiniteDouble(row, "z");
+                    var optRotDeg = GetOptionalFiniteDouble(row, "rotationDegrees");
+                    var optScaleX = GetOptionalFiniteDouble(row, "scaleX");
+                    var optScaleY = GetOptionalFiniteDouble(row, "scaleY");
+                    var optScaleZ = GetOptionalFiniteDouble(row, "scaleZ");
+
+                    if (new[] { optScaleX, optScaleY, optScaleZ }.Any(s => s.HasValue && Math.Abs(s.Value) < 1e-12))
+                        throw new ApiException(400, $"Les facteurs d'échelle doivent être non nuls (Handle {handle}).");
+
+                    var oldPosition = br.Position;
+                    var oldRotation = br.Rotation;
+                    var oldScale = br.ScaleFactors;
+                    var oldBlockTransform = br.BlockTransform;
+
+                    var newPos = new Point3d(optX ?? oldPosition.X, optY ?? oldPosition.Y, optZ ?? oldPosition.Z);
+                    var newRot = optRotDeg.HasValue ? optRotDeg.Value * Math.PI / 180.0 : oldRotation;
+                    var newScale = new Scale3d(optScaleX ?? oldScale.X, optScaleY ?? oldScale.Y, optScaleZ ?? oldScale.Z);
+
+                    bool transformChanged = oldPosition.DistanceTo(newPos) > 1e-9
+                        || Math.Abs(oldRotation - newRot) > 1e-12
+                        || Math.Abs(oldScale.X - newScale.X) > 1e-12
+                        || Math.Abs(oldScale.Y - newScale.Y) > 1e-12
+                        || Math.Abs(oldScale.Z - newScale.Z) > 1e-12;
+
+                    if (transformChanged)
+                    {
+                        br.Position = newPos;
+                        br.Rotation = newRot;
+                        br.ScaleFactors = newScale;
+                        TransformAttachedAttributes(tr, br, oldBlockTransform, oldScale);
+                        modifiedThisRow = true;
+                    }
+                }
+
+                if (applyAttributes && row.TryGetProperty("attributes", out var attrsEl) && attrsEl.ValueKind == JsonValueKind.Object)
+                {
+                    var attrMap = new Dictionary<string, AttributeReference>(StringComparer.OrdinalIgnoreCase);
+                    foreach (ObjectId attrId in br.AttributeCollection)
+                    {
+                        if (tr.GetObject(attrId, OpenMode.ForRead) is AttributeReference attr && !string.IsNullOrEmpty(attr.Tag))
+                            attrMap[attr.Tag] = attr;
+                    }
+
+                    foreach (var prop in attrsEl.EnumerateObject())
+                    {
+                        if (!attrMap.TryGetValue(prop.Name, out var attr)) continue;
+                        var nextText = prop.Value.ValueKind switch
+                        {
+                            JsonValueKind.String => prop.Value.GetString() ?? "",
+                            JsonValueKind.Null => "",
+                            _ => prop.Value.GetRawText()
+                        };
+                        if (!string.Equals(attr.TextString ?? "", nextText, StringComparison.Ordinal))
+                        {
+                            attr.UpgradeOpen();
+                            attr.TextString = nextText;
+                            attributesUpdated++;
+                            modifiedThisRow = true;
+                        }
+                    }
+                }
+
+                if (applyDynamicProperties && row.TryGetProperty("dynamicProperties", out var dynEl) && dynEl.ValueKind == JsonValueKind.Object)
+                {
+                    var propMap = new Dictionary<string, DynamicBlockReferenceProperty>(StringComparer.OrdinalIgnoreCase);
+                    try
+                    {
+                        foreach (DynamicBlockReferenceProperty p in br.DynamicBlockReferencePropertyCollection)
+                        {
+                            var pName = p.PropertyName ?? "";
+                            if (!string.IsNullOrEmpty(pName) && !propMap.ContainsKey(pName))
+                                propMap[pName] = p;
+                        }
+                    }
+                    catch
+                    {
+                    }
+
+                    bool anyDynChanged = false;
+                    foreach (var kv in dynEl.EnumerateObject())
+                    {
+                        if (!propMap.TryGetValue(kv.Name, out var dynProp) || dynProp.ReadOnly) continue;
+                        var currentFormatted = FormatDynamicValue(dynProp.Value, dynProp.UnitsType.ToString());
+                        var incomingText = ExtractJsonScalarText(kv.Value);
+                        if (!string.Equals(currentFormatted ?? "", incomingText, StringComparison.Ordinal))
+                        {
+                            SetDynamicPropertyValue(dynProp, kv.Value);
+                            dynamicPropsUpdated++;
+                            anyDynChanged = true;
+                            modifiedThisRow = true;
+                        }
+                    }
+                    if (anyDynChanged)
+                        br.RecordGraphicsModified(true);
+                }
+
+                if (modifiedThisRow)
+                    updatedInstances.Add(BuildInstanceDto(br, tr));
+            }
+
+            tr.Commit();
+            doc.Editor.Regen();
+            return new
+            {
+                success = true,
+                updated = updatedInstances.Count,
+                attributesUpdated,
+                dynamicPropsUpdated,
+                skipped,
+                instances = updatedInstances
+            };
         });
     }
 
@@ -965,10 +1444,292 @@ public sealed class CadBlockOps
     {
         if (!body.TryGetProperty(key, out var element))
             return null;
+        if (element.ValueKind == JsonValueKind.Null)
+            return null;
+        if (element.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(element.GetString()))
+            return null;
         var value = CadHelpers.GetDouble(body, key, double.NaN);
         if (!double.IsFinite(value))
             throw new ApiException(400, $"La valeur « {key} » doit être un nombre fini.");
         return value;
+    }
+
+    private static object BuildInstanceDto(BlockReference br, Transaction tr, string? rawNameOverride = null)
+    {
+        string raw = rawNameOverride ?? "";
+        if (string.IsNullOrEmpty(raw))
+            CadHelpers.GetEffectiveBlockName(br, tr, out raw);
+
+        return new
+        {
+            handle = br.Handle.ToString(),
+            x = br.Position.X,
+            y = br.Position.Y,
+            z = br.Position.Z,
+            layer = br.Layer ?? "",
+            scaleX = br.ScaleFactors.X,
+            scaleY = br.ScaleFactors.Y,
+            scaleZ = br.ScaleFactors.Z,
+            rotation = br.Rotation,
+            dynamicName = raw.StartsWith("*U", StringComparison.Ordinal) ? raw : "",
+            attributes = ReadBlockAttributes(br, tr),
+            dynamicProperties = ReadDynamicProperties(br)
+        };
+    }
+
+    private static List<Dictionary<string, object?>> ReadDynamicProperties(BlockReference br)
+    {
+        var list = new List<Dictionary<string, object?>>();
+        try
+        {
+            foreach (DynamicBlockReferenceProperty prop in br.DynamicBlockReferencePropertyCollection)
+            {
+                var unitsType = prop.UnitsType.ToString();
+                var formatted = FormatDynamicValue(prop.Value, unitsType);
+                var allowed = new List<string>();
+                try
+                {
+                    var allowedRaw = prop.GetAllowedValues();
+                    if (allowedRaw != null)
+                    {
+                        foreach (var item in allowedRaw)
+                        {
+                            var text = FormatDynamicValue(item, unitsType);
+                            if (text != null && !allowed.Contains(text, StringComparer.Ordinal))
+                                allowed.Add(text);
+                        }
+                    }
+                }
+                catch
+                {
+                }
+
+                list.Add(new Dictionary<string, object?>
+                {
+                    ["name"] = prop.PropertyName ?? "",
+                    ["value"] = formatted,
+                    ["unitsType"] = unitsType,
+                    ["description"] = prop.Description ?? "",
+                    ["readOnly"] = prop.ReadOnly,
+                    ["show"] = prop.Show,
+                    ["allowedValues"] = allowed
+                });
+            }
+        }
+        catch
+        {
+            // Non-dynamic block
+        }
+        return list;
+    }
+
+    private static string? FormatDynamicValue(object? rawValue, string unitsType)
+    {
+        if (rawValue == null) return null;
+        if (rawValue is double d)
+        {
+            if (string.Equals(unitsType, "Angular", StringComparison.OrdinalIgnoreCase))
+                d = Math.Round(d * 180.0 / Math.PI, 6);
+            else
+                d = Math.Round(d, 6);
+            return d.ToString("0.######", CultureInfo.InvariantCulture);
+        }
+        if (rawValue is float f)
+        {
+            double df = f;
+            if (string.Equals(unitsType, "Angular", StringComparison.OrdinalIgnoreCase))
+                df = Math.Round(df * 180.0 / Math.PI, 6);
+            return df.ToString("0.######", CultureInfo.InvariantCulture);
+        }
+        if (rawValue is IFormattable formattable)
+            return formattable.ToString(null, CultureInfo.InvariantCulture);
+        return rawValue.ToString();
+    }
+
+    private static string ExtractJsonScalarText(JsonElement el) => el.ValueKind switch
+    {
+        JsonValueKind.String => el.GetString() ?? "",
+        JsonValueKind.Number => el.GetRawText(),
+        JsonValueKind.True => "1",
+        JsonValueKind.False => "0",
+        JsonValueKind.Null => "",
+        _ => el.GetRawText()
+    };
+
+    private static void SetDynamicPropertyValue(DynamicBlockReferenceProperty prop, JsonElement valueEl)
+    {
+        var unitsType = prop.UnitsType.ToString();
+        var isAngular = string.Equals(unitsType, "Angular", StringComparison.OrdinalIgnoreCase);
+        var incomingText = ExtractJsonScalarText(valueEl).Trim();
+
+        object?[]? allowed = null;
+        try
+        {
+            allowed = prop.GetAllowedValues();
+        }
+        catch
+        {
+        }
+
+        if (allowed is { Length: > 0 })
+        {
+            foreach (var candidate in allowed)
+            {
+                var candidateText = FormatDynamicValue(candidate, unitsType) ?? "";
+                if (string.Equals(candidateText, incomingText, StringComparison.OrdinalIgnoreCase))
+                {
+                    prop.Value = candidate;
+                    return;
+                }
+                if (double.TryParse(incomingText.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsedNum)
+                    && double.TryParse(candidateText, NumberStyles.Float, CultureInfo.InvariantCulture, out var candNum)
+                    && Math.Abs(parsedNum - candNum) < 1e-5)
+                {
+                    prop.Value = candidate;
+                    return;
+                }
+            }
+
+            var validList = allowed.Select(a => FormatDynamicValue(a, unitsType) ?? "").Where(s => s.Length > 0);
+            throw new ApiException(400, $"Valeur « {incomingText} » non autorisée pour « {prop.PropertyName} ». Autorisées : {string.Join(", ", validList)}");
+        }
+
+        var currentType = prop.Value?.GetType();
+        if (currentType == typeof(double) || currentType == typeof(float)
+            || isAngular
+            || string.Equals(unitsType, "Distance", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(unitsType, "Area", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!double.TryParse(incomingText.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var num) || !double.IsFinite(num))
+                throw new ApiException(400, $"La valeur de « {prop.PropertyName} » doit être un nombre valide.");
+            if (isAngular)
+                num = num * Math.PI / 180.0;
+            prop.Value = currentType == typeof(float) ? (float)num : num;
+            return;
+        }
+
+        if (currentType == typeof(short))
+        {
+            if (!short.TryParse(incomingText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var sVal))
+                throw new ApiException(400, $"La valeur de « {prop.PropertyName} » doit être un entier.");
+            prop.Value = sVal;
+            return;
+        }
+
+        if (currentType == typeof(int))
+        {
+            if (!int.TryParse(incomingText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var iVal))
+                throw new ApiException(400, $"La valeur de « {prop.PropertyName} » doit être un entier.");
+            prop.Value = iVal;
+            return;
+        }
+
+        if (currentType == typeof(bool))
+        {
+            bool bVal = incomingText.Equals("true", StringComparison.OrdinalIgnoreCase) || incomingText == "1";
+            prop.Value = bVal;
+            return;
+        }
+
+        prop.Value = incomingText;
+    }
+
+    private static (double dist, double offset) MeasureAlongCurve(Curve curve, Point3d point)
+    {
+        var closest = curve.GetClosestPointTo(point, false);
+        double dist;
+        try
+        {
+            dist = curve.GetDistAtPoint(closest);
+        }
+        catch
+        {
+            try
+            {
+                dist = curve.GetParameterAtPoint(closest);
+            }
+            catch
+            {
+                dist = curve.StartPoint.DistanceTo(closest);
+            }
+        }
+        return (dist, point.DistanceTo(closest));
+    }
+
+    private static List<(string handle, BlockReference br, double x, double y, double curveDist)> OrderInstancesSpatially(
+        List<(string handle, BlockReference br, double x, double y, double curveDist)> items,
+        string sortMode,
+        double tolerance,
+        bool reverseOrder)
+    {
+        List<(string handle, BlockReference br, double x, double y, double curveDist)> ordered;
+        switch (sortMode)
+        {
+            case "polyline":
+                ordered = items
+                    .OrderBy(i => i.curveDist)
+                    .ThenBy(i => i.handle, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                break;
+
+            case "left_right_top_bottom":
+            case "serpentine_lr":
+            {
+                bool serpentine = sortMode == "serpentine_lr";
+                var byY = items.OrderByDescending(i => i.y).ThenBy(i => i.x).ToList();
+                ordered = new List<(string handle, BlockReference br, double x, double y, double curveDist)>(items.Count);
+                var rows = new List<List<(string handle, BlockReference br, double x, double y, double curveDist)>>();
+                foreach (var item in byY)
+                {
+                    if (rows.Count == 0 || Math.Abs(rows[^1][0].y - item.y) > tolerance)
+                        rows.Add(new List<(string, BlockReference, double, double, double)> { item });
+                    else
+                        rows[^1].Add(item);
+                }
+                for (int r = 0; r < rows.Count; r++)
+                {
+                    var row = rows[r];
+                    var sortedRow = (serpentine && r % 2 == 1)
+                        ? row.OrderByDescending(i => i.x).ThenByDescending(i => i.y)
+                        : row.OrderBy(i => i.x).ThenByDescending(i => i.y);
+                    ordered.AddRange(sortedRow);
+                }
+                break;
+            }
+
+            case "top_bottom_left_right":
+            case "serpentine_tb":
+            {
+                bool serpentine = sortMode == "serpentine_tb";
+                var byX = items.OrderBy(i => i.x).ThenByDescending(i => i.y).ToList();
+                ordered = new List<(string handle, BlockReference br, double x, double y, double curveDist)>(items.Count);
+                var cols = new List<List<(string handle, BlockReference br, double x, double y, double curveDist)>>();
+                foreach (var item in byX)
+                {
+                    if (cols.Count == 0 || Math.Abs(cols[^1][0].x - item.x) > tolerance)
+                        cols.Add(new List<(string, BlockReference, double, double, double)> { item });
+                    else
+                        cols[^1].Add(item);
+                }
+                for (int c = 0; c < cols.Count; c++)
+                {
+                    var col = cols[c];
+                    var sortedCol = (serpentine && c % 2 == 1)
+                        ? col.OrderBy(i => i.y).ThenBy(i => i.x)
+                        : col.OrderByDescending(i => i.y).ThenBy(i => i.x);
+                    ordered.AddRange(sortedCol);
+                }
+                break;
+            }
+
+            default:
+                ordered = new List<(string handle, BlockReference br, double x, double y, double curveDist)>(items);
+                break;
+        }
+
+        if (reverseOrder)
+            ordered.Reverse();
+        return ordered;
     }
 
     private static List<object> ReadBlockAttributes(BlockReference blockReference, Transaction tr)

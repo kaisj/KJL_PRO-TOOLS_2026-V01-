@@ -29,6 +29,7 @@ public sealed class PluginEntry : IExtensionApplication
     private CadBlockOps? _blockOps;
     private CadColorizerOps? _colorizerOps;
     private CadBlockLabelOps? _blockLabelOps;
+    private CadTakeoffOps? _takeoffOps;
 
     public void Initialize()
     {
@@ -46,6 +47,8 @@ public sealed class PluginEntry : IExtensionApplication
             _colorizerOps = new CadColorizerOps(Runtime);
             _blockLabelOps = new CadBlockLabelOps(Runtime);
             _blockLabelOps.AttachFollowEvents();
+            _takeoffOps = new CadTakeoffOps(Runtime);
+            _takeoffOps.AttachEvents();
 
             _cts = new CancellationTokenSource();
             _listener = new HttpListener();
@@ -70,6 +73,7 @@ public sealed class PluginEntry : IExtensionApplication
             _listener?.Stop();
             _listener?.Close();
             _blockLabelOps?.DetachFollowEvents();
+            _takeoffOps?.DetachEvents();
             Runtime?.DetachEvents();
         }
         catch
@@ -146,12 +150,22 @@ public sealed class PluginEntry : IExtensionApplication
                 "/cad/apply_layers" => await _docOps!.ApplyLayersAsync(body),
                 "/cad/select_polyline" => await _docOps!.SelectPolylineAsync(),
                 "/cad/check_polyline_modified" => await _docOps!.CheckPolylineModifiedAsync(),
+                "/cad/get_tracked_polyline" => await _docOps!.GetTrackedPolylineAsync(body),
+                "/cad/zoom_polyline" => await _docOps!.ZoomPolylineAsync(body),
+                "/cad/reverse_polyline" => await _docOps!.ReversePolylineAsync(body),
+                "/cad/draw_polyline" => await _docOps!.DrawPolylineAsync(body),
                 "/cad/check_objects" => await _docOps!.CheckObjectsAsync(),
                 "/cad/delete_objects" => await _docOps!.DeleteObjectsAsync(body),
                 "/cad/insert_cad_block" => await _docOps!.InsertCadBlockAsync(body),
                 "/cad/insert_entities_with_handles" => await _docOps!.InsertEntitiesWithHandlesAsync(body),
                 "/cad/update_entities_live" => await _docOps!.UpdateEntitiesLiveAsync(body),
                 "/cad/create_cad_table" => await _docOps!.CreateCadTableAsync(body),
+                "/cad/create_implantation_table" => await _docOps!.CreateImplantationTableAsync(body),
+                "/cad/distribute_blocks_polyline" => await _docOps!.DistributeBlocksOnPolylineAsync(body),
+                "/cad/get_layer_takeoff" => await _takeoffOps!.GetLayerTakeoffAsync(body),
+                "/cad/place_takeoff_mleader" => await _takeoffOps!.PlaceTakeoffMLeaderAsync(body),
+                "/cad/sync_takeoff_mleaders" => await _takeoffOps!.SyncTakeoffMLeadersAsync(body),
+                "/cad/delete_takeoff_mleaders" => await _takeoffOps!.DeleteTakeoffMLeadersAsync(body),
                 "/cad/get_drawing_stats" => await _docOps!.GetDrawingStatsAsync(),
                 "/cad/get_asset_geometry" => await _docOps!.GetAssetGeometryAsync(body),
                 "/cad/run_version_audit" => await _docOps!.RunVersionAuditAsync(),
@@ -175,7 +189,11 @@ public sealed class PluginEntry : IExtensionApplication
                 "/cad/update_block_instance" => await _blockOps!.UpdateBlockInstanceAsync(body),
                 "/cad/update_block_instances" => await _blockOps!.UpdateBlockInstancesAsync(body),
                 "/cad/renumber_block_attributes" => await _blockOps!.RenumberBlockAttributesAsync(body),
+                "/cad/pick_renumber_polyline" => await _blockOps!.PickRenumberPolylineAsync(),
+                "/cad/sort_instances_along_polyline" => await _blockOps!.SortInstancesAlongPolylineAsync(body),
                 "/cad/realign_block_attributes" => await _blockOps!.RealignBlockAttributesAsync(body),
+                "/cad/update_dynamic_properties" => await _blockOps!.UpdateDynamicPropertiesAsync(body),
+                "/cad/batch_import_block_instances" => await _blockOps!.BatchImportBlockInstancesAsync(body),
                 "/cad/color_block_instance" => await _blockOps!.ColorBlockInstanceAsync(body),
                 "/cad/highlight_blocks" => await _blockOps!.HighlightBlocksAsync(body),
                 "/cad/clear_block_highlights" => await _blockOps!.ClearBlockHighlightsAsync(body),

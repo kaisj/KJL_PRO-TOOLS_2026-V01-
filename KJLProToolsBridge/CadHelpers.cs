@@ -1,0 +1,327 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Autodesk.AutoCAD.ApplicationServices;
+using Autodesk.AutoCAD.DatabaseServices;
+using AcadApp = Autodesk.AutoCAD.ApplicationServices.Core.Application;
+
+namespace KJLProToolsBridge;
+
+public static class CadHelpers
+{
+    private const string LibraryVersionRecordName = "KJL_PRO_LIBRARY_VERSION";
+    public const string HighlightLayer = "KJL_BLOCK_HIGHLIGHT";
+    public const string HighlightAppId = "KJL_BLOCK_HIGHLIGHT";
+    public const string HighlightXDataMarker = "KJL_BLOCK_HIGHLIGHT_V1";
+    public static readonly short[] HighlightColors = { 1, 3, 5, 2, 6, 4, 8, 30, 140, 210, 50, 20 };
+
+    public static string GetEffectiveBlockName(BlockReference br, Transaction tr, out string rawName)
+    {
+        rawName = br.Name ?? "";
+        try
+        {
+            if (br.IsDynamicBlock && !br.DynamicBlockTableRecord.IsNull)
+            {
+                if (tr.GetObject(br.DynamicBlockTableRecord, OpenMode.ForRead) is BlockTableRecord dynBtr)
+                {
+                    if (!string.IsNullOrEmpty(dynBtr.Name))
+                        return dynBtr.Name;
+                }
+            }
+            if (!br.BlockTableRecord.IsNull)
+            {
+                if (tr.GetObject(br.BlockTableRecord, OpenMode.ForRead) is BlockTableRecord btr)
+                {
+                    if (!string.IsNullOrEmpty(btr.Name))
+                        rawName = btr.Name;
+                }
+            }
+        }
+        catch
+        {
+            // Fallback to rawName
+        }
+        return rawName;
+    }
+
+    public static List<ObjectId> GetAllLayoutBlockIds(Database db, Transaction tr)
+    {
+        var ids = new List<ObjectId>();
+        if (tr.GetObject(db.BlockTableId, OpenMode.ForRead) is not BlockTable bt)
+            return ids;
+
+        foreach (ObjectId btrId in bt)
+        {
+            if (tr.GetObject(btrId, OpenMode.ForRead) is BlockTableRecord btr && btr.IsLayout)
+            {
+                ids.Add(btrId);
+            }
+        }
+        return ids;
+    }
+
+    public static bool TryResolveHandle(Database db, string handleStr, out ObjectId objectId)
+    {
+        objectId = ObjectId.Null;
+        if (string.IsNullOrWhiteSpace(handleStr)) return false;
+        if (!long.TryParse(handleStr.Trim(), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out long val))
+            return false;
+        return db.TryGetObjectId(new Handle(val), out objectId) && !objectId.IsNull && !objectId.IsErased;
+    }
+
+    public static void EnsureExpectedDocument(Document doc, string expectedDocument, bool required = false)
+    {
+        if (string.IsNullOrWhiteSpace(expectedDocument))
+        {
+            if (required)
+                throw new ApiException(400, "Le dessin cible est manquant. Actualisez le Block Manager.");
+            return;
+        }
+
+        var actualPath = doc.Database.Filename;
+        var hasExpectedPath = Path.IsPathRooted(expectedDocument)
+            || expectedDocument.Contains(Path.DirectorySeparatorChar)
+            || expectedDocument.Contains(Path.AltDirectorySeparatorChar);
+        var matches = hasExpectedPath
+            ? NormalizePathKey(actualPath).Equals(
+                NormalizePathKey(expectedDocument), StringComparison.OrdinalIgnoreCase)
+            : Path.GetFileName(doc.Name).Equals(
+                Path.GetFileName(expectedDocument), StringComparison.OrdinalIgnoreCase);
+        if (!matches)
+            throw new ApiException(409, "Le dessin actif a changé. Sélectionnez de nouveau le bloc cible.");
+    }
+
+    public static string ComputeLibraryVersion(string path)
+    {
+        using var stream = File.OpenRead(path);
+        return Convert.ToHexString(SHA256.HashData(stream))[..12];
+    }
+
+    public static void SetLibraryVersion(BlockTableRecord block, Transaction tr, string path)
+    {
+        block.UpgradeOpen();
+        if (block.ExtensionDictionary.IsNull)
+            block.CreateExtensionDictionary();
+
+        var dictionary = (DBDictionary)tr.GetObject(block.ExtensionDictionary, OpenMode.ForWrite);
+        Xrecord record;
+        if (dictionary.Contains(LibraryVersionRecordName))
+        {
+            record = (Xrecord)tr.GetObject(dictionary.GetAt(LibraryVersionRecordName), OpenMode.ForWrite);
+        }
+        else
+        {
+            record = new Xrecord();
+            dictionary.SetAt(LibraryVersionRecordName, record);
+            tr.AddNewlyCreatedDBObject(record, true);
+        }
+
+        record.Data = new ResultBuffer(new TypedValue((int)DxfCode.Text, ComputeLibraryVersion(path)));
+    }
+
+    public static string GetLibraryVersion(BlockTableRecord block, Transaction tr)
+    {
+        if (block.ExtensionDictionary.IsNull)
+            return "";
+
+        var dictionary = (DBDictionary)tr.GetObject(block.ExtensionDictionary, OpenMode.ForRead);
+        if (!dictionary.Contains(LibraryVersionRecordName))
+            return "";
+
+        var record = (Xrecord)tr.GetObject(dictionary.GetAt(LibraryVersionRecordName), OpenMode.ForRead);
+        using var data = record.Data;
+        var values = data?.AsArray();
+        return values is { Length: > 0 }
+            ? Convert.ToString(values[0].Value, CultureInfo.InvariantCulture) ?? ""
+            : "";
+    }
+
+    public static string NormalizePathKey(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return "";
+        try
+        {
+            return Path.GetFullPath(path.Trim()).TrimEnd('\\', '/').ToLowerInvariant();
+        }
+        catch
+        {
+            return path.Trim().Replace('/', '\\').ToLowerInvariant();
+        }
+    }
+
+    public static string GetString(JsonElement obj, string key, string fallback = "")
+    {
+        if (obj.ValueKind != JsonValueKind.Object) return fallback;
+        if (!obj.TryGetProperty(key, out var prop)) return fallback;
+        return prop.ValueKind switch
+        {
+            JsonValueKind.String => prop.GetString() ?? fallback,
+            JsonValueKind.Number => prop.GetRawText(),
+            JsonValueKind.True => "true",
+            JsonValueKind.False => "false",
+            _ => fallback
+        };
+    }
+
+    public static double GetDouble(JsonElement obj, string key, double fallback = 0.0)
+    {
+        if (obj.ValueKind != JsonValueKind.Object) return fallback;
+        if (!obj.TryGetProperty(key, out var prop)) return fallback;
+        if (prop.ValueKind == JsonValueKind.Number && prop.TryGetDouble(out double val)) return val;
+        if (prop.ValueKind == JsonValueKind.String && double.TryParse(prop.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed))
+            return parsed;
+        return fallback;
+    }
+
+    public static int GetInt(JsonElement obj, string key, int fallback = 0)
+    {
+        if (obj.ValueKind != JsonValueKind.Object) return fallback;
+        if (!obj.TryGetProperty(key, out var prop)) return fallback;
+        if (prop.ValueKind == JsonValueKind.Number && prop.TryGetInt32(out int val)) return val;
+        if (prop.ValueKind == JsonValueKind.String && int.TryParse(prop.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed))
+            return parsed;
+        return fallback;
+    }
+
+    public static bool GetBool(JsonElement obj, string key, bool fallback = false)
+    {
+        if (obj.ValueKind != JsonValueKind.Object) return fallback;
+        if (!obj.TryGetProperty(key, out var prop)) return fallback;
+        return prop.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            JsonValueKind.String => bool.TryParse(prop.GetString(), out var b) ? b : fallback,
+            _ => fallback
+        };
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll")]
+    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    private static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetFocus(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(
+        IntPtr hWnd,
+        IntPtr hWndInsertAfter,
+        int X,
+        int Y,
+        int cx,
+        int cy,
+        uint uFlags);
+
+    private const int SW_RESTORE = 9;
+    private const int SW_MAXIMIZE = 3;
+    private static readonly IntPtr HWND_TOPMOST = new(-1);
+    private static readonly IntPtr HWND_NOTOPMOST = new(-2);
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_SHOWWINDOW = 0x0040;
+
+    /// <summary>
+    /// Restores AutoCAD if minimized, maximizes it to full screen, and forces it
+    /// to the foreground ahead of browser/IDE windows on AutoCAD's UI thread.
+    /// </summary>
+    public static void BringAutoCADToFrontMaximized()
+    {
+        try
+        {
+            IntPtr hwnd = IntPtr.Zero;
+            try
+            {
+                hwnd = AcadApp.MainWindow?.Handle ?? IntPtr.Zero;
+            }
+            catch
+            {
+                hwnd = IntPtr.Zero;
+            }
+
+            if (hwnd == IntPtr.Zero)
+                hwnd = Process.GetCurrentProcess().MainWindowHandle;
+
+            if (hwnd == IntPtr.Zero) return;
+
+            IntPtr fgHwnd = GetForegroundWindow();
+            uint currentThread = GetCurrentThreadId();
+            uint fgThread = fgHwnd != IntPtr.Zero ? GetWindowThreadProcessId(fgHwnd, out _) : 0;
+            uint targetThread = GetWindowThreadProcessId(hwnd, out _);
+
+            bool fgAttached = false;
+            bool targetAttached = false;
+            try
+            {
+                if (fgThread != 0 && fgThread != currentThread)
+                    fgAttached = AttachThreadInput(currentThread, fgThread, true);
+                if (targetThread != 0 && targetThread != currentThread && targetThread != fgThread)
+                    targetAttached = AttachThreadInput(currentThread, targetThread, true);
+
+                if (IsIconic(hwnd))
+                    ShowWindow(hwnd, SW_RESTORE);
+
+                ShowWindow(hwnd, SW_MAXIMIZE);
+                BringWindowToTop(hwnd);
+                SetForegroundWindow(hwnd);
+
+                if (GetForegroundWindow() != hwnd)
+                {
+                    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                    SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                    SwitchToThisWindow(hwnd, true);
+                    ShowWindow(hwnd, SW_MAXIMIZE);
+                    SetForegroundWindow(hwnd);
+                }
+
+                SetFocus(hwnd);
+            }
+            finally
+            {
+                if (targetAttached)
+                    AttachThreadInput(currentThread, targetThread, false);
+                if (fgAttached)
+                    AttachThreadInput(currentThread, fgThread, false);
+            }
+
+            try
+            {
+                AcadApp.MainWindow?.Focus();
+            }
+            catch
+            {
+                // Ignore transient main window focus errors
+            }
+        }
+        catch
+        {
+            // Never abort a CAD command due to focus management
+        }
+    }
+}
