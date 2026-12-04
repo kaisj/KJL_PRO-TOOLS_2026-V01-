@@ -292,7 +292,8 @@ public sealed class CadBlockOps
                         scaleZ = br.ScaleFactors.Z,
                         rotation = br.Rotation,
                         dynamicName = raw.StartsWith("*U", StringComparison.Ordinal) ? raw : "",
-                        attributes = ReadBlockAttributes(br, tr)
+                        attributes = ReadBlockAttributes(br, tr),
+                        dynamicProperties = ReadDynamicBlockProperties(br)
                     });
                 }
             }
@@ -301,21 +302,7 @@ public sealed class CadBlockOps
             {
                 attributes.AddRange(ReadBlockAttributes(firstRef, tr));
 
-                try
-                {
-                    foreach (DynamicBlockReferenceProperty prop in firstRef.DynamicBlockReferencePropertyCollection)
-                    {
-                        properties.Add(new
-                        {
-                            name = prop.PropertyName ?? "",
-                            value = prop.Value?.ToString()
-                        });
-                    }
-                }
-                catch
-                {
-                    // Non-dynamic block
-                }
+                properties.AddRange(ReadDynamicBlockProperties(firstRef));
             }
 
             if (definition == null && matched == 0)
@@ -830,6 +817,212 @@ public sealed class CadBlockOps
                     handle,
                     tag = targetAttribute.Tag ?? attributeTag,
                     text = targetAttribute.TextString ?? ""
+                });
+            }
+
+            public Task<object> UpdateBlockAttributesAsync(JsonElement body)
+            {
+                var name = CadHelpers.GetString(body, "name").Trim();
+                var expectedDocument = CadHelpers.GetString(body, "expectedDocument").Trim();
+                if (string.IsNullOrEmpty(name))
+                    throw new ApiException(400, "Nom de bloc manquant.");
+                if (!body.TryGetProperty("updates", out var updatesElement) || updatesElement.ValueKind != JsonValueKind.Array)
+                    throw new ApiException(400, "Aucune mise à jour d'attribut fournie.");
+
+                var requested = updatesElement.EnumerateArray()
+                    .Where(item => item.ValueKind == JsonValueKind.Object)
+                    .Select(item => new
+                    {
+                        Handle = CadHelpers.GetString(item, "handle").Trim(),
+                        Tag = CadHelpers.GetString(item, "tag").Trim(),
+                        Text = CadHelpers.GetString(item, "text")
+                    })
+                    .ToArray();
+                if (requested.Length == 0 || requested.Length > 25000)
+                    throw new ApiException(400, "L'import doit contenir entre 1 et 25 000 cellules d'attribut.");
+                if (requested.Any(item => string.IsNullOrEmpty(item.Handle) || string.IsNullOrEmpty(item.Tag)))
+                    throw new ApiException(400, "Chaque valeur importée doit contenir un Handle et un tag.");
+                if (requested.Select(item => $"{item.Handle}\0{item.Tag}").Distinct(StringComparer.OrdinalIgnoreCase).Count() != requested.Length)
+                    throw new ApiException(400, "Le fichier contient plusieurs valeurs pour le même Handle et le même tag.");
+
+                return _runtime.InvokeOnCadThreadAsync<object>(doc =>
+                {
+                    CadHelpers.EnsureExpectedDocument(doc, expectedDocument, required: true);
+                    var db = doc.Database;
+                    using var tr = db.TransactionManager.StartTransaction();
+                    var updates = new List<object>();
+                    var skipped = new List<object>();
+
+                    foreach (var item in requested)
+                    {
+                        if (!CadHelpers.TryResolveHandle(db, item.Handle, out var instanceId))
+                            throw new ApiException(404, $"L'occurrence {item.Handle} n'existe plus. Vérifiez le dessin source.");
+                        if (tr.GetObject(instanceId, OpenMode.ForRead) is not BlockReference blockReference)
+                            throw new ApiException(409, $"L'entité {item.Handle} n'est plus une insertion de bloc.");
+                        if (!string.Equals(CadHelpers.GetEffectiveBlockName(blockReference, tr, out _), name, StringComparison.Ordinal))
+                            throw new ApiException(409, $"L'occurrence {item.Handle} n'appartient pas au bloc « {name} ».");
+                        if (tr.GetObject(blockReference.BlockTableRecord, OpenMode.ForRead) is BlockTableRecord definition
+                            && definition.IsFromExternalReference)
+                            throw new ApiException(409, "Les attributs des occurrences de XRef ne peuvent pas être modifiés.");
+
+                        ObjectId attributeId = ObjectId.Null;
+                        foreach (ObjectId candidateId in blockReference.AttributeCollection)
+                        {
+                            if (tr.GetObject(candidateId, OpenMode.ForRead) is AttributeReference candidate
+                                && string.Equals(candidate.Tag, item.Tag, StringComparison.OrdinalIgnoreCase))
+                            {
+                                attributeId = candidateId;
+                                break;
+                            }
+                        }
+
+                        if (attributeId.IsNull)
+                        {
+                            skipped.Add(new { handle = item.Handle, tag = item.Tag, reason = "Tag d'attribut absent." });
+                            continue;
+                        }
+
+                        var attribute = (AttributeReference)tr.GetObject(attributeId, OpenMode.ForWrite);
+                        attribute.TextString = item.Text;
+                        updates.Add(new { handle = item.Handle, tag = attribute.Tag ?? item.Tag, text = attribute.TextString ?? "" });
+                    }
+
+                    tr.Commit();
+                    doc.Editor.Regen();
+                    return new { success = true, updated = updates.Count, updates, skipped };
+                });
+            }
+
+            public Task<object> UpdateDynamicBlockPropertiesAsync(JsonElement body)
+            {
+                var name = CadHelpers.GetString(body, "name").Trim();
+                var expectedDocument = CadHelpers.GetString(body, "expectedDocument").Trim();
+                var propertyName = CadHelpers.GetString(body, "propertyName").Trim();
+                var value = CadHelpers.GetString(body, "value");
+                if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(propertyName))
+                    throw new ApiException(400, "Le bloc et la propriété dynamique sont requis.");
+                if (!body.TryGetProperty("handles", out var handlesElement) || handlesElement.ValueKind != JsonValueKind.Array)
+                    throw new ApiException(400, "Sélectionnez les occurrences à modifier.");
+
+                var handles = handlesElement.EnumerateArray()
+                    .Where(item => item.ValueKind == JsonValueKind.String)
+                    .Select(item => item.GetString()?.Trim() ?? "")
+                    .Where(handle => !string.IsNullOrEmpty(handle))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                if (handles.Length == 0 || handles.Length > 5000)
+                    throw new ApiException(400, "La sélection doit contenir entre 1 et 5 000 occurrences.");
+
+                return _runtime.InvokeOnCadThreadAsync<object>(doc =>
+                {
+                    CadHelpers.EnsureExpectedDocument(doc, expectedDocument, required: true);
+                    var db = doc.Database;
+                    using var tr = db.TransactionManager.StartTransaction();
+                    var updates = new List<object>();
+                    var skipped = new List<object>();
+
+                    foreach (var handle in handles)
+                    {
+                        if (!CadHelpers.TryResolveHandle(db, handle, out var instanceId))
+                            throw new ApiException(404, $"L'occurrence {handle} n'existe plus. Actualisez la liste.");
+                        if (tr.GetObject(instanceId, OpenMode.ForRead) is not BlockReference blockReference)
+                            throw new ApiException(409, $"L'entité {handle} n'est plus une insertion de bloc.");
+                        if (!string.Equals(CadHelpers.GetEffectiveBlockName(blockReference, tr, out _), name, StringComparison.Ordinal))
+                            throw new ApiException(409, $"L'occurrence {handle} ne correspond plus au bloc affiché.");
+                        if (!blockReference.IsDynamicBlock)
+                        {
+                            skipped.Add(new { handle, reason = "L'occurrence n'est pas dynamique." });
+                            continue;
+                        }
+
+                        DynamicBlockReferenceProperty? target = null;
+                        foreach (DynamicBlockReferenceProperty property in blockReference.DynamicBlockReferencePropertyCollection)
+                        {
+                            if (string.Equals(property.PropertyName, propertyName, StringComparison.OrdinalIgnoreCase))
+                            {
+                                target = property;
+                                break;
+                            }
+                        }
+                        if (target == null)
+                        {
+                            skipped.Add(new { handle, reason = $"Propriété « {propertyName} » absente." });
+                            continue;
+                        }
+                        if (target.ReadOnly)
+                        {
+                            skipped.Add(new { handle, reason = $"Propriété « {propertyName} » en lecture seule." });
+                            continue;
+                        }
+
+                        var newValue = ConvertDynamicPropertyValue(target, value);
+                        target.Value = newValue;
+                        updates.Add(new { handle, name = target.PropertyName ?? propertyName, value = FormatDynamicPropertyValue(newValue) });
+                    }
+
+                    tr.Commit();
+                    doc.Editor.Regen();
+                    return new { success = true, updated = updates.Count, updates, skipped };
+                });
+            }
+
+            public Task<object> OrderBlockHandlesAlongPolylineAsync(JsonElement body)
+            {
+                var name = CadHelpers.GetString(body, "name").Trim();
+                var expectedDocument = CadHelpers.GetString(body, "expectedDocument").Trim();
+                if (string.IsNullOrEmpty(name))
+                    throw new ApiException(400, "Nom de bloc manquant.");
+                if (!body.TryGetProperty("handles", out var handlesElement) || handlesElement.ValueKind != JsonValueKind.Array)
+                    throw new ApiException(400, "Sélectionnez les occurrences à numéroter.");
+
+                var handles = handlesElement.EnumerateArray()
+                    .Where(item => item.ValueKind == JsonValueKind.String)
+                    .Select(item => item.GetString()?.Trim() ?? "")
+                    .Where(handle => !string.IsNullOrEmpty(handle))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                if (handles.Length == 0 || handles.Length > 5000)
+                    throw new ApiException(400, "La sélection doit contenir entre 1 et 5 000 occurrences.");
+
+                return _runtime.ExecuteInCommandContextAsync<object>(doc =>
+                {
+                    CadHelpers.EnsureExpectedDocument(doc, expectedDocument, required: true);
+                    var options = new PromptEntityOptions("\n[KJL Pro] Sélectionnez la polyligne de parcours : ");
+                    options.SetRejectMessage("\nL'entité sélectionnée n'est pas une polyligne.");
+                    options.AddAllowedClass(typeof(Polyline), true);
+                    options.AddAllowedClass(typeof(Polyline2d), true);
+                    options.AddAllowedClass(typeof(Polyline3d), true);
+                    var selected = doc.Editor.GetEntity(options);
+                    if (selected.Status != PromptStatus.OK)
+                        throw new ApiException(400, "Sélection de la polyligne annulée.");
+
+                    var ordered = new List<(string Handle, double Distance)>();
+                    using (var tr = doc.Database.TransactionManager.StartTransaction())
+                    {
+                        if (tr.GetObject(selected.ObjectId, OpenMode.ForRead) is not Curve curve)
+                            throw new ApiException(400, "L'entité choisie n'est pas une courbe exploitable.");
+
+                        foreach (var handle in handles)
+                        {
+                            if (!CadHelpers.TryResolveHandle(doc.Database, handle, out var instanceId))
+                                throw new ApiException(404, $"L'occurrence {handle} n'existe plus. Actualisez la liste.");
+                            if (tr.GetObject(instanceId, OpenMode.ForRead) is not BlockReference blockReference)
+                                throw new ApiException(409, $"L'entité {handle} n'est plus une insertion de bloc.");
+                            if (!string.Equals(CadHelpers.GetEffectiveBlockName(blockReference, tr, out _), name, StringComparison.Ordinal))
+                                throw new ApiException(409, $"L'occurrence {handle} ne correspond plus au bloc affiché.");
+
+                            var closestPoint = curve.GetClosestPointTo(blockReference.Position, false);
+                            ordered.Add((handle, curve.GetDistAtPoint(closestPoint)));
+                        }
+                        tr.Commit();
+                    }
+
+                    var sortedHandles = ordered
+                        .OrderBy(item => item.Distance)
+                        .ThenBy(item => item.Handle, StringComparer.OrdinalIgnoreCase)
+                        .Select(item => item.Handle)
+                        .ToArray();
+                    return new { success = true, handles = sortedHandles };
                 });
             }
 
