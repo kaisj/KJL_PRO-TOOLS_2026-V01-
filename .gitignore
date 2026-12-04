@@ -23,6 +23,7 @@ acad_plugin/KJLProToolsBridge/bin/
 acad_plugin/KJLProToolsBridge/obj/
 
 # Local runtime library state
+.kjl_library_config.json
 library_source/.kjl_collections.json
 library_source/exports/
 

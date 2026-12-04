@@ -74,6 +74,7 @@ const DocumentVisualizer: React.FC<DocumentVisualizerProps> = ({
   const [pdfPages, setPdfPages] = useState<{ page: number; text: string }[]>([]);
   const [imageDataUrl, setImageDataUrl] = useState('');
   const [sheetsData, setSheetsData] = useState<Record<string, { columns: string[]; rows: any[] }>>({});
+  const [copiedStats, setCopiedStats] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -766,14 +767,16 @@ const DocumentVisualizer: React.FC<DocumentVisualizerProps> = ({
                 )}
 
                 {aiSummary && (
-                  <button 
+                  <button
                     onClick={() => {
                       navigator.clipboard.writeText(aiSummary);
-                      alert("Statistiques copiées dans le presse-papier !");
+                      setCopiedStats(true);
+                      setTimeout(() => setCopiedStats(false), 2000);
                     }}
                     className="mt-3 w-full py-1.5 bg-slate-200 hover:bg-slate-300 dark:bg-slate-900 dark:hover:bg-slate-800 text-[8px] font-black uppercase tracking-widest rounded-lg flex items-center justify-center gap-1.5"
                   >
-                    <Clipboard size={10} /> Copier les statistiques
+                    {copiedStats ? <Check size={10} className="text-emerald-500" /> : <Clipboard size={10} />}
+                    {copiedStats ? 'Statistiques copiées' : 'Copier les statistiques'}
                   </button>
                 )}
               </div>

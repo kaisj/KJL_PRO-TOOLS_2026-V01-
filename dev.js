@@ -161,17 +161,55 @@ function installDepsAndLaunchFlask() {
   });
 }
 
+let isShuttingDown = false;
+let flaskRestartTimer = null;
+
+function restartFlask(reason) {
+  if (isShuttingDown) return;
+  console.log(`[Flask] Changement détecté (${reason}). Redémarrage du serveur Python...`);
+  try {
+    if (flaskProcess && !flaskProcess.killed) {
+      flaskProcess.kill('SIGTERM');
+    }
+  } catch {}
+  setTimeout(() => {
+    if (!isShuttingDown) {
+      launchFlask();
+    }
+  }, 400);
+}
+
+function watchPythonBackend() {
+  const filesToWatch = ['main_interface.py', 'cad_plugin_client.py'];
+  for (const file of filesToWatch) {
+    const fullPath = path.resolve(file);
+    if (!fs.existsSync(fullPath)) continue;
+    fs.watchFile(fullPath, { interval: 1000 }, (curr, prev) => {
+      if (curr.mtimeMs !== prev.mtimeMs) {
+        clearTimeout(flaskRestartTimer);
+        flaskRestartTimer = setTimeout(() => restartFlask(file), 500);
+      }
+    });
+  }
+}
+
 if (hasPythonDeps()) {
   launchFlask();
+  watchPythonBackend();
   await waitForPort(5000, '127.0.0.1', 3500);
   launchVite();
 } else {
   launchVite();
   installDepsAndLaunchFlask();
+  watchPythonBackend();
 }
 
 const cleanup = () => {
+  isShuttingDown = true;
   console.log('Cleaning up dev processes...');
+  for (const file of ['main_interface.py', 'cad_plugin_client.py']) {
+    try { fs.unwatchFile(path.resolve(file)); } catch {}
+  }
   try {
     if (flaskProcess) flaskProcess.kill('SIGINT');
   } catch {}

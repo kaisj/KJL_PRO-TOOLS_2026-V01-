@@ -190,6 +190,40 @@ export interface InstalledAutoCADVersion {
   source: string;
 }
 
+export interface LibraryFolderEntry {
+  id: string;
+  name: string;
+  path: string;
+  isDefault?: boolean;
+  exists: boolean;
+  status: 'ok' | 'missing';
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface LibraryFoldersState {
+  success: boolean;
+  activeLibraryId: string;
+  activeLibrary: LibraryFolderEntry | null;
+  libraries: LibraryFolderEntry[];
+  platform?: string;
+  remappedCount?: number;
+}
+
+export interface BrowseFsPlace {
+  name: string;
+  path: string;
+}
+
+export interface BrowseFsResponse {
+  success: boolean;
+  currentPath: string;
+  parentPath: string;
+  quickPlaces: BrowseFsPlace[];
+  drives: BrowseFsPlace[];
+  directories: BrowseFsPlace[];
+}
+
 export type HeartbeatCallback = (state: HeartbeatState) => void;
 
 class CADHeartbeatClass {
@@ -380,8 +414,29 @@ export const CADService = {
   },
 
   // Library & Assets
-  async getLibraryAssets() {
-    return requestAPI("get_library_assets", {});
+  async getLibraryFolders(): Promise<LibraryFoldersState> {
+    return requestAPI("library_folders", {});
+  },
+  async addLibraryFolder(path: string, name?: string, activate: boolean = true): Promise<LibraryFoldersState & { addedId?: string; alreadyExists?: boolean }> {
+    return requestAPI("library_folders/add", { path, name, activate });
+  },
+  async activateLibraryFolder(id: string): Promise<LibraryFoldersState> {
+    return requestAPI("library_folders/activate", { id });
+  },
+  async updateLibraryFolder(id: string, updates: { path?: string; name?: string }): Promise<LibraryFoldersState> {
+    return requestAPI("library_folders/update", { id, ...updates });
+  },
+  async removeLibraryFolder(id: string): Promise<LibraryFoldersState> {
+    return requestAPI("library_folders/remove", { id });
+  },
+  async pickLocalFolder(initialPath?: string, title?: string): Promise<{ success: boolean; cancelled: boolean; headless: boolean; path: string | null; error?: string }> {
+    return requestAPI("pick_local_folder", { initialPath, title }, 185000);
+  },
+  async browseFileSystem(path: string = ""): Promise<BrowseFsResponse> {
+    return requestAPI("browse_fs", { path });
+  },
+  async getLibraryAssets(libraryId?: string) {
+    return requestAPI("get_library_assets", libraryId ? { libraryId } : {});
   },
   async getFrequentAssets() {
     return requestAPI("get_frequent_assets", {});
@@ -410,8 +465,8 @@ export const CADService = {
   async analyzeDuplicates() {
     return requestAPI("analyze_duplicates", {});
   },
-  async getAssetGeometry(assetId: string) {
-    return requestAPI("get_asset_geometry", { assetId });
+  async getAssetGeometry(assetId: string, filePath?: string) {
+    return requestAPI("get_asset_geometry", { assetId, filePath });
   },
   async analyzeAllDuplicates(_localItems?: any[]) {
     return requestAPI("get_all_duplicates", { rootPath: "", algorithm: "sha256" });
@@ -430,8 +485,8 @@ export const CADService = {
   },
 
   // Local Explorer
-  async browseLocalFolder() {
-    return requestAPI("browse_local_folder", {});
+  async browseLocalFolder(initialPath?: string) {
+    return requestAPI("browse_local_folder", initialPath ? { path: initialPath } : {}, 185000);
   },
   async getLocalLibraryContent(path: string, recursive: boolean = true) {
     return requestAPI("get_local_library_content", { path, recursive });

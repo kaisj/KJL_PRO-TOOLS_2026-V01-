@@ -163,6 +163,147 @@ cad_logger = CADLogger()
 # =========================================================================
 # STATE MANAGER & PERSISTENCE
 # =========================================================================
+LIBRARY_CONFIG_FILE = os.path.join(BASE_DIR, ".kjl_library_config.json")
+DEFAULT_LIBRARY_DIR = os.path.join(BASE_DIR, "library_source")
+
+
+def is_within_root(root, target):
+    try:
+        root_norm = os.path.normcase(os.path.abspath(root))
+        target_norm = os.path.normcase(os.path.abspath(target))
+        return os.path.commonpath([root_norm, target_norm]) == root_norm
+    except ValueError:
+        return False
+
+
+def _default_library_config():
+    os.makedirs(DEFAULT_LIBRARY_DIR, exist_ok=True)
+    return {
+        "activeLibraryId": "default_local",
+        "libraries": [
+            {
+                "id": "default_local",
+                "name": "Bibliothèque KJL (locale)",
+                "path": os.path.abspath(DEFAULT_LIBRARY_DIR),
+                "isDefault": True,
+                "createdAt": datetime.now().isoformat(),
+            }
+        ],
+    }
+
+
+def save_library_config(config):
+    try:
+        with open(LIBRARY_CONFIG_FILE, "w", encoding="utf-8") as f:
+            json.dump(config, f, ensure_ascii=False, indent=2)
+        return True
+    except Exception as e:
+        print(f"Error saving library config: {e}")
+        return False
+
+
+def load_library_config():
+    os.makedirs(DEFAULT_LIBRARY_DIR, exist_ok=True)
+    if not os.path.exists(LIBRARY_CONFIG_FILE):
+        cfg = _default_library_config()
+        save_library_config(cfg)
+        return cfg
+    try:
+        with open(LIBRARY_CONFIG_FILE, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+    except Exception:
+        cfg = _default_library_config()
+
+    if not isinstance(cfg, dict):
+        cfg = _default_library_config()
+
+    libs = cfg.get("libraries")
+    if not isinstance(libs, list) or len(libs) == 0:
+        cfg = _default_library_config()
+        save_library_config(cfg)
+        return cfg
+
+    cleaned = []
+    seen_ids = set()
+    for item in libs:
+        if not isinstance(item, dict):
+            continue
+        raw_path = str(item.get("path") or "").strip()
+        if not raw_path:
+            continue
+        lib_id = str(item.get("id") or "").strip() or f"lib_{abs(hash(raw_path))}"
+        if lib_id in seen_ids:
+            continue
+        seen_ids.add(lib_id)
+        abs_path = os.path.abspath(raw_path)
+        name = str(item.get("name") or "").strip() or os.path.basename(abs_path) or abs_path
+        cleaned.append({
+            "id": lib_id,
+            "name": name,
+            "path": abs_path,
+            "isDefault": bool(item.get("isDefault", False)),
+            "createdAt": str(item.get("createdAt") or datetime.now().isoformat()),
+            "updatedAt": str(item.get("updatedAt") or ""),
+        })
+
+    if not cleaned:
+        cfg = _default_library_config()
+        save_library_config(cfg)
+        return cfg
+
+    active_id = str(cfg.get("activeLibraryId") or "").strip()
+    if not any(item["id"] == active_id for item in cleaned):
+        active_id = cleaned[0]["id"]
+
+    return {"activeLibraryId": active_id, "libraries": cleaned}
+
+
+def enrich_library_entry(entry):
+    path = os.path.abspath(entry["path"])
+    exists = os.path.isdir(path)
+    return {
+        **entry,
+        "path": path,
+        "exists": exists,
+        "status": "ok" if exists else "missing",
+    }
+
+
+def library_config_payload():
+    cfg = load_library_config()
+    enriched = [enrich_library_entry(item) for item in cfg["libraries"]]
+    active = next((item for item in enriched if item["id"] == cfg["activeLibraryId"]), enriched[0] if enriched else None)
+    return {
+        "success": True,
+        "activeLibraryId": cfg["activeLibraryId"],
+        "activeLibrary": active,
+        "libraries": enriched,
+        "platform": platform.system(),
+    }
+
+
+def get_active_library_entry(library_id=None):
+    cfg = load_library_config()
+    target_id = str(library_id or "").strip() or cfg["activeLibraryId"]
+    entry = next((item for item in cfg["libraries"] if item["id"] == target_id), None)
+    if entry is None and cfg["libraries"]:
+        entry = cfg["libraries"][0]
+    return enrich_library_entry(entry) if entry else None
+
+
+def get_allowed_library_roots():
+    roots = [os.path.abspath(BASE_DIR)]
+    seen = {os.path.normcase(roots[0])}
+    cfg = load_library_config()
+    for item in cfg["libraries"]:
+        p = os.path.abspath(item["path"])
+        norm = os.path.normcase(p)
+        if norm not in seen and os.path.isdir(p):
+            seen.add(norm)
+            roots.append(p)
+    return roots
+
+
 def load_json_file(filename, default_val):
     path = os.path.join(BASE_DIR, "library_source", filename)
     if not os.path.exists(path):
@@ -179,6 +320,7 @@ def load_json_file(filename, default_val):
     except Exception:
         return default_val
 
+
 def save_json_file(filename, data):
     path = os.path.join(BASE_DIR, "library_source", filename)
     os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -189,6 +331,100 @@ def save_json_file(filename, data):
     except Exception as e:
         print(f"Error saving {filename}: {e}")
         return False
+
+
+def asset_storage_key(filepath):
+    abs_fp = os.path.abspath(str(filepath))
+    if is_within_root(DEFAULT_LIBRARY_DIR, abs_fp):
+        return os.path.relpath(abs_fp, DEFAULT_LIBRARY_DIR).replace('\\', '/')
+    return abs_fp.replace('\\', '/')
+
+
+def _rewrite_path_prefix(value, old_dir, new_dir):
+    if not isinstance(value, str) or not value:
+        return value, False
+    val_abs = value
+    if not os.path.isabs(val_abs):
+        val_abs = os.path.abspath(os.path.join(DEFAULT_LIBRARY_DIR, value))
+    if is_within_root(old_dir, val_abs):
+        rel = os.path.relpath(val_abs, old_dir)
+        updated_abs = os.path.join(new_dir, rel) if rel != "." else new_dir
+        return asset_storage_key(updated_abs), True
+    return value, False
+
+
+def remap_library_metadata(old_dir, new_dir):
+    old_abs = os.path.abspath(old_dir)
+    new_abs = os.path.abspath(new_dir)
+    if os.path.normcase(old_abs) == os.path.normcase(new_abs):
+        return 0
+
+    remapped = 0
+
+    tags = load_json_file(".kjl_tags.json", {})
+    if isinstance(tags, dict):
+        new_tags = {}
+        changed = False
+        for k, v in tags.items():
+            nk, hit = _rewrite_path_prefix(k, old_abs, new_abs)
+            if hit:
+                changed = True
+                remapped += 1
+            new_tags[nk] = v
+        if changed:
+            save_json_file(".kjl_tags.json", new_tags)
+
+    favs = load_json_file(".kjl_favorites.json", [])
+    if isinstance(favs, list):
+        new_favs = []
+        changed = False
+        for item in favs:
+            ni, hit = _rewrite_path_prefix(item, old_abs, new_abs)
+            if hit:
+                changed = True
+                remapped += 1
+            if ni not in new_favs:
+                new_favs.append(ni)
+        if changed:
+            save_json_file(".kjl_favorites.json", new_favs)
+
+    colls = load_json_file(".kjl_collections.json", {})
+    if isinstance(colls, dict):
+        changed = False
+        for cname, paths in colls.items():
+            if not isinstance(paths, list):
+                continue
+            updated_list = []
+            for p in paths:
+                np, hit = _rewrite_path_prefix(p, old_abs, new_abs)
+                if hit:
+                    changed = True
+                    remapped += 1
+                if np not in updated_list:
+                    updated_list.append(np)
+            colls[cname] = updated_list
+        if changed:
+            save_json_file(".kjl_collections.json", colls)
+
+    trash_idx = load_json_file(".kjl_trash/trash_index.json", {})
+    if isinstance(trash_idx, dict):
+        changed = False
+        for tf, info in trash_idx.items():
+            if not isinstance(info, dict):
+                continue
+            orig = info.get("original_path") or ""
+            if orig and is_within_root(old_abs, orig):
+                rel = os.path.relpath(orig, old_abs)
+                new_orig = os.path.abspath(os.path.join(new_abs, rel))
+                info["original_path"] = new_orig
+                info["rel_path"] = asset_storage_key(new_orig)
+                changed = True
+                remapped += 1
+        if changed:
+            save_json_file(".kjl_trash/trash_index.json", trash_idx)
+
+    return remapped
+
 
 def get_file_md5(filepath):
     if not os.path.exists(filepath) or os.path.isdir(filepath):
@@ -202,6 +438,7 @@ def get_file_md5(filepath):
     except Exception:
         return ""
 
+
 def get_file_sha256(filepath):
     if not os.path.exists(filepath) or os.path.isdir(filepath):
         return ""
@@ -214,19 +451,37 @@ def get_file_sha256(filepath):
     except Exception:
         return ""
 
-def get_file_tags(filepath):
-    tags_index = load_json_file(".kjl_tags.json", {})
-    lib_dir = os.path.join(BASE_DIR, "library_source")
-    rel_path = os.path.relpath(filepath, lib_dir).replace('\\', '/')
-    return tags_index.get(rel_path, [])
+
+def get_file_tags(filepath, tags_index=None):
+    if tags_index is None:
+        tags_index = load_json_file(".kjl_tags.json", {})
+    if not isinstance(tags_index, dict):
+        return []
+    key = asset_storage_key(filepath)
+    if key in tags_index:
+        return tags_index.get(key, [])
+    abs_norm = os.path.abspath(filepath).replace('\\', '/').lower()
+    for k, v in tags_index.items():
+        if str(k).replace('\\', '/').lower() in (key.lower(), abs_norm):
+            return v
+    return []
 
 
 CAD_EXTENSIONS = ('.dwg', '.dxf', '.dwf')
 
 
-def iter_library_files(extensions=CAD_EXTENSIONS):
-    """ Yields (full_path, relative_path, extension) for real library files. """
-    lib_dir = os.path.join(BASE_DIR, "library_source")
+def iter_library_files(extensions=CAD_EXTENSIONS, root_dir=None):
+    """ Yields (full_path, relative_path, extension) for real library files inside root_dir. """
+    if root_dir is None:
+        active = get_active_library_entry()
+        if not active or not active["exists"]:
+            return
+        lib_dir = active["path"]
+    else:
+        lib_dir = os.path.abspath(root_dir)
+        if not os.path.isdir(lib_dir):
+            return
+
     for dirpath, dirnames, filenames in os.walk(lib_dir):
         dirnames[:] = [d for d in dirnames if not d.startswith('.') and d != 'node_modules']
         if ".kjl_" in dirpath:
@@ -246,25 +501,53 @@ def format_size(size_bytes):
     return f"{size_bytes / (1024 * 1024):.2f} MB"
 
 
-def library_asset_records():
+def library_asset_records(library_id=None, all_libraries=False):
     favorites = set(load_json_file(".kjl_favorites.json", []))
+    fav_norm = {str(f).replace('\\', '/').lower() for f in favorites}
+    tags_index = load_json_file(".kjl_tags.json", {})
+
+    if all_libraries:
+        cfg = load_library_config()
+        targets = [enrich_library_entry(item) for item in cfg["libraries"] if os.path.isdir(item["path"])]
+    else:
+        active = get_active_library_entry(library_id)
+        targets = [active] if active and active["exists"] else []
+
     records = []
-    for index, (full_path, rel_path, ext) in enumerate(iter_library_files(), start=1):
-        try:
-            size_str = format_size(os.path.getsize(full_path))
-        except OSError:
-            size_str = ""
-        records.append({
-            "id": str(index),
-            "name": os.path.splitext(os.path.basename(full_path))[0].upper(),
-            "path": rel_path,
-            "isFavorite": rel_path in favorites,
-            "tags": get_file_tags(full_path),
-            "extension": ext,
-            "category": "CAD",
-            "size": size_str,
-            "attributes": {},
-        })
+    seen_paths = set()
+    index = 0
+    for lib in targets:
+        for full_path, rel_path, ext in iter_library_files(root_dir=lib["path"]):
+            norm_full = os.path.normcase(os.path.abspath(full_path))
+            if norm_full in seen_paths:
+                continue
+            seen_paths.add(norm_full)
+            index += 1
+            key = asset_storage_key(full_path)
+            try:
+                stat = os.stat(full_path)
+                size_str = format_size(stat.st_size)
+                modified_str = datetime.fromtimestamp(stat.st_mtime).strftime('%d/%m/%Y %H:%M')
+            except OSError:
+                size_str = ""
+                modified_str = ""
+            records.append({
+                "id": str(index),
+                "name": os.path.splitext(os.path.basename(full_path))[0].upper(),
+                "path": os.path.abspath(full_path),
+                "fullPath": os.path.abspath(full_path),
+                "relativePath": rel_path,
+                "storageKey": key,
+                "libraryId": lib["id"],
+                "libraryName": lib["name"],
+                "isFavorite": key.lower() in fav_norm or os.path.abspath(full_path).replace('\\', '/').lower() in fav_norm,
+                "tags": get_file_tags(full_path, tags_index=tags_index),
+                "extension": ext,
+                "category": "CAD",
+                "size": size_str,
+                "modified": modified_str,
+                "attributes": {},
+            })
     return records
 
 
@@ -466,9 +749,133 @@ def watchdog_endpoint():
     with STATE_LOCK:
         return jsonify(dict(WATCHDOG_STATE))
 
+@app.route('/api/library_folders', methods=['GET', 'POST'])
+def api_library_folders():
+    return jsonify(library_config_payload())
+
+
+@app.route('/api/library_folders/add', methods=['POST'])
+def api_library_folders_add():
+    req_data = request.json or {}
+    raw_path = str(req_data.get("path") or "").strip()
+    custom_name = str(req_data.get("name") or "").strip()
+    activate = bool(req_data.get("activate", True))
+    if not raw_path:
+        return api_error("Chemin de dossier manquant.", 400)
+
+    abs_path = os.path.abspath(raw_path)
+    if not os.path.isdir(abs_path):
+        return api_error(f"Le dossier spécifié est introuvable sur ce PC : {abs_path}", 404)
+
+    cfg = load_library_config()
+    norm_target = os.path.normcase(abs_path)
+    existing = next((item for item in cfg["libraries"] if os.path.normcase(os.path.abspath(item["path"])) == norm_target), None)
+    if existing:
+        if custom_name:
+            existing["name"] = custom_name
+            existing["updatedAt"] = datetime.now().isoformat()
+        if activate:
+            cfg["activeLibraryId"] = existing["id"]
+        save_library_config(cfg)
+        return jsonify({**library_config_payload(), "addedId": existing["id"], "alreadyExists": True})
+
+    import uuid
+    lib_id = f"lib_{uuid.uuid4().hex[:10]}"
+    display_name = custom_name or os.path.basename(abs_path) or abs_path
+    cfg["libraries"].append({
+        "id": lib_id,
+        "name": display_name,
+        "path": abs_path,
+        "isDefault": False,
+        "createdAt": datetime.now().isoformat(),
+        "updatedAt": "",
+    })
+    if activate:
+        cfg["activeLibraryId"] = lib_id
+    if not save_library_config(cfg):
+        return api_error("Impossible de sauvegarder la configuration des bibliothèques.", 500)
+    return jsonify({**library_config_payload(), "addedId": lib_id, "alreadyExists": False})
+
+
+@app.route('/api/library_folders/activate', methods=['POST'])
+def api_library_folders_activate():
+    req_data = request.json or {}
+    lib_id = str(req_data.get("id") or "").strip()
+    if not lib_id:
+        return api_error("Identifiant de bibliothèque manquant.", 400)
+    cfg = load_library_config()
+    if not any(item["id"] == lib_id for item in cfg["libraries"]):
+        return api_error("Bibliothèque introuvable dans la configuration.", 404)
+    cfg["activeLibraryId"] = lib_id
+    save_library_config(cfg)
+    return jsonify(library_config_payload())
+
+
+@app.route('/api/library_folders/update', methods=['POST'])
+def api_library_folders_update():
+    req_data = request.json or {}
+    lib_id = str(req_data.get("id") or "").strip()
+    new_path_raw = req_data.get("path")
+    new_name = req_data.get("name")
+    if not lib_id:
+        return api_error("Identifiant de bibliothèque manquant.", 400)
+
+    cfg = load_library_config()
+    target = next((item for item in cfg["libraries"] if item["id"] == lib_id), None)
+    if not target:
+        return api_error("Bibliothèque introuvable dans la configuration.", 404)
+
+    remapped_count = 0
+    if new_path_raw is not None:
+        new_path_str = str(new_path_raw).strip()
+        if not new_path_str:
+            return api_error("Le nouveau chemin ne peut pas être vide.", 400)
+        new_abs = os.path.abspath(new_path_str)
+        if not os.path.isdir(new_abs):
+            return api_error(f"Le nouveau dossier est introuvable : {new_abs}", 404)
+        old_abs = os.path.abspath(target["path"])
+        if os.path.normcase(old_abs) != os.path.normcase(new_abs):
+            remapped_count = remap_library_metadata(old_abs, new_abs)
+            target["path"] = new_abs
+            if not new_name and (not target.get("name") or target["name"] == os.path.basename(old_abs)):
+                target["name"] = os.path.basename(new_abs) or new_abs
+
+    if new_name is not None and str(new_name).strip():
+        target["name"] = str(new_name).strip()
+
+    target["updatedAt"] = datetime.now().isoformat()
+    if not save_library_config(cfg):
+        return api_error("Impossible de sauvegarder la configuration mise à jour.", 500)
+    return jsonify({**library_config_payload(), "remappedCount": remapped_count})
+
+
+@app.route('/api/library_folders/remove', methods=['POST'])
+def api_library_folders_remove():
+    req_data = request.json or {}
+    lib_id = str(req_data.get("id") or "").strip()
+    if not lib_id:
+        return api_error("Identifiant de bibliothèque manquant.", 400)
+
+    cfg = load_library_config()
+    if len(cfg["libraries"]) <= 1:
+        return api_error("Au moins un dossier bibliothèque doit rester configuré.", 400)
+
+    remaining = [item for item in cfg["libraries"] if item["id"] != lib_id]
+    if len(remaining) == len(cfg["libraries"]):
+        return api_error("Bibliothèque introuvable.", 404)
+
+    cfg["libraries"] = remaining
+    if cfg["activeLibraryId"] == lib_id:
+        cfg["activeLibraryId"] = remaining[0]["id"]
+    save_library_config(cfg)
+    return jsonify(library_config_payload())
+
+
 @app.route('/api/get_library_assets', methods=['GET', 'POST'])
 def api_get_library_assets():
-    return jsonify(library_asset_records())
+    req_data = (request.json or {}) if request.is_json else {}
+    library_id = req_data.get("libraryId")
+    return jsonify(library_asset_records(library_id=library_id))
 
 
 @app.route('/api/get_frequent_assets', methods=['GET', 'POST'])
@@ -521,18 +928,22 @@ def api_toggle_favorite():
     if not identifier:
         return jsonify({"success": False, "error": "Identifiant manquant."}), 400
 
-    records = library_asset_records()
-    match = next((r for r in records if r["id"] == identifier or r["path"] == identifier or r["name"] == identifier), None)
-    if not match:
-        return jsonify({"success": False, "error": "Asset introuvable."}), 404
+    records = library_asset_records(all_libraries=True)
+    match = next(
+        (r for r in records if r["id"] == identifier or r["path"] == identifier or r["relativePath"] == identifier or r["name"] == identifier),
+        None,
+    )
+    key = match["storageKey"] if match else asset_storage_key(identifier)
 
     favorites = set(load_json_file(".kjl_favorites.json", []))
-    if match["path"] in favorites:
-        favorites.remove(match["path"])
+    if key in favorites:
+        favorites.remove(key)
+        is_fav = False
     else:
-        favorites.add(match["path"])
+        favorites.add(key)
+        is_fav = True
     saved = save_json_file(".kjl_favorites.json", sorted(favorites))
-    return jsonify({"success": saved, "favorite": match["path"] in favorites})
+    return jsonify({"success": saved, "favorite": is_fav})
 
 
 @app.route('/api/create_collection', methods=['GET', 'POST'])
@@ -561,13 +972,17 @@ def api_add_to_collection():
     if coll_name not in colls:
         return jsonify({"success": False, "error": "Collection introuvable."}), 404
 
-    match = next((r for r in library_asset_records()
-                  if r["id"] == asset_id or r["path"] == asset_id or r["name"] == asset_id), None)
+    match = next(
+        (r for r in library_asset_records(all_libraries=True)
+         if r["id"] == asset_id or r["path"] == asset_id or r["relativePath"] == asset_id or r["name"] == asset_id),
+        None,
+    )
     if not match:
         return jsonify({"success": False, "error": "Asset introuvable."}), 404
 
-    if match["path"] not in colls[coll_name]:
-        colls[coll_name].append(match["path"])
+    key = match["storageKey"]
+    if key not in colls[coll_name]:
+        colls[coll_name].append(key)
     saved = save_json_file(".kjl_collections.json", colls)
     return jsonify({"success": saved, "collections": colls})
 
@@ -648,37 +1063,61 @@ def api_delete_objects():
 
 @app.route('/api/get_asset_geometry', methods=['GET', 'POST'])
 def api_get_asset_geometry():
-    """ Extracts real geometry from the library DWG/DXF via the in-process .NET plugin side-database reader. """
+    """ Extracts real geometry from a library DWG/DXF via the in-process .NET plugin side-database reader. """
     req_data = request.json or {}
-    asset_id = str(req_data.get("assetId", ""))
-    record = next((r for r in library_asset_records()
-                   if r["id"] == asset_id or r["path"] == asset_id or r["name"] == asset_id), None)
-    if not record:
-        return api_error("Asset CAO introuvable dans la bibliothèque.", 404)
+    asset_id = str(req_data.get("assetId") or "").strip()
+    file_path = str(req_data.get("filePath") or req_data.get("path") or "").strip()
 
-    full_path = os.path.join(BASE_DIR, "library_source", record["path"])
+    full_path = None
+    rel_source = ""
+    if file_path:
+        try:
+            full_path = resolve_document_path(file_path)
+            rel_source = os.path.basename(full_path)
+        except Exception:
+            full_path = None
+
+    if not full_path and asset_id:
+        record = next(
+            (r for r in library_asset_records(all_libraries=True)
+             if r["id"] == asset_id or r["path"] == asset_id or r["relativePath"] == asset_id or r["name"] == asset_id),
+            None,
+        )
+        if record:
+            full_path = record["fullPath"]
+            rel_source = record["relativePath"]
+
+    if not full_path or not os.path.isfile(full_path):
+        return api_error("Asset CAO introuvable dans les bibliothèques configurées.", 404)
+
+    ext = os.path.splitext(full_path)[1].lower()
+    if ext not in ('.dwg', '.dxf'):
+        return api_error(f"L'aperçu 3D supporte les fichiers .dwg et .dxf (reçu : {ext or 'inconnu'}).", 400)
+
     return jsonify(cad_proxy(
         "cad/get_asset_geometry",
-        {"fullPath": full_path, "source": record["path"]},
+        {"fullPath": full_path, "source": rel_source},
         error_prefix="Lecture géométrie AutoCAD impossible",
     ))
 
+
 def resolve_document_path(filepath):
-    """ Resolves a document inside the workspace; never serves arbitrary paths. """
+    """ Resolves a document inside the workspace or any configured library folder. """
     filepath = str(filepath or "").strip()
     if not filepath:
         raise ValueError("Chemin de document manquant.")
 
+    allowed_roots = get_allowed_library_roots()
     candidates = [os.path.abspath(filepath)]
     if not os.path.isabs(filepath):
-        candidates.append(os.path.abspath(os.path.join(BASE_DIR, "library_source", filepath)))
-        candidates.append(os.path.abspath(os.path.join(BASE_DIR, filepath)))
+        for root in allowed_roots:
+            candidates.append(os.path.abspath(os.path.join(root, filepath)))
+        candidates.append(os.path.abspath(os.path.join(DEFAULT_LIBRARY_DIR, filepath)))
 
-    base = os.path.abspath(BASE_DIR) + os.sep
     for candidate in candidates:
-        if candidate.startswith(base) and os.path.isfile(candidate):
+        if os.path.isfile(candidate) and any(is_within_root(root, candidate) for root in allowed_roots):
             return candidate
-    raise FileNotFoundError(f"Document introuvable dans l'espace de travail : {filepath}")
+    raise FileNotFoundError(f"Document introuvable dans les dossiers autorisés : {filepath}")
 
 
 @app.route('/api/read_document', methods=['GET', 'POST'])
@@ -803,25 +1242,208 @@ def api_download_document():
     return send_file(candidate, as_attachment=True, download_name=os.path.basename(candidate))
 
 
+def _pick_folder_native(initial_path="", title="Sélectionner un dossier de bibliothèque"):
+    """Opens a native OS folder picker when a desktop session is available."""
+    sys_name = platform.system()
+    init_dir = os.path.abspath(initial_path) if initial_path and os.path.isdir(initial_path) else ""
+
+    if sys_name == "Windows":
+        ps_script = (
+            "Add-Type -AssemblyName System.Windows.Forms;"
+            "$owner = New-Object System.Windows.Forms.Form;"
+            "$owner.TopMost = $true;"
+            "$owner.StartPosition = 'Manual';"
+            "$owner.Location = New-Object System.Drawing.Point(-32000, -32000);"
+            "$dialog = New-Object System.Windows.Forms.FolderBrowserDialog;"
+            "$dialog.Description = $env:KJL_PICK_TITLE;"
+            "$dialog.UseDescriptionForTitle = $true;"
+            "$dialog.ShowNewFolderButton = $true;"
+            "if ($env:KJL_PICK_INIT -and (Test-Path $env:KJL_PICK_INIT)) { $dialog.SelectedPath = $env:KJL_PICK_INIT };"
+            "$res = $dialog.ShowDialog($owner);"
+            "$owner.Dispose();"
+            "if ($res -eq [System.Windows.Forms.DialogResult]::OK) {"
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;"
+            "Write-Output $dialog.SelectedPath"
+            "}"
+        )
+        env = dict(os.environ)
+        env["KJL_PICK_TITLE"] = title
+        env["KJL_PICK_INIT"] = init_dir
+        try:
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=env,
+                timeout=180,
+            )
+            if proc.returncode == 0:
+                chosen = (proc.stdout or "").strip()
+                if chosen:
+                    return {"success": True, "cancelled": False, "headless": False, "path": os.path.abspath(chosen)}
+                return {"success": True, "cancelled": True, "headless": False, "path": None}
+        except Exception:
+            pass
+
+    if sys_name == "Darwin":
+        try:
+            prompt_esc = title.replace('"', '\\"')
+            proc = subprocess.run(
+                ["osascript", "-e", f'POSIX path of (choose folder with prompt "{prompt_esc}")'],
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                return {"success": True, "cancelled": False, "headless": False, "path": os.path.abspath(proc.stdout.strip())}
+            return {"success": True, "cancelled": True, "headless": False, "path": None}
+        except Exception:
+            pass
+
+    has_display = sys_name == "Windows" or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    if has_display:
+        try:
+            import tkinter as tk
+            from tkinter import filedialog
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            chosen = filedialog.askdirectory(title=title, initialdir=init_dir or None)
+            root.destroy()
+            if chosen:
+                return {"success": True, "cancelled": False, "headless": False, "path": os.path.abspath(chosen)}
+            return {"success": True, "cancelled": True, "headless": False, "path": None}
+        except Exception as err:
+            return {"success": False, "cancelled": False, "headless": True, "path": None, "error": str(err)}
+
+    return {
+        "success": False,
+        "cancelled": False,
+        "headless": True,
+        "path": None,
+        "error": "Aucun environnement graphique local disponible pour ouvrir la fenêtre système. Utilisez l'explorateur intégré ou saisissez le chemin.",
+    }
+
+
+@app.route('/api/pick_local_folder', methods=['GET', 'POST'])
+def api_pick_local_folder():
+    req_data = (request.json or {}) if request.is_json else {}
+    initial = str(req_data.get("initialPath") or "").strip()
+    title = str(req_data.get("title") or "Sélectionner un dossier de bibliothèque KJL").strip()
+    result = _pick_folder_native(initial_path=initial, title=title)
+    return jsonify(result)
+
+
+@app.route('/api/browse_fs', methods=['POST'])
+def api_browse_fs():
+    """Lists real drives, quick folders, or subdirectories on this machine so users can pick any PC path."""
+    req_data = request.json or {}
+    raw_path = str(req_data.get("path") or "").strip()
+
+    quick_places = []
+    active = get_active_library_entry()
+    if active and active["exists"]:
+        quick_places.append({"name": f"Active : {active['name']}", "path": active["path"]})
+    if os.path.isdir(DEFAULT_LIBRARY_DIR):
+        quick_places.append({"name": "Bibliothèque KJL (défaut)", "path": os.path.abspath(DEFAULT_LIBRARY_DIR)})
+    home = os.path.expanduser("~")
+    for label, sub in [("Bureau", "Desktop"), ("Documents", "Documents"), ("Téléchargements", "Downloads"), ("Dossier Utilisateur", "")]:
+        candidate = os.path.join(home, sub) if sub else home
+        if os.path.isdir(candidate):
+            quick_places.append({"name": label, "path": os.path.abspath(candidate)})
+
+    drives = []
+    if platform.system() == "Windows":
+        try:
+            import ctypes
+            mask = ctypes.windll.kernel32.GetLogicalDrives()
+            for idx in range(26):
+                if mask & (1 << idx):
+                    drv = f"{chr(65 + idx)}:\\"
+                    if os.path.isdir(drv):
+                        drives.append({"name": drv, "path": drv})
+        except Exception:
+            for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+                drv = f"{letter}:\\"
+                if os.path.isdir(drv):
+                    drives.append({"name": drv, "path": drv})
+    else:
+        drives.append({"name": "/", "path": "/"})
+
+    if not raw_path:
+        return jsonify({
+            "success": True,
+            "currentPath": "",
+            "parentPath": "",
+            "quickPlaces": quick_places,
+            "drives": drives,
+            "directories": drives,
+        })
+
+    target = os.path.abspath(raw_path)
+    if not os.path.isdir(target):
+        return api_error(f"Dossier introuvable : {target}", 404)
+
+    parent = os.path.dirname(target)
+    if parent == target:
+        parent = ""
+
+    dirs = []
+    try:
+        with os.scandir(target) as it:
+            for entry in it:
+                if entry.name.startswith(".") or entry.name in ("$RECYCLE.BIN", "System Volume Information", "node_modules"):
+                    continue
+                try:
+                    if entry.is_dir():
+                        dirs.append({"name": entry.name, "path": os.path.abspath(entry.path)})
+                except OSError:
+                    continue
+    except OSError as err:
+        return api_error(f"Accès refusé au dossier {target} : {err}", 403)
+
+    dirs.sort(key=lambda item: item["name"].lower())
+    return jsonify({
+        "success": True,
+        "currentPath": target,
+        "parentPath": parent,
+        "quickPlaces": quick_places,
+        "drives": drives,
+        "directories": dirs,
+    })
+
+
 @app.route('/api/browse_local_folder', methods=['GET', 'POST'])
 def api_browse_local_folder():
-    req_data = request.json or {}
+    req_data = (request.json or {}) if request.is_json else {}
     requested = str(req_data.get("path") or "").strip()
-    default = os.path.join(BASE_DIR, "library_source")
     if requested and os.path.isdir(requested):
         return jsonify(os.path.abspath(requested))
-    return jsonify(default)
+    active = get_active_library_entry()
+    initial = active["path"] if active and active["exists"] else DEFAULT_LIBRARY_DIR
+    picked = _pick_folder_native(initial_path=initial, title="Sélectionner un dossier sur ce PC")
+    if not picked.get("headless"):
+        return jsonify(picked.get("path") or "")
+    return jsonify(initial)
+
 
 @app.route('/api/get_local_library_content', methods=['GET', 'POST'])
 def api_get_local_library_content():
     req_data = request.json or {}
-    root_path = req_data.get("path", "")
+    requested_path = str(req_data.get("path") or "").strip()
     recursive = req_data.get("recursive", True)
-    
-    if not root_path or not os.path.isdir(root_path):
-        root_path = os.path.join(BASE_DIR, "library_source")
-    root_path = os.path.abspath(root_path)
-    
+
+    if requested_path:
+        root_path = os.path.abspath(requested_path)
+        if not os.path.isdir(root_path):
+            return api_error(f"Dossier introuvable : {root_path}", 404)
+    else:
+        active = get_active_library_entry()
+        root_path = active["path"] if active else os.path.abspath(DEFAULT_LIBRARY_DIR)
+        if not os.path.isdir(root_path):
+            return api_error(f"Dossier bibliothèque configuré introuvable : {root_path}", 404)
+
     items = []
     extensions_cat = {
         ".dwg": ("CAD", "CAO"),
@@ -935,25 +1557,29 @@ def api_get_local_library_content():
 @app.route('/api/get_all_duplicates', methods=['GET', 'POST'])
 def api_get_all_duplicates():
     req_data = request.json or {}
-    root_path = req_data.get("rootPath", "")
+    requested_path = str(req_data.get("rootPath") or "").strip()
     algorithm = req_data.get("algorithm", "sha256").lower() # support both "sha256" and "md5", default is sha256
     if algorithm not in ["sha256", "md5"]:
         algorithm = "sha256"
-        
-    
-    if not root_path or not os.path.isdir(root_path):
-        root_path = os.path.join(BASE_DIR, "library_source")
-    root_path = os.path.abspath(root_path)
-    
+
+    if requested_path:
+        root_path = os.path.abspath(requested_path)
+    else:
+        active = get_active_library_entry()
+        root_path = active["path"] if active else os.path.abspath(DEFAULT_LIBRARY_DIR)
+
+    if not os.path.isdir(root_path):
+        return api_error(f"Dossier introuvable pour l'analyse des doublons : {root_path}", 404)
+
     import collections
     duplicates = collections.defaultdict(list)
     extensions_cat = ['.dwg', '.dxf', '.dwf', '.pdf', '.docx', '.doc', '.txt', '.xlsx', '.xls', '.csv', '.zip', '.rar', '.7z', '.png', '.jpg', '.jpeg', '.bmp']
-    
+
     for dirpath, dirnames, filenames in os.walk(root_path):
         dirnames[:] = [d for d in dirnames if not d.startswith('.') and d != 'node_modules']
         if ".kjl_trash" in dirpath or ".kjl_" in dirpath:
             continue
-            
+
         for filename in filenames:
             ext = os.path.splitext(filename)[1].lower()
             if ext in extensions_cat:
@@ -974,7 +1600,7 @@ def api_get_all_duplicates():
                         "extension": ext,
                         "hash": hash_val
                     })
-                    
+
     result = []
     for h_val, files in duplicates.items():
         if len(files) > 1:
@@ -984,82 +1610,86 @@ def api_get_all_duplicates():
             })
     return jsonify(result)
 
+
 @app.route('/api/batch_add_tags', methods=['GET', 'POST'])
 def api_batch_add_tags():
     req_data = request.json or {}
     paths = req_data.get("paths", [])
     tags_list = req_data.get("tags", [])
-    
+
     tags_index = load_json_file(".kjl_tags.json", {})
-    lib_dir = os.path.join(BASE_DIR, "library_source")
+    if not isinstance(tags_index, dict):
+        tags_index = {}
     for p in paths:
-        abs_p = os.path.abspath(p)
-        rel = os.path.relpath(abs_p, lib_dir).replace('\\', '/')
-        current_tags = tags_index.get(rel, [])
+        key = asset_storage_key(p)
+        current_tags = list(tags_index.get(key, []))
         for t in tags_list:
             if t and t not in current_tags:
                 current_tags.append(t)
-        tags_index[rel] = current_tags
+        tags_index[key] = current_tags
     saved = save_json_file(".kjl_tags.json", tags_index)
     return jsonify({"success": saved, "error": None if saved else "Écriture des tags impossible."})
+
 
 @app.route('/api/batch_set_tags', methods=['GET', 'POST'])
 def api_batch_set_tags():
     req_data = request.json or {}
     paths = req_data.get("paths", [])
     tags_list = req_data.get("tags", [])
-    
+
     tags_index = load_json_file(".kjl_tags.json", {})
-    lib_dir = os.path.join(BASE_DIR, "library_source")
+    if not isinstance(tags_index, dict):
+        tags_index = {}
     clean_tags = [t.strip() for t in tags_list if t and t.strip()]
     for p in paths:
-        abs_p = os.path.abspath(p)
-        rel = os.path.relpath(abs_p, lib_dir).replace('\\', '/')
-        tags_index[rel] = list(set(clean_tags))
+        key = asset_storage_key(p)
+        tags_index[key] = list(set(clean_tags))
     saved = save_json_file(".kjl_tags.json", tags_index)
     return jsonify({"success": saved, "error": None if saved else "Écriture des tags impossible."})
+
 
 @app.route('/api/move_to_trash', methods=['GET', 'POST'])
 def api_move_to_trash():
     req_data = request.json or {}
     filepaths = req_data.get("filepaths", [])
-    
+
     trash_dir = os.path.join(BASE_DIR, "library_source", ".kjl_trash")
     os.makedirs(trash_dir, exist_ok=True)
     trash_index = load_json_file(".kjl_trash/trash_index.json", {})
-    lib_dir = os.path.join(BASE_DIR, "library_source")
+    if not isinstance(trash_index, dict):
+        trash_index = {}
     if not isinstance(filepaths, list):
         filepaths = [filepaths]
-        
+
     success_count = 0
     errors = []
-    
+
     for fp in filepaths:
         abs_fp = os.path.abspath(fp)
         if not os.path.exists(abs_fp):
             errors.append(f"Fichier inexistant: {fp}")
             continue
-            
+
         filename = os.path.basename(abs_fp)
-        timestamp = datetime.now().strftime("%Y%m%d%H%M%S")
+        timestamp = datetime.now().strftime("%Y%m%d%H%M%S_%f")
         trash_filename = f"{timestamp}_{filename}"
         dest_path = os.path.join(trash_dir, trash_filename)
-        
+
         try:
             shutil.move(abs_fp, dest_path)
-            rel_fp = os.path.relpath(abs_fp, lib_dir).replace('\\', '/')
+            sz = os.path.getsize(dest_path)
             trash_index[trash_filename] = {
                 "original_path": abs_fp,
-                "rel_path": rel_fp,
+                "rel_path": asset_storage_key(abs_fp),
                 "filename": filename,
                 "deleted_at": datetime.now().strftime("%d/%m/%Y %H:%M"),
-                "size": f"{os.path.getsize(dest_path) / 1024:.1f} KB" if os.path.getsize(dest_path) < 1024*1024 else f"{os.path.getsize(dest_path) / (1024*1024):.2f} MB",
+                "size": format_size(sz),
                 "extension": os.path.splitext(filename)[1].lower()
             }
             success_count += 1
         except Exception as e:
             errors.append(f"Erreur smart-trash : {str(e)}")
-            
+
     save_json_file(".kjl_trash/trash_index.json", trash_index)
     return jsonify({"success": success_count > 0, "count": success_count, "errors": errors})
 
@@ -1162,21 +1792,18 @@ def api_add_to_virtual_collection():
     req_data = request.json or {}
     coll_name = req_data.get("collName", "")
     filepaths = req_data.get("filepaths", [])
-    
+
     colls = load_json_file(".kjl_collections.json", {})
     if coll_name not in colls:
         return api_error("Collection introuvable.", 404)
 
-    lib_dir = os.path.join(BASE_DIR, "library_source")
-    added = []
     for fp in filepaths:
         abs_fp = os.path.abspath(fp)
         if not os.path.exists(abs_fp):
             continue
-        rel = os.path.relpath(abs_fp, lib_dir).replace('\\', '/')
-        if rel not in colls[coll_name]:
-            colls[coll_name].append(rel)
-            added.append(rel)
+        key = asset_storage_key(abs_fp)
+        if key not in colls[coll_name]:
+            colls[coll_name].append(key)
 
     if not save_json_file(".kjl_collections.json", colls):
         return api_error("Écriture des collections impossible.")
@@ -1187,15 +1814,15 @@ def api_remove_from_virtual_collection():
     req_data = request.json or {}
     coll_name = req_data.get("collName", "")
     filepaths = req_data.get("filepaths", [])
-    
+
     colls = load_json_file(".kjl_collections.json", {})
     if coll_name in colls:
-        lib_dir = os.path.join(BASE_DIR, "library_source")
         for fp in filepaths:
-            abs_fp = os.path.abspath(fp)
-            rel = os.path.relpath(abs_fp, lib_dir).replace('\\', '/')
-            if rel in colls[coll_name]:
-                colls[coll_name].remove(rel)
+            key = asset_storage_key(fp)
+            if key in colls[coll_name]:
+                colls[coll_name].remove(key)
+            elif fp in colls[coll_name]:
+                colls[coll_name].remove(fp)
         save_json_file(".kjl_collections.json", colls)
     return jsonify(colls)
 
@@ -1239,13 +1866,10 @@ def api_insert_cad_block():
     if not filepath:
         return api_error("Chemin de bloc manquant.", 400)
 
-    abs_path = os.path.abspath(filepath)
-    if not os.path.exists(abs_path):
-        candidate = os.path.join(BASE_DIR, "library_source", filepath)
-        if os.path.exists(candidate):
-            abs_path = candidate
-    if not os.path.exists(abs_path):
-        return api_error(f"Fichier introuvable : {filepath}", 404)
+    try:
+        abs_path = resolve_document_path(filepath)
+    except Exception as err:
+        return api_error(str(err), 404)
 
     payload = cad_proxy(
         "cad/insert_cad_block",
@@ -1258,7 +1882,7 @@ def api_insert_cad_block():
         },
         error_prefix="Insertion AutoCAD impossible",
     )
-    payload["path"] = filepath
+    payload["path"] = abs_path
     cad_logger.success("NET", f"Bloc '{payload.get('blockName', '')}' inséré ({payload.get('strategy', '')}).", insert=True)
     return jsonify(payload)
 
@@ -1320,8 +1944,8 @@ def api_update_entities_live():
 
 @app.route('/api/run_version_audit', methods=['GET', 'POST'])
 def api_run_version_audit():
-    """Compares the source hash stored on each block definition with the library file."""
-    records = library_asset_records()
+    """Compares the source hash stored on each block definition with the configured library files."""
+    records = library_asset_records(all_libraries=True)
     by_name = {record["name"].upper(): record for record in records}
     cad_items = cad_proxy("cad/run_version_audit", {}, error_prefix="Audit des blocs impossible")
 
@@ -1331,8 +1955,7 @@ def api_run_version_audit():
         record = by_name.get(name)
         library_version = ""
         if record:
-            library_path = os.path.join(BASE_DIR, "library_source", record["path"])
-            library_version = get_file_sha256(library_path)[:12].upper()
+            library_version = get_file_sha256(record["fullPath"])[:12].upper()
         current_version = str(item.get("current_version") or "").upper()
         status = (
             "unavailable" if not library_version
@@ -1345,6 +1968,7 @@ def api_run_version_audit():
             "name": name,
             "current_version": current_version,
             "library_version": library_version,
+            "library_name": record["libraryName"] if record else "",
             "count": int(item.get("count") or 0),
             "status": status,
         })
@@ -1356,12 +1980,15 @@ def api_update_asset():
     """ Replaces real block occurrences in the active drawing with the library DWG. """
     req_data = request.json or {}
     name = str(req_data.get("name") or "").strip()
-    record = next((r for r in library_asset_records()
-                   if r["name"].upper() == name.upper() or r["path"] == name), None)
+    record = next(
+        (r for r in library_asset_records(all_libraries=True)
+         if r["name"].upper() == name.upper() or r["path"] == name or r["relativePath"] == name),
+        None,
+    )
     if not record:
         return api_error("Asset bibliothèque introuvable.", 404)
 
-    source_path = os.path.join(BASE_DIR, "library_source", record["path"])
+    source_path = record["fullPath"]
     return jsonify(cad_proxy(
         "cad/update_asset",
         {"blockName": record["name"], "sourcePath": source_path},

@@ -1745,7 +1745,7 @@ public sealed class CadDocumentOps
 
         int? AddPoint(double x, double y, double z)
         {
-            if (points.Count >= 400) return null;
+            if (points.Count >= 1200) return null;
             points.Add(new { x, y, z });
             return points.Count - 1;
         }
@@ -1779,33 +1779,42 @@ public sealed class CadDocumentOps
             }
             else if (ent is Circle circle)
             {
-                var centerIdx = AddPoint(circle.Center.X, circle.Center.Y, circle.Center.Z);
-                for (int angle = 0; angle < 360; angle += 45)
+                const int segments = 24;
+                var ring = new List<int>();
+                for (int s = 0; s < segments; s++)
                 {
-                    double rad = angle * Math.PI / 180.0;
-                    var other = AddPoint(
+                    double rad = s * (2.0 * Math.PI / segments);
+                    var ptIdx = AddPoint(
                         circle.Center.X + circle.Radius * Math.Cos(rad),
                         circle.Center.Y + circle.Radius * Math.Sin(rad),
                         circle.Center.Z
                     );
-                    if (centerIdx.HasValue && other.HasValue)
-                        edges.Add(new[] { centerIdx.Value, other.Value });
+                    if (ptIdx.HasValue) ring.Add(ptIdx.Value);
                 }
+                for (int s = 0; s < ring.Count - 1; s++)
+                    edges.Add(new[] { ring[s], ring[s + 1] });
+                if (ring.Count > 2)
+                    edges.Add(new[] { ring[^1], ring[0] });
             }
             else if (ent is Arc arc)
             {
-                var centerIdx = AddPoint(arc.Center.X, arc.Center.Y, arc.Center.Z);
-                for (int angle = 0; angle < 360; angle += 45)
+                const int segments = 16;
+                double start = arc.StartAngle;
+                double end = arc.EndAngle;
+                if (end <= start) end += 2.0 * Math.PI;
+                var arcPts = new List<int>();
+                for (int s = 0; s <= segments; s++)
                 {
-                    double rad = angle * Math.PI / 180.0;
-                    var other = AddPoint(
+                    double rad = start + (end - start) * s / segments;
+                    var ptIdx = AddPoint(
                         arc.Center.X + arc.Radius * Math.Cos(rad),
                         arc.Center.Y + arc.Radius * Math.Sin(rad),
                         arc.Center.Z
                     );
-                    if (centerIdx.HasValue && other.HasValue)
-                        edges.Add(new[] { centerIdx.Value, other.Value });
+                    if (ptIdx.HasValue) arcPts.Add(ptIdx.Value);
                 }
+                for (int s = 0; s < arcPts.Count - 1; s++)
+                    edges.Add(new[] { arcPts[s], arcPts[s + 1] });
             }
             else if (ent is BlockReference br)
             {
