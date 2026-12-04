@@ -1,11 +1,14 @@
 
 import React, { useRef, useEffect, useState } from 'react';
-import { X, Trash2, Clock, CheckCircle2, AlertCircle, Info, Copy, Download, AlertTriangle, Play, RefreshCw, Terminal } from 'lucide-react';
+import { X, Trash2, Clock, CheckCircle2, AlertCircle, Info, Copy, Download, AlertTriangle, Play, RefreshCw, Terminal, FileSpreadsheet } from 'lucide-react';
 import { CADService } from '../bridge.ts';
+import { useToast } from './ToastContext.tsx';
 
 export interface LogEntry {
   id: string;
   timestamp: string;
+  isoTimestamp?: string;
+  documentName?: string;
   message: string;
   type: 'info' | 'success' | 'error' | 'warning';
   source?: 'frontend' | 'backend' | 'system' | 'ui';
@@ -16,9 +19,36 @@ interface LogDrawerProps {
   onClose: () => void;
   logs: LogEntry[];
   onClear: () => void;
+  activeFile?: string;
 }
 
-const LogDrawer: React.FC<LogDrawerProps> = ({ isOpen, onClose, logs, onClear }) => {
+const escapeCsvCell = (raw: unknown): string => {
+  const str = raw === null || raw === undefined ? '' : String(raw);
+  const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  if (/[",\r\n;]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
+};
+
+const buildCsvContent = (headers: string[], rows: unknown[][]): string => {
+  const lines = [
+    headers.map(escapeCsvCell).join(','),
+    ...rows.map((row) => row.map(escapeCsvCell).join(',')),
+  ];
+  return `\uFEFF${lines.join('\r\n')}`;
+};
+
+const sanitizeFileSlug = (name?: string): string => {
+  if (!name) return 'global';
+  const base = name.split(/[/\\]/).pop() || name;
+  const stem = base.replace(/\.[^/.]+$/, '');
+  const slug = stem.replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40);
+  return slug || 'global';
+};
+
+const LogDrawer: React.FC<LogDrawerProps> = ({ isOpen, onClose, logs, onClear, activeFile }) => {
+  const { addToast } = useToast();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [isRunningTest, setIsRunningTest] = useState(false);
   const [testResult, setTestResult] = useState<any>(null);
@@ -62,22 +92,104 @@ const LogDrawer: React.FC<LogDrawerProps> = ({ isOpen, onClose, logs, onClear })
     }
   };
 
-  const handleCopy = () => {
-    const text = logs.map(l => `[${l.timestamp}] [${l.source || 'system'}] [${l.type.toUpperCase()}] ${l.message}`).join('\n');
-    navigator.clipboard.writeText(text);
-  };
-
-  const handleDownload = () => {
-    const text = logs.map(l => `[${l.timestamp}] [${l.source || 'system'}] [${l.type.toUpperCase()}] ${l.message}`).join('\n');
-    const blob = new Blob([text], { type: 'text/plain' });
+  const triggerFileDownload = (content: string, mimeType: string, filename: string) => {
+    const blob = new Blob([content], { type: mimeType });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `kjl-logs-${new Date().toISOString().split('T')[0]}.txt`;
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
+  };
+
+  const handleCopy = async () => {
+    const text = showComLogs
+      ? comLogs
+          .map((l: any) => `[${l.timestamp || ''}] [${l.layer || 'CAD'}] [${String(l.level || 'info').toUpperCase()}] ${l.message || ''}`)
+          .join('\n')
+      : logs
+          .map((l) => `[${l.isoTimestamp || l.timestamp}] [${l.source || 'system'}] [${l.type.toUpperCase()}] ${l.message}`)
+          .join('\n');
+    if (!text) {
+      addToast('Aucun log à copier.', 'info');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(text);
+      addToast('Journal copié dans le presse-papiers.', 'success');
+    } catch {
+      addToast('Impossible de copier dans le presse-papiers.', 'error');
+    }
+  };
+
+  const handleDownload = () => {
+    const dateStamp = new Date().toISOString().split('T')[0];
+    const projectSlug = sanitizeFileSlug(activeFile);
+    if (showComLogs) {
+      if (comLogs.length === 0) {
+        addToast('Aucun log COM à exporter.', 'info');
+        return;
+      }
+      const text = comLogs
+        .map((l: any) => `[${l.timestamp || ''}] [${l.layer || 'CAD'}] [${String(l.level || 'info').toUpperCase()}] ${l.message || ''}${l.metadata && Object.keys(l.metadata).length > 0 ? ' | ' + JSON.stringify(l.metadata) : ''}`)
+        .join('\n');
+      triggerFileDownload(text, 'text/plain;charset=utf-8', `kjl-com-logs-${projectSlug}-${dateStamp}.txt`);
+      addToast(`Journal COM exporté (${comLogs.length} entrées).`, 'success');
+      return;
+    }
+    if (logs.length === 0) {
+      addToast('Aucun événement système à exporter.', 'info');
+      return;
+    }
+    const text = logs
+      .map((l) => `[${l.isoTimestamp || l.timestamp}] [${l.documentName || activeFile || 'global'}] [${l.source || 'system'}] [${l.type.toUpperCase()}] ${l.message}`)
+      .join('\n');
+    triggerFileDownload(text, 'text/plain;charset=utf-8', `kjl-logs-${projectSlug}-${dateStamp}.txt`);
+    addToast(`Journal système exporté (${logs.length} entrées).`, 'success');
+  };
+
+  const handleExportCSV = () => {
+    const dateStamp = new Date().toISOString().split('T')[0];
+    const projectSlug = sanitizeFileSlug(activeFile);
+
+    if (showComLogs) {
+      if (comLogs.length === 0) {
+        addToast('Aucun log COM à exporter en CSV.', 'info');
+        return;
+      }
+      const headers = ['Horodatage', 'Dessin CAD', 'Couche', 'Niveau', 'Message', 'Métadonnées'];
+      const rows = comLogs.map((l: any) => [
+        l.timestamp || '',
+        activeFile || '',
+        l.layer || 'CAD',
+        String(l.level || 'info').toUpperCase(),
+        l.message || '',
+        l.metadata && Object.keys(l.metadata).length > 0 ? JSON.stringify(l.metadata) : '',
+      ]);
+      const csv = buildCsvContent(headers, rows);
+      triggerFileDownload(csv, 'text/csv;charset=utf-8;', `kjl-audit-com-${projectSlug}-${dateStamp}.csv`);
+      addToast(`Export CSV COM téléchargé (${comLogs.length} entrées).`, 'success');
+      return;
+    }
+
+    if (logs.length === 0) {
+      addToast('Aucun log système à exporter en CSV.', 'info');
+      return;
+    }
+    const headers = ['Date ISO', 'Heure locale', 'Dessin CAD', 'Source', 'Niveau', 'Message'];
+    const rows = logs.map((l) => [
+      l.isoTimestamp || '',
+      l.timestamp,
+      l.documentName || activeFile || '',
+      l.source || 'system',
+      l.type.toUpperCase(),
+      l.message,
+    ]);
+    const csv = buildCsvContent(headers, rows);
+    triggerFileDownload(csv, 'text/csv;charset=utf-8;', `kjl-audit-systeme-${projectSlug}-${dateStamp}.csv`);
+    addToast(`Export CSV téléchargé (${logs.length} entrées).`, 'success');
   };
 
   if (!isOpen) return null;
@@ -115,7 +227,15 @@ const LogDrawer: React.FC<LogDrawerProps> = ({ isOpen, onClose, logs, onClear })
           <button onClick={handleCopy} className="p-1.5 text-slate-500 hover:text-blue-500 dark:hover:text-blue-400 transition-colors" title="Copier le journal">
             <Copy size={15} />
           </button>
-          <button onClick={handleDownload} className="p-1.5 text-slate-500 hover:text-emerald-500 dark:hover:text-emerald-400 transition-colors" title="Enregistrer le journal">
+          <button
+            onClick={handleExportCSV}
+            className="px-1.5 py-1 rounded-lg text-slate-500 hover:text-emerald-600 dark:hover:text-emerald-400 hover:bg-emerald-500/10 transition-colors flex items-center gap-1"
+            title="Exporter les logs d'activité au format CSV (Audit)"
+          >
+            <FileSpreadsheet size={14} />
+            <span className="text-[10px] font-black">CSV</span>
+          </button>
+          <button onClick={handleDownload} className="p-1.5 text-slate-500 hover:text-emerald-500 dark:hover:text-emerald-400 transition-colors" title="Enregistrer le journal (.txt)">
             <Download size={15} />
           </button>
           <button onClick={onClear} className="p-1.5 text-slate-500 hover:text-red-500 dark:hover:text-red-400 transition-colors" title="Effacer tout">

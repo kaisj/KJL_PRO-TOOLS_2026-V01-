@@ -44,6 +44,7 @@ function App() {
   const prevFile = useRef(activeFile);
   const watchdogIssueLogged = useRef(false);
   const restoredOfflineRef = useRef(false);
+  const activeFileRef = useRef('');
 
   useEffect(() => {
     addLog("Lancement du système KJL Pro v2026...", "info", "system");
@@ -136,7 +137,19 @@ function App() {
 
 
   const addLog = (message: string, type: 'info' | 'success' | 'error' | 'warning' = 'info', source: 'frontend' | 'backend' | 'system' | 'ui' = 'system') => {
-    setLogs(prev => [...prev, { id: Date.now().toString() + Math.random().toString(36).substring(7), timestamp: new Date().toLocaleTimeString(), message, type, source }]);
+    const now = new Date();
+    setLogs(prev => [
+      ...prev,
+      {
+        id: Date.now().toString() + Math.random().toString(36).substring(7),
+        timestamp: now.toLocaleTimeString(),
+        isoTimestamp: now.toISOString(),
+        documentName: activeFileRef.current || undefined,
+        message,
+        type,
+        source,
+      },
+    ]);
   };
 
   const handleFileChange = async (file: string) => {
@@ -296,6 +309,10 @@ function App() {
 
   const effectiveActiveFile = activeFile || workspaceState.cadFileName || '';
 
+  useEffect(() => {
+    activeFileRef.current = effectiveActiveFile;
+  }, [effectiveActiveFile]);
+
   return (
     <ColorManagerProvider>
     <div className="flex h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden font-sans">
@@ -372,6 +389,7 @@ function App() {
             onClose={() => setShowLogs(false)} 
             logs={logs} 
             onClear={() => setLogs([])}
+            activeFile={effectiveActiveFile}
           />
 
           <QuickSettingsDrawer
