@@ -9,6 +9,7 @@
     <AssemblyName>KJLProToolsBridge</AssemblyName>
     <RootNamespace>KJLProToolsBridge</RootNamespace>
     <AutoCADDir Condition="'$(AutoCADDir)' == '' and '$(TargetFramework)' == 'net8.0-windows' and Exists('C:\Program Files\Autodesk\AutoCAD 2025\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD 2025</AutoCADDir>
+    <AutoCADDir Condition="'$(AutoCADDir)' == '' and '$(TargetFramework)' == 'net8.0-windows' and Exists('C:\Program Files\Autodesk\AutoCAD 2026\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD 2026</AutoCADDir>
     <AutoCADDir Condition="'$(AutoCADDir)' == '' and '$(TargetFramework)' == 'net10.0-windows' and Exists('C:\Program Files\Autodesk\AutoCAD 2027\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD 2027</AutoCADDir>
     <AppendTargetFrameworkToOutputPath>true</AppendTargetFrameworkToOutputPath>
     <OutputPath>bin\$(Configuration)\</OutputPath>

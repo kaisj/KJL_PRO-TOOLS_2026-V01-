@@ -16,22 +16,26 @@ import LibraryView from './components/tools/LibraryView.tsx';
 import AdvancedTools from './components/tools/AdvancedTools.tsx';
 import Settings from './components/tools/Settings.tsx';
 import { CADService, CADHeartbeat } from './bridge.ts';
-import type { OpenDrawing } from './bridge.ts';
+import type { OpenDrawing, InstalledAutoCADVersion } from './bridge.ts';
+import { launchInstalledAutoCAD } from './utils/autocadLauncher.ts';
 
 // Importation des types et du ToastContext
 import { ToolType } from './types.ts';
 import { useToast } from './components/ToastContext.tsx';
 import { ColorManagerProvider } from './components/shared/ColorManagerContext.tsx';
 import { useTheme } from './useTheme.ts';
+import { workspaceStore, WorkspaceStoreState } from './utils/workspaceStore.ts';
 
 function App() {
   const [activeTool, setActiveTool] = useState<ToolType>('dashboard');
   const [isConnected, setIsConnected] = useState(false);
   const [activeFile, setActiveFile] = useState('');
+  const [documentPath, setDocumentPath] = useState('');
   const [availableDrawings, setAvailableDrawings] = useState<OpenDrawing[]>([]);
   const [showLogs, setShowLogs] = useState(false);
   const [showQuickSettings, setShowQuickSettings] = useState(false);
   const [logs, setLogs] = useState<any[]>([]);
+  const [workspaceState, setWorkspaceState] = useState<WorkspaceStoreState>(() => workspaceStore.getState());
   const { isDarkMode, toggleTheme, setTheme } = useTheme();
 
   const { addToast } = useToast();
@@ -39,6 +43,7 @@ function App() {
   const prevConnected = useRef(isConnected);
   const prevFile = useRef(activeFile);
   const watchdogIssueLogged = useRef(false);
+  const restoredOfflineRef = useRef(false);
 
   useEffect(() => {
     addLog("Lancement du système KJL Pro v2026...", "info", "system");
@@ -52,8 +57,10 @@ function App() {
       setIsConnected(state.connected);
       if (state.connected && state.active_document) {
         setActiveFile(state.active_document);
+        setDocumentPath(state.document_path || '');
       } else {
         setActiveFile('');
+        setDocumentPath('');
       }
       setAvailableDrawings(state.connected ? state.open_documents : []);
 
@@ -65,11 +72,32 @@ function App() {
       }
     });
 
+    const unsubWorkspace = workspaceStore.subscribe(setWorkspaceState);
+    workspaceStore.refreshRecentList();
+
     return () => {
       unsubscribe();
+      unsubWorkspace();
       CADHeartbeat.stop();
     };
   }, []);
+
+  // Auto-load persisted CAD workspace when AutoCAD opens/switches drawing, or restore last session offline
+  useEffect(() => {
+    if (activeFile) {
+      workspaceStore.loadForCadDrawing(activeFile, documentPath);
+      return;
+    }
+    if (!restoredOfflineRef.current) {
+      restoredOfflineRef.current = true;
+      workspaceStore.restoreLastSessionIfDisconnected().then((restored) => {
+        if (restored) {
+          const st = workspaceStore.getState();
+          addLog(`Session restaurée depuis le disque : ${st.projectName}`, "info", "system");
+        }
+      });
+    }
+  }, [activeFile, documentPath]);
 
   // Monitor connection states
   useEffect(() => {
@@ -159,6 +187,115 @@ function App() {
     });
   };
 
+  const handleSaveWorkspace = async () => {
+    try {
+      const saved = await workspaceStore.saveNow({ silent: false });
+      if (saved) {
+        addToast(`Projet « ${saved.projectName} » enregistré sur disque.`, "success");
+      }
+    } catch (err: any) {
+      addToast(`Enregistrement impossible : ${err?.message || String(err)}`, "error");
+    }
+  };
+
+  const handleSaveWorkspaceAs = async () => {
+    try {
+      const res = await workspaceStore.saveAsDialog();
+      if (!res.cancelled && res.targetPath) {
+        addToast(`Projet enregistré sous : ${res.targetPath}`, "success");
+      }
+    } catch (err: any) {
+      addToast(`Enregistrement sous impossible : ${err?.message || String(err)}`, "error");
+    }
+  };
+
+  const handleOpenWorkspace = async () => {
+    try {
+      const res = await workspaceStore.openFromDialog();
+      if (!res.cancelled && res.snapshot) {
+        addToast(`Projet « ${res.snapshot.projectName} » ouvert.`, "success");
+      }
+    } catch (err: any) {
+      addToast(`Ouverture du projet impossible : ${err?.message || String(err)}`, "error");
+    }
+  };
+
+  const handleOpenRecentWorkspace = async (id: string) => {
+    try {
+      const snap = await workspaceStore.openById(id);
+      if (snap) {
+        addToast(`Données CAD restaurées : ${snap.cadFileName || snap.projectName}`, "success");
+      } else {
+        addToast("Sauvegarde introuvable sur le disque.", "error");
+      }
+    } catch (err: any) {
+      addToast(`Chargement impossible : ${err?.message || String(err)}`, "error");
+    }
+  };
+
+  const handleDeleteRecentWorkspace = async (id: string) => {
+    try {
+      await workspaceStore.deleteRecent(id);
+      addToast("Sauvegarde supprimée.", "info");
+    } catch (err: any) {
+      addToast(`Suppression impossible : ${err?.message || String(err)}`, "error");
+    }
+  };
+
+  const handleNewWorkspace = () => {
+    workspaceStore.createNewWorkspace();
+    addToast("Nouvel espace de travail initialisé.", "info");
+  };
+
+  const handleLaunchAutoCAD = async (version: InstalledAutoCADVersion) => {
+    addLog(`Ouverture de ${version.name} (${version.exePath})...`, "info", "system");
+    try {
+      const res = await launchInstalledAutoCAD(version.id);
+      if (res?.success) {
+        if (res.action === 'focused') {
+          addToast(`${version.name} déjà ouvert — fenêtre mise au premier plan.`, "success");
+          addLog(`${version.name} mis au premier plan.`, "success", "backend");
+        } else {
+          addToast(`Lancement de ${version.name} en cours...`, "success");
+          addLog(`${version.name} démarré (PID ${res.pid ?? '?'}).`, "success", "backend");
+          setTimeout(() => {
+            CADHeartbeat.forceReconnect();
+          }, 4000);
+        }
+      } else {
+        const msg = res?.error || "Impossible d'ouvrir AutoCAD.";
+        addToast(msg, "error");
+        addLog(msg, "error", "backend");
+      }
+    } catch (err: any) {
+      const msg = err?.message || String(err);
+      addToast(`Lancement AutoCAD impossible : ${msg}`, "error");
+      addLog(`Lancement AutoCAD impossible : ${msg}`, "error", "backend");
+    }
+  };
+
+  // Global CAD workspace shortcuts (Ctrl+S, Ctrl+Shift+S, Ctrl+O)
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (!(ev.ctrlKey || ev.metaKey)) return;
+      const key = ev.key.toLowerCase();
+      if (key === 's' && ev.shiftKey) {
+        ev.preventDefault();
+        handleSaveWorkspaceAs();
+      } else if (key === 's') {
+        ev.preventDefault();
+        handleSaveWorkspace();
+      } else if (key === 'o') {
+        ev.preventDefault();
+        handleOpenWorkspace();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const effectiveActiveFile = activeFile || workspaceState.cadFileName || '';
+
   return (
     <ColorManagerProvider>
     <div className="flex h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 overflow-hidden font-sans">
@@ -167,12 +304,20 @@ function App() {
       <div className="flex-1 flex flex-col min-w-0">
         <Header
           isConnected={isConnected}
-          activeFile={activeFile}
+          activeFile={effectiveActiveFile}
           availableDrawings={availableDrawings}
           onFileChange={handleFileChange}
           onReconnect={handleReconnect}
           isDarkMode={isDarkMode}
           toggleTheme={toggleTheme}
+          workspaceState={workspaceState}
+          onNewWorkspace={handleNewWorkspace}
+          onOpenWorkspace={handleOpenWorkspace}
+          onOpenRecentWorkspace={handleOpenRecentWorkspace}
+          onDeleteRecentWorkspace={handleDeleteRecentWorkspace}
+          onSaveWorkspace={handleSaveWorkspace}
+          onSaveWorkspaceAs={handleSaveWorkspaceAs}
+          onLaunchAutoCAD={handleLaunchAutoCAD}
         />
         
         <div className="flex-1 flex overflow-hidden relative">
@@ -181,7 +326,7 @@ function App() {
             <div className={activeTool === 'preview' ? "w-full h-full flex flex-col" : "hidden"}>
               <div className="flex-1 relative">
                 <PolylinePreview
-                  activeFile={activeFile}
+                  activeFile={effectiveActiveFile}
                   isActive={activeTool === 'preview'}
                   isDarkMode={isDarkMode}
                 />
@@ -195,19 +340,19 @@ function App() {
                   <Dashboard onNavigate={setActiveTool} />
                 </div>
                 <div className={activeTool === 'polyline' ? "" : "hidden"}>
-                  <PolylineTools activeFile={activeFile} isActive={activeTool === 'polyline'} />
+                  <PolylineTools activeFile={effectiveActiveFile} isActive={activeTool === 'polyline'} />
                 </div>
                 <div className={activeTool === 'counter' ? "" : "hidden"}>
-                  <BlockCounter activeFile={activeFile} />
+                  <BlockCounter activeFile={effectiveActiveFile} />
                 </div>
                 <div className={activeTool === 'layers' ? "" : "hidden"}>
-                  <LayerManager activeFile={activeFile} />
+                  <LayerManager activeFile={effectiveActiveFile} />
                 </div>
                 <div className={activeTool === 'blocks' ? "" : "hidden"}>
-                  <BlockManager activeFile={activeFile} />
+                  <BlockManager activeFile={effectiveActiveFile} />
                 </div>
                 <div className={activeTool === 'colorizer' ? "" : "hidden"}>
-                  <BlockColorizer activeFile={activeFile} isConnected={isConnected} />
+                  <BlockColorizer activeFile={effectiveActiveFile} isConnected={isConnected} />
                 </div>
                 <div className={activeTool === 'library' ? "" : "hidden"}>
                   <LibraryView isDarkMode={isDarkMode} />

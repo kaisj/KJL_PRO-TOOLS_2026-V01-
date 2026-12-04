@@ -180,14 +180,19 @@ public sealed class BridgeRuntime
     /// Executes an interactive operation (e.g. Editor.GetEntity) in AutoCAD's official command context.
     /// Never blocks /cad/state or other background status reads.
     /// </summary>
-    public async Task<T> ExecuteInCommandContextAsync<T>(Func<Document, T> work, int timeoutMs = 120000)
+    public async Task<T> ExecuteInCommandContextAsync<T>(Func<Document, T> work, int timeoutMs = 120000, bool bringToFront = false)
     {
         var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var cts = new CancellationTokenSource(timeoutMs);
         using var reg = cts.Token.Register(() =>
             tcs.TrySetException(new ApiException(504, "Délai d'attente dépassé lors de la commande interactive AutoCAD.")));
 
-        var doc = await InvokeOnCadThreadAsync(d => d, requireDocument: true, timeoutMs: 10000);
+        var doc = await InvokeOnCadThreadAsync(d =>
+        {
+            if (bringToFront)
+                CadHelpers.BringAutoCADToFrontMaximized();
+            return d;
+        }, requireDocument: true, timeoutMs: 10000);
         if (doc == null)
         {
             throw new ApiException(503, "Aucun dessin AutoCAD actif.");
@@ -198,6 +203,8 @@ public sealed class BridgeRuntime
             {
                 try
                 {
+                    if (bringToFront)
+                        CadHelpers.BringAutoCADToFrontMaximized();
                     var active = AcadApp.DocumentManager.MdiActiveDocument ?? doc;
                     var result = work(active);
                     tcs.TrySetResult(result);

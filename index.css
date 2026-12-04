@@ -94,6 +94,25 @@ html.dark ::-webkit-scrollbar-thumb:hover {
   animation: border-pulse-red 2s infinite ease-in-out;
 }
 
+@keyframes neon-red-button {
+  0%, 100% {
+    background-color: #dc2626;
+    border-color: #ff4d6d;
+    box-shadow: 0 0 8px rgba(255, 23, 68, 0.75), 0 0 20px rgba(239, 68, 68, 0.55);
+    transform: scale(1);
+  }
+  50% {
+    background-color: #ff1744;
+    border-color: #ffe5ec;
+    box-shadow: 0 0 16px rgba(255, 23, 68, 1), 0 0 34px rgba(255, 23, 68, 0.9);
+    transform: scale(1.02);
+  }
+}
+
+.animate-neon-red-btn {
+  animation: neon-red-button 0.85s infinite ease-in-out;
+}
+
 .glow-neon-orange {
   text-shadow: 0 0 5px rgba(249, 115, 22, 0.6), 0 0 12px rgba(249, 115, 22, 0.85);
 }

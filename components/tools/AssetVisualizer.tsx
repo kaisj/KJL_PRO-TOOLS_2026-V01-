@@ -39,7 +39,7 @@ const AssetVisualizer: React.FC<AssetVisualizerProps> = ({ assetId, autoRotateIn
         setGeometry(data);
         if (data.states && data.states.length > 0) setSelectedState(data.states[0]);
       } catch (e) {
-        console.error(e);
+        console.warn(e);
       } finally {
         setLoading(false);
       }

@@ -44,7 +44,7 @@ const LogDrawer: React.FC<LogDrawerProps> = ({ isOpen, onClose, logs, onClear })
       const message = e instanceof Error ? e.message : String(e);
       setComLogsError(message);
       setShowComLogs(true);
-      console.error("Error fetching CAD COM logs:", e);
+      console.warn("Error fetching CAD COM logs:", e);
     }
   };
 

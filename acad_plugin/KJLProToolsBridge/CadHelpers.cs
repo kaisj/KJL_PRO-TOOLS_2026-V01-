@@ -1,9 +1,12 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Autodesk.AutoCAD.ApplicationServices;
 using Autodesk.AutoCAD.DatabaseServices;
+using AcadApp = Autodesk.AutoCAD.ApplicationServices.Core.Application;
 
 namespace KJLProToolsBridge;
 
@@ -194,5 +197,131 @@ public static class CadHelpers
             JsonValueKind.String => bool.TryParse(prop.GetString(), out var b) ? b : fallback,
             _ => fallback
         };
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll")]
+    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    private static extern bool BringWindowToTop(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetFocus(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern void SwitchToThisWindow(IntPtr hWnd, bool fAltTab);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(
+        IntPtr hWnd,
+        IntPtr hWndInsertAfter,
+        int X,
+        int Y,
+        int cx,
+        int cy,
+        uint uFlags);
+
+    private const int SW_RESTORE = 9;
+    private const int SW_MAXIMIZE = 3;
+    private static readonly IntPtr HWND_TOPMOST = new(-1);
+    private static readonly IntPtr HWND_NOTOPMOST = new(-2);
+    private const uint SWP_NOMOVE = 0x0002;
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_SHOWWINDOW = 0x0040;
+
+    /// <summary>
+    /// Restores AutoCAD if minimized, maximizes it to full screen, and forces it
+    /// to the foreground ahead of browser/IDE windows on AutoCAD's UI thread.
+    /// </summary>
+    public static void BringAutoCADToFrontMaximized()
+    {
+        try
+        {
+            IntPtr hwnd = IntPtr.Zero;
+            try
+            {
+                hwnd = AcadApp.MainWindow?.Handle ?? IntPtr.Zero;
+            }
+            catch
+            {
+                hwnd = IntPtr.Zero;
+            }
+
+            if (hwnd == IntPtr.Zero)
+                hwnd = Process.GetCurrentProcess().MainWindowHandle;
+
+            if (hwnd == IntPtr.Zero) return;
+
+            IntPtr fgHwnd = GetForegroundWindow();
+            uint currentThread = GetCurrentThreadId();
+            uint fgThread = fgHwnd != IntPtr.Zero ? GetWindowThreadProcessId(fgHwnd, out _) : 0;
+            uint targetThread = GetWindowThreadProcessId(hwnd, out _);
+
+            bool fgAttached = false;
+            bool targetAttached = false;
+            try
+            {
+                if (fgThread != 0 && fgThread != currentThread)
+                    fgAttached = AttachThreadInput(currentThread, fgThread, true);
+                if (targetThread != 0 && targetThread != currentThread && targetThread != fgThread)
+                    targetAttached = AttachThreadInput(currentThread, targetThread, true);
+
+                if (IsIconic(hwnd))
+                    ShowWindow(hwnd, SW_RESTORE);
+
+                ShowWindow(hwnd, SW_MAXIMIZE);
+                BringWindowToTop(hwnd);
+                SetForegroundWindow(hwnd);
+
+                if (GetForegroundWindow() != hwnd)
+                {
+                    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                    SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+                    SwitchToThisWindow(hwnd, true);
+                    ShowWindow(hwnd, SW_MAXIMIZE);
+                    SetForegroundWindow(hwnd);
+                }
+
+                SetFocus(hwnd);
+            }
+            finally
+            {
+                if (targetAttached)
+                    AttachThreadInput(currentThread, targetThread, false);
+                if (fgAttached)
+                    AttachThreadInput(currentThread, fgThread, false);
+            }
+
+            try
+            {
+                AcadApp.MainWindow?.Focus();
+            }
+            catch
+            {
+                // Ignore transient main window focus errors
+            }
+        }
+        catch
+        {
+            // Never abort a CAD command due to focus management
+        }
     }
 }

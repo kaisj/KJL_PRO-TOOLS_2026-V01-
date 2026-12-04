@@ -50,9 +50,9 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       const results = await CADService.runBlockCountSelection();
       setData(results);
       addToast(`Indexation par sélection terminée : ${results.length} définitions de blocs scannées.`, "success");
-    } catch (e) {
-      console.error(e);
-      addToast("Échec du scan par sélection.", "error");
+    } catch (e: any) {
+      console.warn(e);
+      addToast(e?.message || "Échec du scan par sélection.", "error");
     } finally {
       setLoading(false);
     }
@@ -65,7 +65,7 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       setData(results);
       addToast(`Indexation et synchronisation globale terminées : ${results.length} blocs répertoriés !`, "success");
     } catch (e) {
-      console.error(e);
+      console.warn(e);
       addToast("Échec de l'indexation globale.", "error");
     } finally {
       setLoading(false);
@@ -80,7 +80,7 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
         addToast("Tableau inséré avec succès dans AutoCAD !", "success");
       }
     } catch (e) {
-      console.error(e);
+      console.warn(e);
       addToast("Erreur lors de la création de la table sous AutoCAD.", "error");
     } finally {
       setLoading(false);
@@ -97,7 +97,7 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
         addToast(`Erreur lors de l'export Excel : ${res?.error || 'réponse inattendue du serveur'}`, "error");
       }
     } catch (e: any) {
-      console.error(e);
+      console.warn(e);
       addToast(`Erreur lors de l'export Excel : ${e?.message || String(e)}`, "error");
     } finally {
       setIsExporting(false);
@@ -123,7 +123,7 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       URL.revokeObjectURL(link.href);
       addToast(`Export TXT généré (${filteredData.length} lignes).`, "success");
     } catch (e: any) {
-      console.error(e);
+      console.warn(e);
       addToast(`Erreur lors de l'export TXT : ${e?.message || String(e)}`, "error");
     }
   };

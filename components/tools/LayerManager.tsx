@@ -10,6 +10,7 @@ import { LayerData } from '../../types';
 import { Tooltip } from '../Tooltip';
 import { useToast } from '../ToastContext';
 import { readCachedJSON, writeCachedJSON } from '../../utils/localCache';
+import { workspaceStore } from '../../utils/workspaceStore';
 import { useColorManager } from '../shared/ColorManagerContext';
 import RgbColorPicker from '../shared/RgbColorPicker';
 
@@ -57,6 +58,7 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
   const [colorTab, setColorTab] = useState<'aci' | 'rgb'>('aci');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const csvInputRef = useRef<HTMLInputElement>(null);
+  const hydratedLayersRef = useRef<LayerData[] | null>(null);
 
   const cacheKeyLayers = useMemo(() => `kjl_opt_layers_${activeFile || 'default'}`, [activeFile]);
 
@@ -92,7 +94,7 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
       }
     }
     catch (e: any) {
-      console.error(e);
+      console.warn(e);
       addToast(`Lecture des calques impossible : ${e?.message || String(e)}`, "error");
     }
     finally { setLoading(false); }
@@ -106,7 +108,9 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
       const real = Array.isArray(data)
         ? data.filter((lt): lt is string => typeof lt === 'string')
         : [];
-      setLinetypes(Array.from(new Set([...real, ...localLinetypesRef.current])));
+      const merged = Array.from(new Set([...real, ...localLinetypesRef.current]));
+      setLinetypes(merged);
+      workspaceStore.updateSection('linetypes', merged, activeFile);
     } catch (e: any) {
       addToast(`Lecture des types de ligne impossible : ${e?.message || String(e)}`, "error");
     }
@@ -118,12 +122,68 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
     }
   };
 
+  // Auto-restore saved layers & linetypes for active CAD drawing
   useEffect(() => {
-    setLayers([]);
-    setLinetypes([...localLinetypesRef.current]);
-  }, [activeFile]);
+    const wsState = workspaceStore.getState();
+    const wsLayers =
+      !activeFile || wsState.cadFileName === activeFile
+        ? workspaceStore.getSection('layers')
+        : undefined;
+    const savedLayers = Array.isArray(wsLayers)
+      ? wsLayers
+      : readCachedJSON<LayerData[]>(cacheKeyLayers);
+    const nextLayers = Array.isArray(savedLayers) && savedLayers.length > 0 ? [...savedLayers] : [];
+    hydratedLayersRef.current = nextLayers;
+    setLayers(nextLayers);
 
-  // Persist layers whenever they change (safe against quota errors)
+    const wsLinetypes =
+      !activeFile || wsState.cadFileName === activeFile
+        ? workspaceStore.getSection('linetypes')
+        : undefined;
+    const mergedLinetypes = Array.from(
+      new Set([
+        ...(Array.isArray(wsLinetypes) ? wsLinetypes : []),
+        ...localLinetypesRef.current,
+      ])
+    );
+    setLinetypes(mergedLinetypes);
+  }, [activeFile, cacheKeyLayers]);
+
+  // Listen to explicit workspace Open / New / Disk-load events
+  useEffect(() => {
+    const onWorkspaceLoaded = (ev: Event) => {
+      const detail = (ev as CustomEvent).detail;
+      if (!detail) return;
+      const wsLayers = detail.sections?.layers;
+      const nextLayers = Array.isArray(wsLayers) ? [...wsLayers] : [];
+      hydratedLayersRef.current = nextLayers;
+      setLayers(nextLayers);
+
+      const wsLinetypes = detail.sections?.linetypes;
+      setLinetypes(
+        Array.from(
+          new Set([
+            ...(Array.isArray(wsLinetypes) ? wsLinetypes : []),
+            ...localLinetypesRef.current,
+          ])
+        )
+      );
+    };
+    const onWorkspaceCleared = () => {
+      const empty: LayerData[] = [];
+      hydratedLayersRef.current = empty;
+      setLayers(empty);
+      setLinetypes([...localLinetypesRef.current]);
+    };
+    window.addEventListener('kjl-workspace-loaded', onWorkspaceLoaded);
+    window.addEventListener('kjl-workspace-cleared', onWorkspaceCleared);
+    return () => {
+      window.removeEventListener('kjl-workspace-loaded', onWorkspaceLoaded);
+      window.removeEventListener('kjl-workspace-cleared', onWorkspaceCleared);
+    };
+  }, []);
+
+  // Persist layers whenever user/AutoCAD changes them (skip hydration pass)
   useEffect(() => {
     if (layers.length > 0) {
       const write = writeCachedJSON(cacheKeyLayers, layers);
@@ -131,7 +191,11 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
         addToast(`Cache des calques non enregistré : ${write.error}`, "error");
       }
     }
-  }, [layers, cacheKeyLayers, addToast]);
+    if (layers === hydratedLayersRef.current) {
+      return;
+    }
+    workspaceStore.updateSection('layers', layers, activeFile);
+  }, [layers, cacheKeyLayers, activeFile, addToast]);
 
   const filteredAndSortedLayers = useMemo(() => {
     let result = layers.filter(l => l.name.toLowerCase().includes(searchQuery.toLowerCase()));
@@ -183,7 +247,7 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
     try {
       await CADService.applyLayers(updated);
     } catch (err) {
-      console.error("Failed to apply layers to CAD:", err);
+      console.warn("Failed to apply layers to CAD:", err);
     }
   };
 
@@ -201,7 +265,7 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
     try {
       await CADService.applyLayers(updatedLayers);
     } catch (err) {
-      console.error("Failed to apply added/updated layer to CAD:", err);
+      console.warn("Failed to apply added/updated layer to CAD:", err);
     }
   };
 
@@ -230,7 +294,7 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
       const drawingName = activeFile || heartbeat.active_document || '';
       await CADService.exportLayersCSV(drawingName, layers);
     } catch (e) {
-      console.error("Local CAD folder export failed:", e);
+      console.warn("Local CAD folder export failed:", e);
     }
   };
 
@@ -275,7 +339,7 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
         try {
           await CADService.applyLayers(merged);
         } catch (err) {
-          console.error("Failed to sync imported layers to CAD:", err);
+          console.warn("Failed to sync imported layers to CAD:", err);
         }
       }
     };
@@ -494,7 +558,7 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
                         addToast(`${result?.applied?.length || 0} calque(s) appliqué(s) dans AutoCAD.`, "success");
                       }
                     } catch (err: any) {
-                      console.error(err);
+                      console.warn(err);
                       addToast(`Application impossible : ${err?.message || String(err)}`, "error");
                     }
                   }}
@@ -594,7 +658,7 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
                         try {
                           await CADService.applyLayers(newLayers);
                         } catch (err) {
-                          console.error("Failed to update linetype for layer in CAD:", err);
+                          console.warn("Failed to update linetype for layer in CAD:", err);
                         }
                       }}
                       onClick={(e) => e.stopPropagation()}

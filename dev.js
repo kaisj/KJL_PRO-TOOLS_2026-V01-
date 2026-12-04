@@ -1,154 +1,183 @@
-import { spawn, spawnSync } from 'child_process';
+import { spawn, execSync } from 'child_process';
 import fs from 'fs';
+import net from 'net';
 import path from 'path';
-import http from 'http';
 
 console.log('--- STARTING AUTOCAD BACKEND (FLASK) & FRONTEND (VITE) ---');
 
-const viteCli = path.resolve('./node_modules/vite/bin/vite.js');
-const viteArgs = [viteCli, '--host', '0.0.0.0', '--port', '3000'];
+const isWin = process.platform === 'win32';
+const pythonCmd = isWin ? 'python' : 'python3';
+const pydepsDir = path.resolve('./.pydeps_linux');
 
-console.log(`[Vite] Spawning frontend server: ${process.execPath} ${viteArgs.join(' ')}`);
-const vite = spawn(process.execPath, viteArgs, {
-  stdio: 'inherit',
-  env: { ...process.env, PORT: '3000' }
-});
+const pythonEnv = {
+  ...process.env,
+  PYTHONUNBUFFERED: '1',
+};
 
-vite.on('error', (err) => {
-  console.error('[Vite] Failed to spawn Vite process:', err);
-});
+if (!isWin && fs.existsSync(pydepsDir)) {
+  pythonEnv.PYTHONPATH = pythonEnv.PYTHONPATH
+    ? `${pydepsDir}:${pythonEnv.PYTHONPATH}`
+    : pydepsDir;
+}
 
-const pythonCandidates = process.platform === 'win32'
-  ? [
-      process.env.VIRTUAL_ENV ? path.join(process.env.VIRTUAL_ENV, 'Scripts', 'python.exe') : null,
-      path.resolve('./.venv312/Scripts/python.exe'),
-      path.resolve('./.venv/Scripts/python.exe'),
-      'C:\\Python312\\python.exe',
-      'C:\\Python311\\python.exe',
-      'python',
-    ].filter(Boolean)
-  : [
-      process.env.VIRTUAL_ENV ? path.join(process.env.VIRTUAL_ENV, 'bin', 'python') : null,
-      path.resolve('./.venv312/bin/python'),
-      path.resolve('./.venv/bin/python'),
-      'python3',
-      'python',
-    ].filter(Boolean);
+const logStream = fs.createWriteStream('./flask.log', { flags: 'w' });
+let flaskProcess = null;
+let viteProcess = null;
 
-function pythonHasDependencies(candidate) {
-  if (path.isAbsolute(candidate) && !fs.existsSync(candidate)) {
+function cleanupPort5000() {
+  try {
+    if (isWin) {
+      // Free port 5000 from stale/foreign bridges (e.g. an old backend_api.py).
+      // Without this, Flask fails to bind and the frontend receives 404s.
+      const out = execSync('netstat -ano -p tcp', { encoding: 'utf8' });
+      const pids = new Set();
+      for (const line of out.split('\n')) {
+        if (!/127\.0\.0\.1:5000\s+.*LISTENING/i.test(line) &&
+            !/0\.0\.0\.0:5000\s+.*LISTENING/i.test(line)) continue;
+        const pid = line.trim().split(/\s+/).pop();
+        if (pid && /^\d+$/.test(pid) && pid !== String(process.pid)) pids.add(pid);
+      }
+      for (const pid of pids) {
+        try { execSync(`taskkill /PID ${pid} /F /T`, { stdio: 'ignore' }); } catch {}
+      }
+      if (pids.size) console.log(`[Flask] Libéré le port 5000 (PID: ${[...pids].join(', ')})`);
+    } else {
+      execSync('pkill -f "main_interface\\.py" || true', { stdio: 'ignore' });
+    }
+  } catch {}
+}
+
+function hasPythonDeps() {
+  try {
+    execSync(`${pythonCmd} -c "import flask, flask_cors, waitress"`, {
+      env: pythonEnv,
+      stdio: 'ignore',
+    });
+    return true;
+  } catch {
     return false;
   }
+}
 
-  const check = spawnSync(candidate, ['-c', 'import flask, flask_cors, waitress'], {
-    stdio: 'ignore',
+function waitForPort(port, host = '127.0.0.1', timeoutMs = 3500) {
+  return new Promise((resolve) => {
+    const start = Date.now();
+    const check = () => {
+      const socket = net.createConnection({ port, host });
+      socket.once('connect', () => {
+        socket.destroy();
+        resolve(true);
+      });
+      socket.once('error', () => {
+        socket.destroy();
+        if (Date.now() - start >= timeoutMs) {
+          resolve(false);
+        } else {
+          setTimeout(check, 100);
+        }
+      });
+    };
+    check();
   });
-
-  return check.status === 0;
 }
-
-let pythonCmd = pythonCandidates.find(pythonHasDependencies);
-
-if (!pythonCmd) {
-  const activeVenvPython = process.env.VIRTUAL_ENV
-    ? path.join(process.env.VIRTUAL_ENV, process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python')
-    : null;
-  const localVenvPython = path.resolve(
-    process.platform === 'win32' ? './.venv/Scripts/python.exe' : './.venv/bin/python'
-  );
-  const installPython = activeVenvPython && fs.existsSync(activeVenvPython)
-    ? activeVenvPython
-    : fs.existsSync(localVenvPython)
-      ? localVenvPython
-      : null;
-
-  if (installPython) {
-    console.log(`[Flask] Installation des dependances Python dans ${installPython}...`);
-    const install = spawnSync(installPython, ['-m', 'pip', 'install', '-r', 'requirements.txt'], {
-      stdio: 'inherit',
-    });
-
-    if (install.status === 0 && pythonHasDependencies(installPython)) {
-      pythonCmd = installPython;
-    }
-  }
-}
-
-if (!pythonCmd) {
-  console.error('[Flask] Aucun interpreteur Python disponible.');
-  process.exit(1);
-}
-
-const logStream = fs.createWriteStream('./flask.log', { flags: 'a' });
 
 function launchFlask() {
-
+  cleanupPort5000();
   console.log(`[Flask] Spawning Python CAD bridge: ${pythonCmd} -u main_interface.py`);
-  const flask = spawn(pythonCmd, ['-u', 'main_interface.py'], {
-    stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, PYTHONUNBUFFERED: '1' }
+  const proc = spawn(pythonCmd, ['-u', 'main_interface.py'], {
+    env: pythonEnv,
   });
 
-  if (flask.stdout) {
-    flask.stdout.on('data', (data) => {
+  if (proc.stdout) {
+    proc.stdout.on('data', (data) => {
       logStream.write(data);
       process.stdout.write(`[Flask] ${data}`);
     });
   }
 
-  if (flask.stderr) {
-    flask.stderr.on('data', (data) => {
+  if (proc.stderr) {
+    proc.stderr.on('data', (data) => {
       logStream.write(data);
       process.stderr.write(`[Flask ERR] ${data}`);
     });
   }
 
-  flask.on('close', (code) => {
+  proc.on('close', (code) => {
     console.log(`[Flask] Process exited with code ${code}`);
   });
 
-  flask.on('error', (err) => {
+  proc.on('error', (err) => {
     console.error('[Flask] Failed to spawn python process:', err);
-  });
-
-  return flask;
-}
-
-const flask = launchFlask();
-
-function waitForFlask(attempt = 1) {
-  const request = http.get('http://127.0.0.1:5000/api/health', (response) => {
-    response.resume();
-    if (response.statusCode === 200) {
-      console.log('[Flask] Backend ready at http://127.0.0.1:5000');
-      return;
+    if (pythonCmd !== 'python') {
+      console.log('[Flask] Trying fallback "python" executable...');
+      spawn('python', ['-u', 'main_interface.py'], { env: pythonEnv });
     }
-    retryFlask(attempt);
   });
 
-  request.on('error', () => retryFlask(attempt));
-  request.setTimeout(2000, () => request.destroy());
+  flaskProcess = proc;
+  return proc;
 }
 
-function retryFlask(attempt) {
-  if (attempt >= 30) {
-    console.error('[Flask] Backend did not become ready on port 5000.');
-    return;
-  }
-  setTimeout(() => waitForFlask(attempt + 1), 500);
+function launchVite() {
+  if (viteProcess) return;
+  const viteEntry = path.resolve('./node_modules/vite/bin/vite.js');
+  const hasLocalVite = fs.existsSync(viteEntry);
+  const viteCmd = hasLocalVite ? process.execPath : (isWin ? 'npx.cmd' : 'npx');
+  const viteArgs = hasLocalVite
+    ? [viteEntry, '--host', '0.0.0.0', '--port', '3000']
+    : ['vite', '--host', '0.0.0.0', '--port', '3000'];
+
+  console.log(`[Vite] Spawning frontend server: ${viteCmd} ${viteArgs.join(' ')}`);
+  viteProcess = spawn(viteCmd, viteArgs, {
+    stdio: 'inherit',
+    shell: !hasLocalVite && isWin,
+    env: { ...process.env, PORT: '3000' },
+  });
+
+  viteProcess.on('error', (err) => {
+    console.error('[Vite] Failed to spawn Vite process:', err);
+  });
 }
 
-waitForFlask();
+function installDepsAndLaunchFlask() {
+  console.log('[Flask] Python dependencies missing. Installing asynchronously...');
+  const installer = isWin
+    ? spawn(pythonCmd, ['-m', 'pip', 'install', '-r', 'requirements.txt'], { stdio: 'inherit' })
+    : spawn(
+        `python3 -m pip install --target="${pydepsDir}" -r requirements.txt || pip3 install --break-system-packages -r requirements.txt`,
+        { shell: true, stdio: 'inherit' },
+      );
+  installer.on('close', (code) => {
+    if (code === 0) {
+      if (!isWin && fs.existsSync(pydepsDir)) {
+        pythonEnv.PYTHONPATH = pythonEnv.PYTHONPATH
+          ? `${pydepsDir}:${pythonEnv.PYTHONPATH}`
+          : pydepsDir;
+      }
+      launchFlask();
+    } else {
+      console.error(`[Flask] Async pip install exited with code ${code}.`);
+    }
+  });
+}
 
-// Clean up child processes on exit
+if (hasPythonDeps()) {
+  launchFlask();
+  await waitForPort(5000, '127.0.0.1', 3500);
+  launchVite();
+} else {
+  launchVite();
+  installDepsAndLaunchFlask();
+}
+
 const cleanup = () => {
   console.log('Cleaning up dev processes...');
   try {
-    flask.kill('SIGINT');
-  } catch (e) {}
+    if (flaskProcess) flaskProcess.kill('SIGINT');
+  } catch {}
   try {
-    vite.kill('SIGINT');
-  } catch (e) {}
+    if (viteProcess) viteProcess.kill('SIGINT');
+  } catch {}
 };
 
 process.on('SIGINT', cleanup);
