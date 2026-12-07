@@ -30,6 +30,7 @@ public sealed class PluginEntry : IExtensionApplication
     private CadColorizerOps? _colorizerOps;
     private CadBlockLabelOps? _blockLabelOps;
     private CadTakeoffOps? _takeoffOps;
+    private CadPreviewOps? _previewOps;
 
     public void Initialize()
     {
@@ -49,6 +50,7 @@ public sealed class PluginEntry : IExtensionApplication
             _blockLabelOps.AttachFollowEvents();
             _takeoffOps = new CadTakeoffOps(Runtime);
             _takeoffOps.AttachEvents();
+            _previewOps = new CadPreviewOps(Runtime);
 
             _cts = new CancellationTokenSource();
             _listener = new HttpListener();
@@ -210,6 +212,8 @@ public sealed class PluginEntry : IExtensionApplication
                 "/cad/batch_rename_blocks" => await _blockOps!.BatchRenameBlocksAsync(body),
                 "/cad/export_wblock" => await _blockOps!.ExportWBlockAsync(body),
                 "/cad/batch_export_wblocks" => await _blockOps!.BatchExportWBlocksAsync(body),
+                "/cad/get_block_previews" => await _previewOps!.GetBlockPreviewsAsync(body),
+                "/cad/get_asset_preview" => await _previewOps!.GetAssetPreviewAsync(body),
 
                 _ => throw new ApiException(404, $"Route plugin inconnue : {path}")
             };

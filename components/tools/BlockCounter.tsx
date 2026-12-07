@@ -27,6 +27,8 @@ import { aciHex } from '../../utils/blockHighlightColors';
 import { useToast } from '../ToastContext';
 import { readCachedJSON, writeCachedJSON } from '../../utils/localCache';
 import { workspaceStore } from '../../utils/workspaceStore';
+import BlockThumbnail from '../BlockThumbnail';
+import { invalidateBlockPreviewMemory } from '../../utils/blockPreviewLoader';
 
 type SortKey = 'name' | 'count' | 'type';
 type SortOrder = 'asc' | 'desc' | null;
@@ -160,6 +162,7 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
       addToast('Aucun dessin AutoCAD actif à analyser.', 'info');
       return;
     }
+    invalidateBlockPreviewMemory();
     stopProgressPolling();
     setIsScanning(true);
     setScanError(null);
@@ -881,10 +884,15 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
                         className="accent-cyan-500"
                       />
                     </td>
-                    <td className="px-8 py-5">
-                      <span className="text-sm font-bold text-slate-800 dark:text-slate-200">
-                        {item.name}
-                      </span>
+                    <td className="px-6 py-3.5">
+                      <div className="flex items-center gap-3">
+                        <div className="w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-1 shrink-0">
+                          <BlockThumbnail blockName={item.name} docKey={activeFile} iconSize={16} className="w-full h-full" />
+                        </div>
+                        <span className="text-sm font-bold text-slate-800 dark:text-slate-200 truncate">
+                          {item.name}
+                        </span>
+                      </div>
                     </td>
                     <td className="px-8 py-5 text-center">
                       <span className="text-xs font-black text-emerald-600 dark:text-emerald-400 mono">

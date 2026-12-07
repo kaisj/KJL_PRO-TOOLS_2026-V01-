@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { CADService } from '../../bridge';
 import { useToast } from '../ToastContext';
+import BlockThumbnail from '../BlockThumbnail';
 
 export type SearchCategory =
   | 'text'
@@ -46,6 +47,7 @@ export interface DrawingSearchResultItem {
   x: number;
   y: number;
   z: number;
+  blockName?: string | null;
 }
 
 interface SearchResponse {
@@ -593,13 +595,25 @@ const AdvancedSearch: React.FC<AdvancedSearchProps> = ({ activeFile, isConnected
                     >
                       <div className="flex min-w-0 flex-1 items-start gap-3">
                         <span
-                          className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${
+                          className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg overflow-hidden ${
                             isSelected
-                              ? 'bg-emerald-600 text-white'
+                              ? 'bg-emerald-600/15 text-emerald-700 ring-1 ring-emerald-500/40 dark:text-emerald-300'
                               : 'bg-slate-100 text-slate-600 group-hover:bg-emerald-500/15 group-hover:text-emerald-700 dark:bg-slate-800 dark:text-slate-300 dark:group-hover:text-emerald-300'
                           }`}
                         >
-                          {isZooming ? <Loader2 size={15} className="animate-spin" /> : getCategoryIcon(item.category)}
+                          {isZooming ? (
+                            <Loader2 size={15} className="animate-spin" />
+                          ) : item.blockName ? (
+                            <BlockThumbnail
+                              blockName={item.blockName}
+                              docKey={activeFile}
+                              iconSize={15}
+                              fallback={getCategoryIcon(item.category)}
+                              className="h-full w-full p-1"
+                            />
+                          ) : (
+                            getCategoryIcon(item.category)
+                          )}
                         </span>
 
                         <div className="min-w-0 flex-1">

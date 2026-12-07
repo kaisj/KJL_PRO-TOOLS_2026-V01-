@@ -13,6 +13,8 @@ import { readCachedJSON, writeCachedJSON, pruneOversizedCache } from '../../util
 import { workspaceStore } from '../../utils/workspaceStore';
 import BlockLabelerPanel from './BlockLabelerPanel';
 import BlockInstanceEditor from './BlockInstanceEditor';
+import BlockThumbnail from '../BlockThumbnail';
+import { invalidateBlockPreviewMemory } from '../../utils/blockPreviewLoader';
 
 interface BlockDefinition {
   name: string;
@@ -27,128 +29,6 @@ type BlockSortKey = 'name' | 'type' | 'count' | 'isUsed' | 'insertionPoint' | 'p
 type BlockSortDirection = 'asc' | 'desc';
 
 const BLOCKS_PAGE_SIZE = 60;
-
-// Custom high-density CAD vectors specific to block taxonomy
-const getBlockPreviewSVGPath = (nameStr: string) => {
-  const name = nameStr.toUpperCase();
-  if (name.includes('VALVE') || name.includes('VLV') || name.includes('GATE') || name.includes('PIPE')) {
-    return (
-      <g strokeWidth="2.5" fill="none">
-        {/* Left valve flange */}
-        <polygon points="-28,-14 -28,14 0,0" stroke="currentColor" fill="rgba(16, 185, 129, 0.1)" />
-        {/* Right valve flange */}
-        <polygon points="28,-14 28,14 0,0" stroke="currentColor" fill="rgba(16, 185, 129, 0.1)" />
-        {/* Center flow ring/body */}
-        <circle cx="0" cy="0" r="6.5" stroke="currentColor" fill="currentColor" />
-        {/* Top actuator handwheel / spindle detail */}
-        <line x1="0" y1="0" x2="0" y2="-24" stroke="currentColor" />
-        <line x1="-12" y1="-24" x2="12" y2="-24" stroke="currentColor" />
-        <circle cx="-12" cy="-24" r="2" fill="currentColor" />
-        <circle cx="12" cy="-24" r="2" fill="currentColor" />
-      </g>
-    );
-  }
-  if (name.includes('TREE') || name.includes('PLANT') || name.includes('VEG') || name.includes('LANDSCAPE')) {
-    return (
-      <g strokeWidth="2" fill="none">
-        {/* Organic crown rings */}
-        <circle cx="0" cy="0" r="32" stroke="currentColor" strokeDasharray="3,3" />
-        <circle cx="0" cy="0" r="26" stroke="currentColor" fill="rgba(34, 197, 94, 0.05)" />
-        <circle cx="0" cy="0" r="18" stroke="currentColor" />
-        <circle cx="0" cy="0" r="8" stroke="currentColor" fill="rgba(34, 197, 94, 0.2)" />
-        {/* Top-down branching indicators */}
-        <line x1="0" y1="0" x2="0" y2="-26" stroke="currentColor" />
-        <line x1="0" y1="0" x2="18" y2="18" stroke="currentColor" />
-        <line x1="0" y1="0" x2="-18" y2="18" stroke="currentColor" />
-        <line x1="10" y1="10" x2="22" y2="4" stroke="currentColor" strokeWidth="1" />
-        <line x1="-10" y1="10" x2="-22" y2="4" stroke="currentColor" strokeWidth="1" />
-      </g>
-    );
-  }
-  if (name.includes('DOOR') || name.includes('SWING') || name.includes('ARCH') || name.includes('PORTAL')) {
-    return (
-      <g strokeWidth="2.5" fill="none">
-        {/* Door frame jambs/walls */}
-        <line x1="-30" y1="30" x2="30" y2="30" stroke="currentColor" strokeWidth="1" strokeDasharray="3,3" />
-        {/* Door hinge joint point */}
-        <circle cx="-30" cy="30" r="3" fill="currentColor" />
-        {/* Door leaf panel swung at 90 deg */}
-        <line x1="-30" y1="30" x2="-30" y2="-25" stroke="currentColor" strokeWidth="3.5" />
-        {/* Elegant door leaf arc segment */}
-        <path d="M -30 -25 A 55 55 0 0 1 25 30" stroke="currentColor" strokeDasharray="2,2" />
-        <line x1="25" y1="28" x2="25" y2="32" stroke="currentColor" />
-      </g>
-    );
-  }
-  if (name.includes('COL') || name.includes('STRUCT') || name.includes('PILLAR') || name.includes('SUPPORT')) {
-    return (
-      <g strokeWidth="2" fill="none">
-        {/* Column steel plate profile */}
-        <rect x="-24" y="-24" width="48" height="48" stroke="currentColor" strokeWidth="2.5" fill="rgba(59, 130, 246, 0.05)" />
-        {/* Foundation hatch indicators */}
-        <line x1="-24" y1="-8" x2="-8" y2="-24" stroke="currentColor" opacity="0.4" strokeWidth="1" />
-        <line x1="-24" y1="8" x2="8" y2="-24" stroke="currentColor" opacity="0.4" strokeWidth="1" />
-        <line x1="-24" y1="24" x2="24" y2="-24" stroke="currentColor" opacity="0.4" strokeWidth="1" />
-        <line x1="-8" y1="24" x2="24" y2="-8" stroke="currentColor" opacity="0.4" strokeWidth="1" />
-        <line x1="8" y1="24" x2="24" y2="8" stroke="currentColor" opacity="0.4" strokeWidth="1" />
-        {/* Central core anchor bolt structure */}
-        <circle cx="0" cy="0" r="6" stroke="currentColor" fill="currentColor" />
-        <circle cx="0" cy="0" r="14" stroke="currentColor" strokeDasharray="2,2" />
-      </g>
-    );
-  }
-  if (name.includes('CHAIR') || name.includes('DESK') || name.includes('FURNITURE') || name.includes('TABLE') || name.includes('BENCH')) {
-    return (
-      <g strokeWidth="2" fill="none">
-        {/* Desk Outline */}
-        <rect x="-35" y="-35" width="70" height="15" rx="3" stroke="currentColor" fill="rgba(168, 85, 247, 0.05)" />
-        {/* Keyboard detail */}
-        <rect x="-14" y="-30" width="28" height="6" rx="1" stroke="currentColor" strokeWidth="1" />
-        {/* Chair back support cushion */}
-        <path d="M -15,22 C -15,31 15,31 15,22" stroke="currentColor" strokeWidth="2.5" />
-        {/* Ergonomic main seat rest cushion */}
-        <rect x="-16" y="-6" width="32" height="24" rx="5" stroke="currentColor" strokeWidth="2.5" fill="rgba(168, 85, 247, 0.1)" />
-        {/* Office arms */}
-        <rect x="-21" y="-1" width="3" height="14" rx="1" stroke="currentColor" />
-        <rect x="18" y="-1" width="3" height="14" rx="1" stroke="currentColor" />
-      </g>
-    );
-  }
-  if (name.includes('CAR') || name.includes('VEHICLE') || name.includes('PARK') || name.includes('AUTO') || name.includes('BUS')) {
-    return (
-      <g strokeWidth="2" fill="none">
-        {/* Passenger vehicle body envelope */}
-        <rect x="-17" y="-34" width="34" height="68" rx="7" stroke="currentColor" strokeWidth="2.5" fill="rgba(249, 115, 22, 0.05)" />
-        {/* Front wrap windshield */}
-        <path d="M -13,-11 L 13,-11 L 10,-3 L -10,-3 Z" stroke="currentColor" fill="rgba(249, 115, 22, 0.1)" />
-        {/* Rear boot windscreen */}
-        <path d="M -12,19 L 12,19 L 10,14 L -10,14 Z" stroke="currentColor" />
-        {/* Wheel treads details */}
-        <rect x="-20" y="-23" width="3" height="11" rx="1.5" fill="currentColor" stroke="none" />
-        <rect x="17" y="-23" width="3" height="11" rx="1.5" fill="currentColor" stroke="none" />
-        <rect x="-20" y="11" width="3" height="11" rx="1.5" fill="currentColor" stroke="none" />
-        <rect x="17" y="11" width="3" height="11" rx="1.5" fill="currentColor" stroke="none" />
-        {/* Front hood line */}
-        <line x1="-17" y1="-11" x2="17" y2="-11" stroke="currentColor" strokeWidth="1" />
-        <line x1="-17" y1="19" x2="17" y2="19" stroke="currentColor" strokeWidth="1" />
-      </g>
-    );
-  }
-  // Generic beautiful Engineering blueprint compass target
-  return (
-    <g strokeWidth="2" fill="none">
-      {/* Outer technical compass circle */}
-      <circle cx="0" cy="0" r="28" stroke="currentColor" />
-      {/* Target internal ring */}
-      <circle cx="0" cy="0" r="15" stroke="currentColor" strokeDasharray="3,1" />
-      {/* Diagonal drafting crosshairs */}
-      <polygon points="0,-9 9,0 0,9 -9,0" stroke="currentColor" strokeWidth="2.5" fill="rgba(6, 182, 212, 0.05)" />
-      {/* Axis pointer projections */}
-      <line x1="-34" y1="0" x2="34" y2="0" stroke="currentColor" strokeWidth="1" opacity="0.3" />
-      <line x1="0" y1="-34" x2="0" y2="34" stroke="currentColor" strokeWidth="1" opacity="0.3" />
-    </g>
-  );
-};
 
 interface BlockManagerProps {
   activeFile?: string;
@@ -237,6 +117,9 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     setDefinitionsReady(false);
     setDefinitionsFile('');
     setInsertionPointsReady(false);
+    if (forceFresh) {
+      invalidateBlockPreviewMemory();
+    }
     if (!activeFile) {
       setBlocks([]);
       setLoading(false);
@@ -1048,36 +931,18 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                     <span>Y: {formatCoord(insertionPoints[activeBlockName]?.y)}</span>
                   </div>
 
-                  <div className="absolute top-2.5 right-2.5 bg-white/90 dark:bg-slate-900/90 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-800 text-[8px] font-black text-slate-500 dark:text-slate-400 select-none">
-                    ICÔNE SCHÉMATIQUE
-                  </div>
-                  <div className="absolute top-2.5 left-2.5 bg-white/90 dark:bg-slate-900/90 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-800 text-[8px] font-bold text-amber-600 dark:text-amber-400 select-none">
-                    GÉOMÉTRIE CAO NON CHARGÉE
+                  <div className="absolute top-2.5 right-2.5 bg-white/90 dark:bg-slate-900/90 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-800 text-[8px] font-black text-emerald-600 dark:text-emerald-400 select-none z-20">
+                    APERÇU CAO RÉEL
                   </div>
 
-                  <svg viewBox="-50 -50 100 100" className="w-36 h-36 text-emerald-400 fill-none relative z-10 select-none transition-transform duration-300">
-                    <pattern id="gridDots" width="8" height="8" patternUnits="userSpaceOnUse">
-                      <circle cx="0" cy="0" r="0.5" fill="var(--canvas-grid-major)" opacity="0.8" />
-                    </pattern>
-                    <rect x="-50" y="-50" width="100" height="100" fill="url(#gridDots)" />
-
-                    {/* Red X Axis & Green Y Axis */}
-                    <line x1="-45" y1="0" x2="45" y2="0" stroke="rgba(239, 68, 68, 0.4)" strokeWidth="0.75" />
-                    <line x1="0" y1="-45" x2="0" y2="45" stroke="rgba(34, 197, 94, 0.4)" strokeWidth="0.75" />
-
-                    {/* Geometry Group: translate inversely to block coordinates so origin stays center but drawing shifts */}
-                    <g transform={`translate(${-(insertionPoints[activeBlockName]?.x || 0) * 2.5}, ${(insertionPoints[activeBlockName]?.y || 0) * 2.5})`} className="transition-transform duration-200">
-                      {getBlockPreviewSVGPath(activeBlockName)}
-                    </g>
-
-                    {/* Laser Cyan Insertion Target at Origin center (0,0) */}
-                    <g>
-                      <circle cx="0" cy="0" r="4.5" stroke="#06b6d4" strokeWidth="1.5" />
-                      <circle cx="0" cy="0" r="1" fill="#06b6d4" />
-                      <line x1="-7" y1="0" x2="7" y2="0" stroke="#06b6d4" strokeWidth="1" />
-                      <line x1="0" y1="-7" x2="0" y2="7" stroke="#06b6d4" strokeWidth="1" />
-                    </g>
-                  </svg>
+                  <BlockThumbnail
+                    blockName={activeBlockName}
+                    docKey={activeFile}
+                    showOriginCrosshair
+                    eager
+                    iconSize={36}
+                    className="w-40 h-40 relative z-10"
+                  />
                 </div>
 
                 {/* Insertion Point coordinate inputs */}
@@ -1653,8 +1518,8 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                         )}
                       </div>
                       <div className="flex items-start justify-between mb-4 pl-8">
-                        <div className={`w-14 h-14 bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-850 flex items-center justify-center text-slate-305 dark:text-slate-600 ${isActive ? 'text-cyan-500 border-cyan-500/35 bg-cyan-500/5' : 'group-hover:text-emerald-500'} transition-all`}>
-                          <Box size={28} />
+                        <div className={`w-16 h-16 bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-850 flex items-center justify-center text-slate-500 dark:text-slate-300 p-1.5 ${isActive ? 'border-cyan-500/35 bg-cyan-500/5' : ''} transition-all`}>
+                          <BlockThumbnail blockName={block.name} docKey={activeFile} iconSize={26} className="w-full h-full" />
                         </div>
                         <div className={`px-2.5 py-0.5 rounded-full text-[8px] font-black uppercase tracking-wider ${block.type === 'Dynamic' ? 'bg-amber-500/10 text-amber-500' : 'bg-blue-500/10 text-blue-500'}`}>
                           {block.type}
@@ -1709,11 +1574,16 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                            </div>
                          </td>
                          <td
-                           className="px-6 py-3 font-bold text-slate-900 dark:text-slate-100 group-hover:text-emerald-500 transition-colors uppercase"
+                           className="px-6 py-2.5 font-bold text-slate-900 dark:text-slate-100 group-hover:text-emerald-500 transition-colors uppercase"
                            onDoubleClick={() => handleOpenInstanceEditor(block.name)}
                            title="Double-cliquer pour modifier les occurrences de ce type"
                          >
-                           {block.name}
+                           <div className="flex items-center gap-3">
+                             <div className="w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-1 shrink-0">
+                               <BlockThumbnail blockName={block.name} docKey={activeFile} iconSize={16} className="w-full h-full" />
+                             </div>
+                             <span className="truncate">{block.name}</span>
+                           </div>
                          </td>
                          <td className="px-6 py-3 font-semibold">
                            <span className={`px-2 py-0.5 rounded text-[9px] font-bold ${block.type === 'Dynamic' ? 'bg-amber-500/10 text-amber-500' : 'bg-blue-500/10 text-blue-500'}`}>

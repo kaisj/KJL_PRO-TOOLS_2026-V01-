@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { CADService } from '../../bridge';
 import { useToast } from '../ToastContext';
+import { invalidateBlockPreviewMemory } from '../../utils/blockPreviewLoader';
 
 interface DrawingStats {
   drawing: string;
@@ -144,6 +145,7 @@ const AdvancedTools: React.FC = () => {
       };
 
       setCleanupReport(report);
+      invalidateBlockPreviewMemory();
 
       const totalFixed =
         report.totalPurged +

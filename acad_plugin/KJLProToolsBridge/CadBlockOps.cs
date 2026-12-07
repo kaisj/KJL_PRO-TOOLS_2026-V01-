@@ -2113,7 +2113,7 @@ public sealed class CadBlockOps
         });
     }
 
-    public Task<object> RunDeepDrawingCleanupAsync(JsonElement body)
+    public async Task<object> RunDeepDrawingCleanupAsync(JsonElement body)
     {
         bool runAudit = CadHelpers.GetBool(body, "audit", true);
         bool fixAuditErrors = CadHelpers.GetBool(body, "fixErrors", true);
@@ -2124,13 +2124,32 @@ public sealed class CadBlockOps
         bool ignoreColor = CadHelpers.GetBool(body, "ignoreColor", false);
         double tolerance = Math.Clamp(CadHelpers.GetDouble(body, "tolerance", 0.001), 1e-6, 100.0);
 
-        return _runtime.InvokeOnCadThreadAsync<object>(doc =>
-        {
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            var db = doc.Database;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        bool auditRan = false;
+        string? auditError = null;
 
-            bool auditRan = false;
-            string? auditError = null;
+        // Phase 1: Initial Database Audit in AutoCAD command context
+        if (runAudit)
+        {
+            try
+            {
+                await _runtime.ExecuteInCommandContextAsync(doc =>
+                {
+                    doc.Editor.Command("_.AUDIT", fixAuditErrors ? "_Y" : "_N");
+                    return true;
+                }, timeoutMs: 120000, bringToFront: false);
+                auditRan = true;
+            }
+            catch (Exception ex)
+            {
+                auditError = ex.Message;
+            }
+        }
+
+        // Phase 2 & 3: Empty Entity Cleanup + Overkill + Deep Multi-Pass Purge
+        var stats = await _runtime.InvokeOnCadThreadAsync(doc =>
+        {
+            var db = doc.Database;
             int emptyRemoved = 0;
             int verticesCleaned = 0;
             int duplicatesRemoved = 0;
@@ -2141,22 +2160,6 @@ public sealed class CadBlockOps
             int regAppsPurged = 0;
             int otherPurged = 0;
             int lockedLayerSkipped = 0;
-
-            // Phase 1: Initial Database Audit (must run outside any open Transaction)
-            if (runAudit)
-            {
-                try
-                {
-                    db.Audit(fixAuditErrors, true);
-                    auditRan = true;
-                }
-                catch (Exception ex)
-                {
-                    auditError = ex.Message;
-                }
-            }
-
-            // Phase 2 & 3: Empty Entity Cleanup + Overkill + Deep Multi-Pass Purge
             using (var tr = db.TransactionManager.StartTransaction())
             {
                 var lockedLayers = new HashSet<ObjectId>();
@@ -2515,48 +2518,68 @@ public sealed class CadBlockOps
                 tr.Commit();
             }
 
-            // Final verification pass if audit enabled and previous cleanup altered entities
-            if (runAudit && auditRan && (duplicatesRemoved > 0 || linesMerged > 0 || emptyRemoved > 0))
-            {
-                try
-                {
-                    db.Audit(fixAuditErrors, false);
-                }
-                catch
-                {
-                    // Keep primary audit status
-                }
-            }
-
             doc.Editor.Regen();
             doc.Editor.UpdateScreen();
-            sw.Stop();
 
-            int totalPurged = blocksPurged + layersPurged + stylesPurged + regAppsPurged + otherPurged;
             return new
             {
-                success = true,
                 document = Path.GetFileName(doc.Name),
-                elapsedMs = sw.ElapsedMilliseconds,
-                auditRan,
-                auditError,
                 emptyRemoved,
                 verticesCleaned,
                 duplicatesRemoved,
                 linesMerged,
                 lockedLayerSkipped,
-                totalPurged,
-                purged = totalPurged,
-                breakdown = new
-                {
-                    blocks = blocksPurged,
-                    layers = layersPurged,
-                    styles = stylesPurged,
-                    regApps = regAppsPurged,
-                    other = otherPurged,
-                }
+                blocksPurged,
+                layersPurged,
+                stylesPurged,
+                regAppsPurged,
+                otherPurged,
             };
         });
+
+        // Phase 4: Final verification audit pass if entities were altered
+        if (runAudit && auditRan && (stats.duplicatesRemoved > 0 || stats.linesMerged > 0 || stats.emptyRemoved > 0))
+        {
+            try
+            {
+                await _runtime.ExecuteInCommandContextAsync(doc =>
+                {
+                    doc.Editor.Command("_.AUDIT", fixAuditErrors ? "_Y" : "_N");
+                    return true;
+                }, timeoutMs: 120000, bringToFront: false);
+            }
+            catch
+            {
+                // Keep primary audit status
+            }
+        }
+
+        sw.Stop();
+
+        int totalPurged = stats.blocksPurged + stats.layersPurged + stats.stylesPurged + stats.regAppsPurged + stats.otherPurged;
+        return new
+        {
+            success = true,
+            document = stats.document,
+            elapsedMs = sw.ElapsedMilliseconds,
+            auditRan,
+            auditError,
+            emptyRemoved = stats.emptyRemoved,
+            verticesCleaned = stats.verticesCleaned,
+            duplicatesRemoved = stats.duplicatesRemoved,
+            linesMerged = stats.linesMerged,
+            lockedLayerSkipped = stats.lockedLayerSkipped,
+            totalPurged,
+            purged = totalPurged,
+            breakdown = new
+            {
+                blocks = stats.blocksPurged,
+                layers = stats.layersPurged,
+                styles = stats.stylesPurged,
+                regApps = stats.regAppsPurged,
+                other = stats.otherPurged,
+            }
+        };
     }
 
     private static void ApplyMergedLineSpan(Line line, Vector3d perp, Vector3d dir, double tStart, double tEnd)

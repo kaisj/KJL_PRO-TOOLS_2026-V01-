@@ -35,6 +35,9 @@ from cad_plugin_client import (
     fetch_plugin_state,
     is_autocad_process_running,
 )
+from preview_cache import PreviewCacheManager
+
+PREVIEW_CACHE = PreviewCacheManager(BASE_DIR)
 
 # =========================================================================
 # GORGEOUS CONSOLE BANNER DESIGN
@@ -2011,6 +2014,10 @@ def api_scan_blocks():
     blocks = cad_proxy("cad/scan_blocks", {}, timeout=120.0, error_prefix="Comptage des blocs impossible")
     with STATE_LOCK:
         WATCHDOG_STATE["last_scanned_blocks"] = list(blocks)
+        doc_path = str(WATCHDOG_STATE.get("document_path") or "")
+        doc_name = str(WATCHDOG_STATE.get("active_document") or "")
+    _, doc_key, _ = PREVIEW_CACHE.resolve_db_and_keys(doc_path, doc_name)
+    PREVIEW_CACHE.invalidate_session_verification(doc_key)
     return jsonify(blocks)
 
 @app.route('/api/export_to_excel', methods=['GET', 'POST'])
@@ -2292,6 +2299,13 @@ def api_scan_block_definitions():
     )
     with STATE_LOCK:
         WATCHDOG_STATE["last_scanned_blocks"] = list(blocks)
+        doc_path = str(WATCHDOG_STATE.get("document_path") or "")
+        doc_name = str(WATCHDOG_STATE.get("active_document") or "")
+    db_path, doc_key, _ = PREVIEW_CACHE.resolve_db_and_keys(doc_path, doc_name)
+    PREVIEW_CACHE.invalidate_session_verification(doc_key)
+    live_names = [b.get("name", "") for b in blocks if isinstance(b, dict) and b.get("name")]
+    if live_names:
+        PREVIEW_CACHE.prune_missing_blocks(db_path, doc_key, live_names)
     return jsonify(blocks)
 
 
@@ -2303,7 +2317,9 @@ def api_preview_purge_blocks():
 @app.route('/api/purge_unused_blocks', methods=['POST'])
 def api_purge_unused_blocks():
     req_data = request.json or {}
-    return jsonify(cad_proxy("cad/purge_unused_blocks", req_data, error_prefix="Purge des blocs impossible"))
+    res = cad_proxy("cad/purge_unused_blocks", req_data, error_prefix="Purge des blocs impossible")
+    PREVIEW_CACHE.invalidate_session_verification()
+    return jsonify(res)
 
 
 @app.route('/api/rename_block', methods=['GET', 'POST'])
@@ -2407,12 +2423,248 @@ def api_run_deep_purge():
 @app.route('/api/run_drawing_cleanup', methods=['POST'])
 def api_run_drawing_cleanup():
     payload = request.json if isinstance(request.json, dict) else {}
-    return jsonify(cad_proxy(
+    res = cad_proxy(
         "cad/run_drawing_cleanup",
         payload,
         timeout=180.0,
         error_prefix="Nettoyage complet du dessin impossible",
-    ))
+    )
+    PREVIEW_CACHE.invalidate_session_verification()
+    return jsonify(res)
+
+
+@app.route('/api/get_block_previews', methods=['POST'])
+def api_get_block_previews():
+    req_data = request.json if isinstance(request.json, dict) else {}
+    raw_names = req_data.get("names") or []
+    names = []
+    seen = set()
+    for n in raw_names:
+        clean = str(n or "").strip()
+        if clean and clean not in seen:
+            seen.add(clean)
+            names.append(clean)
+        if len(names) >= 24:
+            break
+
+    force_refresh = bool(req_data.get("forceRefresh"))
+    max_primitives = int(req_data.get("maxPrimitives") or 360)
+
+    with STATE_LOCK:
+        wd_doc_path = str(WATCHDOG_STATE.get("document_path") or "")
+        wd_doc_name = str(WATCHDOG_STATE.get("active_document") or "")
+
+    doc_path = str(req_data.get("docPath") or wd_doc_path or "").strip()
+    doc_name = str(req_data.get("docName") or wd_doc_name or "").strip()
+
+    if not names:
+        return jsonify({"success": True, "previews": {}, "cacheMode": "none"})
+
+    db_path, doc_key, cache_mode = PREVIEW_CACHE.resolve_db_and_keys(doc_path, doc_name)
+    cached_map = PREVIEW_CACHE.get_cached_blocks(db_path, doc_key, names)
+
+    previews_out = {}
+    to_check = []
+    for n in names:
+        cached = cached_map.get(n)
+        if not force_refresh and cached and PREVIEW_CACHE.is_recently_verified(db_path, doc_key, n, ttl_sec=25.0):
+            previews_out[n] = {
+                "name": n,
+                "svg": cached["svg"],
+                "sig": cached["sig"],
+                "originX": cached["originX"],
+                "originY": cached["originY"],
+                "entityCount": cached["entityCount"],
+                "truncated": cached["truncated"],
+                "source": "cache",
+            }
+        else:
+            to_check.append(n)
+
+    if to_check:
+        try:
+            cad_items = [
+                {
+                    "name": n,
+                    "knownSig": "" if force_refresh else str((cached_map.get(n) or {}).get("sig") or ""),
+                }
+                for n in to_check
+            ]
+            cad_res = cad_proxy(
+                "cad/get_block_previews",
+                {"items": cad_items, "maxPrimitives": max_primitives},
+                timeout=30.0,
+                error_prefix="Génération des miniatures impossible",
+            )
+            actual_doc_path = str(cad_res.get("documentPath") or doc_path or "").strip()
+            actual_doc_name = str(cad_res.get("document") or doc_name or "").strip()
+            if actual_doc_path and actual_doc_path != doc_path:
+                db_path, doc_key, cache_mode = PREVIEW_CACHE.resolve_db_and_keys(actual_doc_path, actual_doc_name)
+                cached_map = PREVIEW_CACHE.get_cached_blocks(db_path, doc_key, to_check)
+
+            upserts = []
+            for item in (cad_res.get("previews") or []):
+                bname = str(item.get("name") or "").strip()
+                if not bname:
+                    continue
+                sig = str(item.get("sig") or "")
+                if item.get("unchanged") and bname in cached_map:
+                    cached = cached_map[bname]
+                    PREVIEW_CACHE.mark_verified(db_path, doc_key, bname, sig or cached["sig"])
+                    previews_out[bname] = {
+                        "name": bname,
+                        "svg": cached["svg"],
+                        "sig": cached["sig"],
+                        "originX": cached["originX"],
+                        "originY": cached["originY"],
+                        "entityCount": cached["entityCount"],
+                        "truncated": cached["truncated"],
+                        "source": "cache_verified",
+                    }
+                elif item.get("found"):
+                    entry = {
+                        "name": bname,
+                        "sig": sig,
+                        "svg": str(item.get("svg") or ""),
+                        "originX": float(item.get("originX", 50.0)),
+                        "originY": float(item.get("originY", 50.0)),
+                        "entityCount": int(item.get("entityCount", 0)),
+                        "truncated": bool(item.get("truncated", False)),
+                    }
+                    upserts.append(entry)
+                    PREVIEW_CACHE.mark_verified(db_path, doc_key, bname, sig)
+                    previews_out[bname] = {**entry, "source": "live"}
+                else:
+                    previews_out[bname] = {
+                        "name": bname,
+                        "svg": "",
+                        "sig": "",
+                        "originX": 50.0,
+                        "originY": 50.0,
+                        "entityCount": 0,
+                        "truncated": False,
+                        "source": "missing",
+                    }
+            if upserts:
+                PREVIEW_CACHE.upsert_blocks(db_path, doc_key, upserts)
+        except CADPluginError as err:
+            # Serve cached previews gracefully if AutoCAD is transiently busy or disconnected
+            for n in to_check:
+                cached = cached_map.get(n)
+                if cached:
+                    previews_out[n] = {
+                        "name": n,
+                        "svg": cached["svg"],
+                        "sig": cached["sig"],
+                        "originX": cached["originX"],
+                        "originY": cached["originY"],
+                        "entityCount": cached["entityCount"],
+                        "truncated": cached["truncated"],
+                        "source": "cache_offline",
+                    }
+                else:
+                    previews_out[n] = {
+                        "name": n,
+                        "svg": "",
+                        "sig": "",
+                        "originX": 50.0,
+                        "originY": 50.0,
+                        "entityCount": 0,
+                        "truncated": False,
+                        "source": "error",
+                        "error": str(err),
+                    }
+
+    return jsonify({
+        "success": True,
+        "cacheMode": cache_mode,
+        "cacheDb": os.path.basename(db_path),
+        "previews": previews_out,
+    })
+
+
+@app.route('/api/get_asset_previews', methods=['POST'])
+def api_get_asset_previews():
+    req_data = request.json if isinstance(request.json, dict) else {}
+    raw_items = req_data.get("items") or []
+    max_primitives = int(req_data.get("maxPrimitives") or 360)
+    previews_out = {}
+
+    for item in raw_items[:12]:
+        if not isinstance(item, dict):
+            continue
+        item_key = str(item.get("key") or item.get("id") or item.get("filePath") or item.get("path") or "").strip()
+        file_path = str(item.get("filePath") or item.get("path") or "").strip()
+        asset_id = str(item.get("id") or "").strip()
+        if not item_key:
+            continue
+
+        full_path = None
+        if file_path:
+            try:
+                full_path = resolve_document_path(file_path)
+            except Exception:
+                full_path = None
+        if not full_path and asset_id:
+            record = next(
+                (r for r in library_asset_records(all_libraries=True)
+                 if r["id"] == asset_id or r["path"] == asset_id or r["relativePath"] == asset_id or r["name"] == asset_id),
+                None,
+            )
+            if record:
+                full_path = record["fullPath"]
+
+        if not full_path or not os.path.isfile(full_path):
+            previews_out[item_key] = {"svg": "", "source": "missing"}
+            continue
+
+        ext = os.path.splitext(full_path)[1].lower()
+        if ext not in (".dwg", ".dxf"):
+            previews_out[item_key] = {"svg": "", "source": "unsupported"}
+            continue
+
+        try:
+            st = os.stat(full_path)
+            file_size = int(st.st_size)
+            mtime_ns = int(st.st_mtime_ns)
+        except OSError:
+            previews_out[item_key] = {"svg": "", "source": "error"}
+            continue
+
+        db_path, file_key, cache_mode = PREVIEW_CACHE.resolve_asset_db_and_key(full_path)
+        cached = PREVIEW_CACHE.get_cached_asset(db_path, file_key, file_size, mtime_ns)
+        if cached:
+            previews_out[item_key] = {
+                "svg": cached["svg"],
+                "entityCount": cached["entityCount"],
+                "truncated": cached["truncated"],
+                "source": "cache",
+                "cacheMode": cache_mode,
+            }
+            continue
+
+        try:
+            cad_res = cad_proxy(
+                "cad/get_asset_preview",
+                {"fullPath": full_path, "maxPrimitives": max_primitives},
+                timeout=45.0,
+                error_prefix="Aperçu DWG impossible",
+            )
+            svg = str(cad_res.get("svg") or "")
+            entity_count = int(cad_res.get("entityCount", 0))
+            truncated = bool(cad_res.get("truncated", False))
+            PREVIEW_CACHE.upsert_asset(db_path, file_key, file_size, mtime_ns, svg, entity_count, truncated)
+            previews_out[item_key] = {
+                "svg": svg,
+                "entityCount": entity_count,
+                "truncated": truncated,
+                "source": "live",
+                "cacheMode": cache_mode,
+            }
+        except CADPluginError as err:
+            previews_out[item_key] = {"svg": "", "source": "error", "error": str(err)}
+
+    return jsonify({"success": True, "previews": previews_out})
 
 
 @app.route('/api/get_block_insertion_points', methods=['GET', 'POST'])

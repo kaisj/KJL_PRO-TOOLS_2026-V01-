@@ -2730,7 +2730,8 @@ public sealed class CadDocumentOps
                 string layer,
                 string layoutName,
                 bool isModelSpace,
-                Point3d center)
+                Point3d center,
+                string blockName = "")
             {
                 if (results.Count >= maxResults)
                 {
@@ -2753,6 +2754,7 @@ public sealed class CadDocumentOps
                     x = Math.Round(center.X, 3),
                     y = Math.Round(center.Y, 3),
                     z = Math.Round(center.Z, 3),
+                    blockName = string.IsNullOrEmpty(blockName) ? null : blockName,
                 });
             }
 
@@ -2858,7 +2860,7 @@ public sealed class CadDocumentOps
                             string ctx = !string.Equals(blockName, rawBlockName, StringComparison.Ordinal) && !string.IsNullOrEmpty(rawBlockName)
                                 ? $"Bloc dynamique ({rawBlockName})"
                                 : "Insertion de bloc";
-                            AddResult(handle, "block", "Bloc", blockName, ctx, "BlockReference", layer, layoutName, isModel, center);
+                            AddResult(handle, "block", "Bloc", blockName, ctx, "BlockReference", layer, layoutName, isModel, center, blockName);
                         }
 
                         if (HasCategory("attribute"))
@@ -2883,7 +2885,8 @@ public sealed class CadDocumentOps
                                         attLayer,
                                         layoutName,
                                         isModel,
-                                        attCenter);
+                                        attCenter,
+                                        blockName);
                                 }
                             }
                         }
@@ -2904,7 +2907,8 @@ public sealed class CadDocumentOps
                                     layer,
                                     layoutName,
                                     isModel,
-                                    center);
+                                    center,
+                                    blockName);
                             }
                         }
                     }

@@ -16,6 +16,7 @@ import {
 } from '../../bridge';
 import AssetVisualizer from './AssetVisualizer';
 import DocumentVisualizer from './DocumentVisualizer';
+import BlockThumbnail from '../BlockThumbnail';
 import { useToast } from '../ToastContext';
 
 interface Asset {
@@ -1221,8 +1222,22 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
                             }}
                             className={`group relative bg-white dark:bg-slate-950 border rounded-2xl p-4 transition-all hover:translate-y-[-2px] cursor-pointer shadow-sm ${isSelected ? 'border-emerald-500 bg-emerald-50/10 dark:bg-emerald-500/[0.03]' : 'border-slate-200 dark:border-slate-800 hover:border-emerald-500/30'}`}
                           >
-                            <div className="aspect-square bg-slate-50 dark:bg-slate-900/60 rounded-xl mb-3 flex items-center justify-center relative shadow-inner">
-                              {specs.icon}
+                            <div className="aspect-square bg-slate-50 dark:bg-slate-900/60 rounded-xl mb-3 flex items-center justify-center relative shadow-inner p-2">
+                              {['.dwg', '.dxf'].includes((asset.extension || '').toLowerCase()) ? (
+                                <BlockThumbnail
+                                  mode="asset"
+                                  asset={{
+                                    key: asset.fullPath || asset.path || asset.id,
+                                    id: asset.id,
+                                    filePath: asset.fullPath || asset.path,
+                                    path: asset.path,
+                                  }}
+                                  fallback={specs.icon}
+                                  className="w-full h-full"
+                                />
+                              ) : (
+                                specs.icon
+                              )}
                               {asset.isFavorite && (
                                 <Star className="absolute top-2.5 right-2.5 text-amber-500 fill-amber-500" size={13} />
                               )}
@@ -1274,8 +1289,25 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
                                 }}
                                 className={`border-b last:border-0 border-slate-150 dark:border-slate-850 hover:bg-slate-50/50 dark:hover:bg-slate-950/20 cursor-pointer text-[11px] ${isSelected ? 'bg-emerald-50/25 dark:bg-emerald-500/[0.03]' : ''}`}
                               >
-                                <td className="p-3 font-semibold text-slate-800 dark:text-slate-200 uppercase flex items-center gap-2">
-                                  {specs.icon} <span>{asset.name}</span>
+                                <td className="p-2.5 font-semibold text-slate-800 dark:text-slate-200 uppercase flex items-center gap-2.5">
+                                  {['.dwg', '.dxf'].includes((asset.extension || '').toLowerCase()) ? (
+                                    <div className="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-1 shrink-0">
+                                      <BlockThumbnail
+                                        mode="asset"
+                                        asset={{
+                                          key: asset.fullPath || asset.path || asset.id,
+                                          id: asset.id,
+                                          filePath: asset.fullPath || asset.path,
+                                          path: asset.path,
+                                        }}
+                                        fallback={specs.icon}
+                                        className="w-full h-full"
+                                      />
+                                    </div>
+                                  ) : (
+                                    specs.icon
+                                  )}
+                                  <span>{asset.name}</span>
                                 </td>
                                 <td className="p-3 font-mono text-[10px] text-slate-400 truncate max-w-[160px]">{asset.relativePath || '--'}</td>
                                 <td className="p-3 font-mono text-slate-500">{asset.extension || '.dwg'}</td>
@@ -1344,8 +1376,22 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
                               </div>
                             )}
 
-                            <div className="aspect-square bg-slate-50 dark:bg-slate-900/60 rounded-xl mb-3 flex items-center justify-center relative shadow-inner pt-4">
-                              {specs.icon}
+                            <div className="aspect-square bg-slate-50 dark:bg-slate-900/60 rounded-xl mb-3 flex items-center justify-center relative shadow-inner p-2">
+                              {!asset.isFolder && ['.dwg', '.dxf'].includes((asset.extension || '').toLowerCase()) ? (
+                                <BlockThumbnail
+                                  mode="asset"
+                                  asset={{
+                                    key: asset.fullPath || asset.path || asset.id,
+                                    id: asset.id,
+                                    filePath: asset.fullPath || asset.path,
+                                    path: asset.path,
+                                  }}
+                                  fallback={specs.icon}
+                                  className="w-full h-full"
+                                />
+                              ) : (
+                                specs.icon
+                              )}
                             </div>
                             <div className="space-y-1">
                               <h5 className="text-[11px] font-extrabold text-slate-800 dark:text-slate-200 truncate uppercase mt-1 group-hover:text-emerald-500 transition-colors" title={asset.name}>
@@ -1425,8 +1471,25 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
                                     />
                                   )}
                                 </td>
-                                <td className="p-3 font-semibold text-slate-800 dark:text-slate-200 uppercase flex items-center gap-2">
-                                  {specs.icon} <span className="truncate max-w-[160px]" title={asset.name}>{asset.name}</span>
+                                <td className="p-2.5 font-semibold text-slate-800 dark:text-slate-200 uppercase flex items-center gap-2.5">
+                                  {!asset.isFolder && ['.dwg', '.dxf'].includes((asset.extension || '').toLowerCase()) ? (
+                                    <div className="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-1 shrink-0">
+                                      <BlockThumbnail
+                                        mode="asset"
+                                        asset={{
+                                          key: asset.fullPath || asset.path || asset.id,
+                                          id: asset.id,
+                                          filePath: asset.fullPath || asset.path,
+                                          path: asset.path,
+                                        }}
+                                        fallback={specs.icon}
+                                        className="w-full h-full"
+                                      />
+                                    </div>
+                                  ) : (
+                                    specs.icon
+                                  )}
+                                  <span className="truncate max-w-[160px]" title={asset.name}>{asset.name}</span>
                                 </td>
                                 <td className="p-3 text-slate-500 max-w-[110px] truncate">
                                   {asset.relativeDir ? (

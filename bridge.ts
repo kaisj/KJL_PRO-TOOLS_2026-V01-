@@ -921,6 +921,47 @@ export const CADService = {
   }> {
     return requestAPI("run_drawing_cleanup", options, 180000);
   },
+  async getBlockPreviews(
+    names: string[],
+    options?: { docPath?: string; docName?: string; forceRefresh?: boolean; maxPrimitives?: number }
+  ): Promise<{
+    success: boolean;
+    cacheMode?: string;
+    cacheDb?: string;
+    previews: Record<string, {
+      name: string;
+      svg: string;
+      sig?: string;
+      originX?: number;
+      originY?: number;
+      entityCount?: number;
+      truncated?: boolean;
+      source?: string;
+    }>;
+  }> {
+    return requestAPI("get_block_previews", {
+      names,
+      docPath: options?.docPath,
+      docName: options?.docName,
+      forceRefresh: options?.forceRefresh,
+      maxPrimitives: options?.maxPrimitives,
+    }, 35000);
+  },
+  async getAssetPreviews(
+    items: Array<{ key: string; id?: string; filePath?: string; path?: string }>,
+    maxPrimitives = 360
+  ): Promise<{
+    success: boolean;
+    previews: Record<string, {
+      svg: string;
+      entityCount?: number;
+      truncated?: boolean;
+      source?: string;
+      cacheMode?: string;
+    }>;
+  }> {
+    return requestAPI("get_asset_previews", { items, maxPrimitives }, 45000);
+  },
   async getDrawingStats() {
     return requestAPI("get_drawing_stats", {});
   },

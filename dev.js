@@ -180,7 +180,7 @@ function restartFlask(reason) {
 }
 
 function watchPythonBackend() {
-  const filesToWatch = ['main_interface.py', 'cad_plugin_client.py'];
+  const filesToWatch = ['main_interface.py', 'cad_plugin_client.py', 'preview_cache.py'];
   for (const file of filesToWatch) {
     const fullPath = path.resolve(file);
     if (!fs.existsSync(fullPath)) continue;
@@ -207,7 +207,7 @@ if (hasPythonDeps()) {
 const cleanup = () => {
   isShuttingDown = true;
   console.log('Cleaning up dev processes...');
-  for (const file of ['main_interface.py', 'cad_plugin_client.py']) {
+  for (const file of ['main_interface.py', 'cad_plugin_client.py', 'preview_cache.py']) {
     try { fs.unwatchFile(path.resolve(file)); } catch {}
   }
   try {
