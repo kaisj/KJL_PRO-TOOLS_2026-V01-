@@ -215,8 +215,18 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                     placeholder="Search results..." 
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2 pl-9 pr-4 text-xs font-bold text-slate-600 dark:text-slate-300 outline-none focus:ring-1 focus:ring-amber-500/50"
+                    className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2 pl-9 pr-8 text-xs font-bold text-slate-600 dark:text-slate-300 outline-none focus:ring-1 focus:ring-amber-500/50"
                   />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      aria-label="Effacer la recherche"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors"
+                    >
+                      <X size={13} />
+                    </button>
+                  )}
                 </div>
                 <div className="flex items-center gap-2">
                    <span className="px-2 py-0.5 bg-slate-100 dark:bg-slate-800 rounded-md text-[9px] font-black text-amber-500 mono">{filteredData.length} BLOCS</span>

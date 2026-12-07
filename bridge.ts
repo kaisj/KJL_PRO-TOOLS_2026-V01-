@@ -222,6 +222,20 @@ export interface BrowseFsResponse {
   quickPlaces: BrowseFsPlace[];
   drives: BrowseFsPlace[];
   directories: BrowseFsPlace[];
+  files?: BrowseFsPlace[];
+}
+
+export interface ExternalDrawingBlockInfo {
+  name: string;
+  type: 'Static' | 'Dynamic';
+  hasAttributes: boolean;
+  entityCount: number;
+  originX: number;
+  originY: number;
+  originZ: number;
+  svg: string;
+  previewOriginX: number;
+  previewOriginY: number;
 }
 
 export type HeartbeatCallback = (state: HeartbeatState) => void;
@@ -432,8 +446,11 @@ export const CADService = {
   async pickLocalFolder(initialPath?: string, title?: string): Promise<{ success: boolean; cancelled: boolean; headless: boolean; path: string | null; error?: string }> {
     return requestAPI("pick_local_folder", { initialPath, title }, 185000);
   },
-  async browseFileSystem(path: string = ""): Promise<BrowseFsResponse> {
-    return requestAPI("browse_fs", { path });
+  async pickCadFile(initialPath?: string, title?: string): Promise<{ success: boolean; cancelled: boolean; headless: boolean; path: string | null; error?: string }> {
+    return requestAPI("pick_cad_file", { initialPath, title }, 185000);
+  },
+  async browseFileSystem(path: string = "", includeFiles: boolean = false): Promise<BrowseFsResponse> {
+    return requestAPI("browse_fs", { path, includeFiles });
   },
   async getLibraryAssets(libraryId?: string) {
     return requestAPI("get_library_assets", libraryId ? { libraryId } : {});
@@ -870,6 +887,58 @@ export const CADService = {
   },
   async batchRenameBlocks(items: Array<{ oldName: string; newName: string }>, dryRun = false) {
     return requestAPI("batch_rename_blocks", { items, dryRun }, 300000);
+  },
+  async inspectExternalDrawing(payload: {
+    sourceType?: 'open_document' | 'file';
+    drawing: string;
+    includePreviews?: boolean;
+    maxPreviewCount?: number;
+    filter?: string;
+  }): Promise<{
+    success: boolean;
+    drawingName: string;
+    drawingPath: string;
+    totalCount: number;
+    previewCount: number;
+    blocks: ExternalDrawingBlockInfo[];
+    error?: string;
+  }> {
+    return requestAPI("inspect_external_drawing", payload, 90000);
+  },
+  async replaceBlocks(payload: {
+    expectedDocument?: string;
+    sourceBlockNames: string[];
+    sourceMode: 'drawing' | 'other_drawing' | 'disk_file';
+    targetBlockName?: string;
+    sourceDrawing?: string;
+    sourceBlockInDrawing?: string;
+    sourceFilePath?: string;
+    overwriteExisting?: boolean;
+    scope?: 'all_layouts' | 'model_only';
+    includeNested?: boolean;
+    preserveLayer?: boolean;
+    preserveRotation?: boolean;
+    preserveScale?: boolean;
+    preserveAttributes?: boolean;
+    purgeOldBlocks?: boolean;
+    dryRun?: boolean;
+  }): Promise<{
+    success: boolean;
+    dryRun?: boolean;
+    document?: string;
+    targetBlockName?: string;
+    targetOrigin?: { x: number; y: number; z: number };
+    imported?: boolean;
+    matchedCount?: number;
+    replacedCount?: number;
+    lockedSkipped?: number;
+    failedCount?: number;
+    purgedOldBlocks?: string[];
+    sourceCounts?: Record<string, number>;
+    errors?: string[];
+    error?: string;
+  }> {
+    return requestAPI("replace_blocks", payload, 180000);
   },
   async chooseSavePath(defaultName: string, title?: string) {
     return requestAPI("choose_save_path", { defaultName, title }, 300000);

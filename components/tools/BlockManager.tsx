@@ -3,7 +3,7 @@ import {
   Package, Download, Edit3, Trash2, FolderSync, Box, Search, Filter, RefreshCw, Loader2, 
   X, CheckCircle2, AlertTriangle, FileDown, ChevronRight, Info, Layers, Settings2, 
   CheckSquare, Square, Copy, Zap, LayoutGrid, List, ArrowUpDown, ChevronUp, ChevronDown, 
-  ExternalLink, MousePointer2, Paintbrush, FileText, Crosshair, Sliders, FolderOpen, Database, Tag
+  ExternalLink, MousePointer2, Paintbrush, FileText, Crosshair, Sliders, FolderOpen, Database, Tag, ArrowLeftRight
 } from 'lucide-react';
 import { CADService, CADHeartbeat } from '../../bridge';
 import { aciHex } from '../../utils/blockHighlightColors';
@@ -13,6 +13,7 @@ import { readCachedJSON, writeCachedJSON, pruneOversizedCache } from '../../util
 import { workspaceStore } from '../../utils/workspaceStore';
 import BlockLabelerPanel from './BlockLabelerPanel';
 import BlockInstanceEditor from './BlockInstanceEditor';
+import BlockReplacePanel from './BlockReplacePanel';
 import BlockThumbnail from '../BlockThumbnail';
 import { invalidateBlockPreviewMemory } from '../../utils/blockPreviewLoader';
 
@@ -75,7 +76,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
   const [renamePreview, setRenamePreview] = useState<Array<{ oldName: string; newName: string }> | null>(null);
 
   // Custom added enhancement state controllers
-  const [sidebarTab, setSidebarTab] = useState<'wblock' | 'rename' | 'inspector'>('inspector');
+  const [sidebarTab, setSidebarTab] = useState<'inspector' | 'replace' | 'rename' | 'wblock'>('inspector');
   
   // Batch Rename settings state
   const [renamePrefix, setRenamePrefix] = useState('');
@@ -793,23 +794,31 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
       {/* Left Tabbed Workspace Side Controls */}
       <div className="lg:col-span-4 space-y-4 overflow-y-auto pr-2 custom-scrollbar flex flex-col">
         {/* Workspace Action Tabs */}
-        <div className="flex bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-[1.5rem] p-1 shrink-0">
+        <div className="flex bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-[1.5rem] p-1 shrink-0 gap-0.5">
           <Tooltip content="Inspect active block geometric and coordinates details" position="bottom" className="flex-1">
             <button 
               onClick={() => setSidebarTab('inspector')}
-              className={`w-full py-2.5 text-[10px] font-black rounded-xl transition-all uppercase tracking-wider ${sidebarTab === 'inspector' ? 'bg-cyan-500 text-white dark:text-slate-950 shadow-md' : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'}`}
+              className={`w-full py-2.5 px-1 text-[9px] font-black rounded-xl transition-all uppercase tracking-wider ${sidebarTab === 'inspector' ? 'bg-cyan-500 text-white dark:text-slate-950 shadow-md' : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'}`}
             >
-              INSPECTOR
+              INSPECT
+            </button>
+          </Tooltip>
+          <Tooltip content="Remplacer un bloc par un autre (dessin, autre dessin ou fichier disque) point de base → point de base" position="bottom" className="flex-1">
+            <button 
+              onClick={() => setSidebarTab('replace')}
+              className={`w-full py-2.5 px-1 text-[9px] font-black rounded-xl transition-all uppercase tracking-wider relative ${sidebarTab === 'replace' ? 'bg-indigo-500 text-white shadow-md' : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'}`}
+            >
+              REMPLACER
             </button>
           </Tooltip>
           <Tooltip content="Quickly rename multiple CAD block definitions simultaneously" position="bottom" className="flex-1">
             <button 
               onClick={() => setSidebarTab('rename')}
-              className={`w-full py-2.5 text-[10px] font-black rounded-xl transition-all uppercase tracking-wider relative ${sidebarTab === 'rename' ? 'bg-amber-500 text-white dark:text-slate-950 shadow-md' : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'}`}
+              className={`w-full py-2.5 px-1 text-[9px] font-black rounded-xl transition-all uppercase tracking-wider relative ${sidebarTab === 'rename' ? 'bg-amber-500 text-white dark:text-slate-950 shadow-md' : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'}`}
             >
-              BATCH RENAME
+              RENOMMER
               {selectedBlockNames.length > 0 && (
-                <span className="absolute -top-1 right-1 bg-gradient-to-r from-amber-500 to-orange-500 text-white text-[8px] font-extrabold w-4 h-4 rounded-full flex items-center justify-center border border-white dark:border-slate-900 shadow">
+                <span className="absolute -top-1 right-0.5 bg-gradient-to-r from-amber-500 to-orange-500 text-white text-[8px] font-extrabold w-4 h-4 rounded-full flex items-center justify-center border border-white dark:border-slate-900 shadow">
                   {selectedBlockNames.length}
                 </span>
               )}
@@ -818,7 +827,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
           <Tooltip content="Export block definitions to separate dwg library files" position="bottom" className="flex-1">
             <button 
               onClick={() => setSidebarTab('wblock')}
-              className={`w-full py-2.5 text-[10px] font-black rounded-xl transition-all uppercase tracking-wider ${sidebarTab === 'wblock' ? 'bg-emerald-500 text-white dark:text-slate-950 shadow-md' : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'}`}
+              className={`w-full py-2.5 px-1 text-[9px] font-black rounded-xl transition-all uppercase tracking-wider ${sidebarTab === 'wblock' ? 'bg-emerald-500 text-white dark:text-slate-950 shadow-md' : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'}`}
             >
               WBLOCK
             </button>
@@ -843,11 +852,21 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                 </div>
 
                 {/* Block Taxonomy Metadata */}
-                <div>
-                  <span className="text-[8px] font-black text-slate-400 uppercase tracking-widest block mb-0.5">ACTIVE BLOCK DEFINITION</span>
-                  <h4 className="text-sm font-black text-slate-800 dark:text-slate-100 uppercase truncate" title={activeBlockName}>
-                    {activeBlockName}
-                  </h4>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <span className="text-[8px] font-black text-slate-400 uppercase tracking-widest block mb-0.5">ACTIVE BLOCK DEFINITION</span>
+                    <h4 className="text-sm font-black text-slate-800 dark:text-slate-100 uppercase truncate" title={activeBlockName}>
+                      {activeBlockName}
+                    </h4>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSidebarTab('replace')}
+                    title="Remplacer ce bloc par un autre"
+                    className="shrink-0 px-2.5 py-1.5 rounded-xl bg-indigo-500/10 hover:bg-indigo-500 hover:text-white text-indigo-600 dark:text-indigo-400 border border-indigo-500/30 text-[9px] font-black uppercase tracking-wider transition-all flex items-center gap-1"
+                  >
+                    <ArrowLeftRight size={12} /> Remplacer
+                  </button>
                 </div>
 
                 {/* Real AutoCAD data: attributes, dynamic properties, all instances */}
@@ -1078,7 +1097,26 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
           </div>
         )}
 
-        {/* Tab 2: BATCH RENAME */}
+        {/* Tab 2: REPLACE BLOCK */}
+        {sidebarTab === 'replace' && (
+          <BlockReplacePanel
+            activeFile={activeFile}
+            isConnected={isConnected}
+            blocks={blocks}
+            selectedBlockNames={selectedBlockNames}
+            activeBlockName={activeBlockName}
+            onReplaced={async (targetBlockName) => {
+              invalidateBlockPreviewMemory();
+              setSelectedBlockNames([]);
+              await fetchBlocks(true);
+              if (targetBlockName) {
+                setActiveBlockName(targetBlockName);
+              }
+            }}
+          />
+        )}
+
+        {/* Tab 3: BATCH RENAME */}
         {sidebarTab === 'rename' && (
           <div className="space-y-4 animate-in fade-in duration-200">
             <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-amber-500/20 rounded-[2rem] p-5 shadow-xl space-y-4">
@@ -1354,8 +1392,18 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                 placeholder="Filter by name..." 
                 value={searchQuery} 
                 onChange={(e) => setSearchQuery(e.target.value)} 
-                className="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl py-3 pl-12 pr-4 text-xs font-bold text-slate-800 dark:text-slate-200 outline-none focus:ring-1 focus:ring-emerald-500/50 transition-all" 
+                className="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl py-3 pl-12 pr-10 text-xs font-bold text-slate-800 dark:text-slate-200 outline-none focus:ring-1 focus:ring-emerald-500/50 transition-all" 
               />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Effacer le filtre"
+                  className="absolute right-3 top-1/2 -translate-y-1/2 rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 transition-colors"
+                >
+                  <X size={15} />
+                </button>
+              )}
            </div>
            
            <div className="flex items-center gap-3">
@@ -1403,6 +1451,17 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                   className="p-3 bg-slate-100 dark:bg-slate-850 hover:bg-slate-200 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-500 dark:text-slate-400 disabled:opacity-40"
                 >
                   <X size={14} />
+                </button>
+              </Tooltip>
+              <Tooltip content="Remplacer le(s) bloc(s) sélectionné(s)" position="bottom">
+                <button
+                  type="button"
+                  onClick={() => setSidebarTab('replace')}
+                  disabled={loading || (!activeBlockName && selectedBlockNames.length === 0) || !activeFile}
+                  aria-label="Remplacer le(s) bloc(s)"
+                  className="p-3 rounded-xl border border-indigo-500/30 bg-indigo-500/10 text-indigo-600 hover:bg-indigo-500/20 disabled:opacity-40 dark:text-indigo-400"
+                >
+                  <ArrowLeftRight size={14} />
                 </button>
               </Tooltip>
               <Tooltip content="Créer les libellés pour l’unique type de bloc coché" position="bottom">

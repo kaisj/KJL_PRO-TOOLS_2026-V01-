@@ -212,6 +212,8 @@ public sealed class PluginEntry : IExtensionApplication
                 "/cad/batch_rename_blocks" => await _blockOps!.BatchRenameBlocksAsync(body),
                 "/cad/export_wblock" => await _blockOps!.ExportWBlockAsync(body),
                 "/cad/batch_export_wblocks" => await _blockOps!.BatchExportWBlocksAsync(body),
+                "/cad/inspect_external_drawing" => await _blockOps!.InspectExternalDrawingBlocksAsync(body),
+                "/cad/replace_blocks" => await _blockOps!.ReplaceBlocksAsync(body),
                 "/cad/get_block_previews" => await _previewOps!.GetBlockPreviewsAsync(body),
                 "/cad/get_asset_preview" => await _previewOps!.GetAssetPreviewAsync(body),
 

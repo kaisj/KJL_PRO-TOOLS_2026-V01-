@@ -5,7 +5,7 @@ import {
   Grid, List as ListIcon, Maximize2, ShieldAlert, 
   Sparkles, CheckCircle, ChevronLeft, ChevronRight, 
   Printer, Type, Layout, Eye, Clipboard, Sliders,
-  SlidersHorizontal, Percent, Info, Map, HelpCircle
+  SlidersHorizontal, Percent, Info, Map, HelpCircle, X
 } from 'lucide-react';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend } from 'recharts';
 import * as XLSX from 'xlsx';
@@ -419,8 +419,18 @@ const DocumentVisualizer: React.FC<DocumentVisualizerProps> = ({
                         placeholder="Filtrer les cellules..." 
                         value={excelSearch}
                         onChange={(e) => setExcelSearch(e.target.value)}
-                        className="w-full bg-slate-150/40 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2 pl-9 pr-3 text-[10px] font-bold outline-none focus:ring-1 focus:ring-emerald-500/50"
+                        className="w-full bg-slate-150/40 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2 pl-9 pr-7 text-[10px] font-bold outline-none focus:ring-1 focus:ring-emerald-500/50"
                       />
+                      {excelSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setExcelSearch('')}
+                          aria-label="Effacer le filtre"
+                          className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors"
+                        >
+                          <X size={12} />
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>

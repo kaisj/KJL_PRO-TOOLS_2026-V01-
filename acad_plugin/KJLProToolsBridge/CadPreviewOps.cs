@@ -243,12 +243,18 @@ public sealed class CadPreviewOps
                 primitiveCount = rendered.PrimitiveCount,
                 truncated = rendered.Truncated,
                 originX = rendered.OriginX,
-                originY = rendered.OriginY
+                originY = rendered.OriginY,
+                insbase = new
+                {
+                    x = Math.Round(sideDb.Insbase.X, 4),
+                    y = Math.Round(sideDb.Insbase.Y, 4),
+                    z = Math.Round(sideDb.Insbase.Z, 4)
+                }
             };
         });
     }
 
-    private static Dictionary<ObjectId, Color> LoadLayerColorMap(Database db, Transaction tr)
+    internal static Dictionary<ObjectId, Color> LoadLayerColorMap(Database db, Transaction tr)
     {
         var map = new Dictionary<ObjectId, Color>();
         if (tr.GetObject(db.LayerTableId, OpenMode.ForRead) is not LayerTable lt)
@@ -313,7 +319,7 @@ public sealed class CadPreviewOps
         return $"{count}:{btr.Origin.X.ToString("F2", CultureInfo.InvariantCulture)},{btr.Origin.Y.ToString("F2", CultureInfo.InvariantCulture)}:{hash:x16}";
     }
 
-    private sealed class SvgRenderResult
+    internal sealed class SvgRenderResult
     {
         public string Svg { get; init; } = "";
         public int EntityCount { get; init; }
@@ -327,7 +333,7 @@ public sealed class CadPreviewOps
     private sealed record PolyPrim(List<Point2d> Points, bool Closed, string Stroke, bool Fill = false) : DrawPrim(Stroke, Fill);
     private sealed record CirclePrim(Point2d Center, double Radius, string Stroke) : DrawPrim(Stroke);
 
-    private static SvgRenderResult RenderBlockToSvg(
+    internal static SvgRenderResult RenderBlockToSvg(
         BlockTableRecord rootBtr,
         Transaction tr,
         Dictionary<ObjectId, Color> layerColors,

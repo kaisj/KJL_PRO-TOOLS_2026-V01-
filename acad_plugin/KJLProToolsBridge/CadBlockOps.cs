@@ -1,10 +1,12 @@
 using System.IO;
 using System.Globalization;
 using System.Text.Json;
+using Autodesk.AutoCAD.ApplicationServices;
 using Autodesk.AutoCAD.Colors;
 using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.AutoCAD.EditorInput;
 using Autodesk.AutoCAD.Geometry;
+using AcadApp = Autodesk.AutoCAD.ApplicationServices.Core.Application;
 
 namespace KJLProToolsBridge;
 
@@ -2909,5 +2911,746 @@ public sealed class CadBlockOps
         }
 
         return (removed, unmanaged, errors);
+    }
+
+    public Task<object> InspectExternalDrawingBlocksAsync(JsonElement body)
+    {
+        string sourceType = CadHelpers.GetString(body, "sourceType").Trim().ToLowerInvariant();
+        string drawing = CadHelpers.GetString(body, "drawing").Trim();
+        if (string.IsNullOrEmpty(drawing))
+            drawing = CadHelpers.GetString(body, "filePath").Trim();
+        if (string.IsNullOrEmpty(drawing))
+            drawing = CadHelpers.GetString(body, "drawingName").Trim();
+
+        if (string.IsNullOrEmpty(drawing))
+            throw new ApiException(400, "Veuillez indiquer un dessin ouvert ou un fichier DWG/DXF à inspecter.");
+
+        bool includePreviews = CadHelpers.GetBool(body, "includePreviews", true);
+        int maxPreviewCount = Math.Clamp(CadHelpers.GetInt(body, "maxPreviewCount", 60), 0, 120);
+        string filter = CadHelpers.GetString(body, "filter").Trim();
+
+        // Check lock-free snapshot first: if it's a closed file on disk, read off-thread without touching CAD UI.
+        var snap = _runtime.GetSnapshot();
+        var normQuery = CadHelpers.NormalizePathKey(drawing);
+        var fileNameQuery = Path.GetFileName(drawing);
+        bool matchesOpenDoc = snap.open_documents.Any(d =>
+            (!string.IsNullOrEmpty(d.path) && CadHelpers.NormalizePathKey(d.path) == normQuery)
+            || (!string.IsNullOrEmpty(d.name) && d.name.Equals(fileNameQuery, StringComparison.OrdinalIgnoreCase)));
+
+        if (sourceType != "open_document" && !matchesOpenDoc && File.Exists(drawing))
+        {
+            return Task.Run<object>(() =>
+            {
+                using var sideDb = new Database(false, true);
+                if (Path.GetExtension(drawing).Equals(".dxf", StringComparison.OrdinalIgnoreCase))
+                    sideDb.DxfIn(drawing, null);
+                else
+                    sideDb.ReadDwgFile(drawing, FileOpenMode.OpenForReadAndAllShare, true, "");
+
+                return ExtractDrawingBlocksSummary(
+                    sideDb,
+                    Path.GetFileName(drawing),
+                    Path.GetFullPath(drawing),
+                    includePreviews,
+                    maxPreviewCount,
+                    filter);
+            });
+        }
+
+        return _runtime.InvokeOnCadThreadAsync<object>(activeDoc =>
+        {
+            var openDoc = FindOpenDocument(drawing, excludeDoc: null);
+            if (openDoc != null)
+            {
+                var docPath = openDoc.Database?.Filename ?? openDoc.Name ?? drawing;
+                return ExtractDrawingBlocksSummary(
+                    openDoc.Database!,
+                    Path.GetFileName(openDoc.Name),
+                    docPath,
+                    includePreviews,
+                    maxPreviewCount,
+                    filter);
+            }
+
+            if (File.Exists(drawing))
+            {
+                using var sideDb = new Database(false, true);
+                if (Path.GetExtension(drawing).Equals(".dxf", StringComparison.OrdinalIgnoreCase))
+                    sideDb.DxfIn(drawing, null);
+                else
+                    sideDb.ReadDwgFile(drawing, FileOpenMode.OpenForReadAndAllShare, true, "");
+
+                return ExtractDrawingBlocksSummary(
+                    sideDb,
+                    Path.GetFileName(drawing),
+                    Path.GetFullPath(drawing),
+                    includePreviews,
+                    maxPreviewCount,
+                    filter);
+            }
+
+            throw new ApiException(404, $"Dessin ou fichier introuvable : {drawing}");
+        });
+    }
+
+    private static object ExtractDrawingBlocksSummary(
+        Database targetDb,
+        string drawingName,
+        string drawingPath,
+        bool includePreviews,
+        int maxPreviewCount,
+        string filter)
+    {
+        var items = new List<(string name, bool isDyn, bool hasAtts, int entCount, Point3d origin, ObjectId btrId)>();
+
+        using var tr = targetDb.TransactionManager.StartTransaction();
+        var bt = (BlockTable)tr.GetObject(targetDb.BlockTableId, OpenMode.ForRead);
+        var layerColors = includePreviews ? CadPreviewOps.LoadLayerColorMap(targetDb, tr) : new Dictionary<ObjectId, Color>();
+
+        foreach (ObjectId btrId in bt)
+        {
+            if (tr.GetObject(btrId, OpenMode.ForRead) is not BlockTableRecord btr)
+                continue;
+            if (btr.IsLayout || btr.IsFromExternalReference || btr.IsAnonymous || string.IsNullOrWhiteSpace(btr.Name) || btr.Name.StartsWith('*'))
+                continue;
+            if (!string.IsNullOrEmpty(filter) && !btr.Name.Contains(filter, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            int entCount = 0;
+            foreach (ObjectId _ in btr) entCount++;
+
+            items.Add((btr.Name, btr.IsDynamicBlock, btr.HasAttributeDefinitions, entCount, btr.Origin, btrId));
+        }
+
+        items.Sort((a, b) => string.Compare(a.name, b.name, StringComparison.OrdinalIgnoreCase));
+
+        var blocks = new List<object>(items.Count);
+        int previewed = 0;
+        for (int i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            string svg = "";
+            double previewOriginX = 50.0;
+            double previewOriginY = 50.0;
+
+            if (includePreviews && previewed < maxPreviewCount)
+            {
+                try
+                {
+                    if (tr.GetObject(item.btrId, OpenMode.ForRead) is BlockTableRecord btr)
+                    {
+                        var rendered = CadPreviewOps.RenderBlockToSvg(btr, tr, layerColors, maxPrimitives: 220, timeoutMs: 15);
+                        svg = rendered.Svg;
+                        previewOriginX = rendered.OriginX;
+                        previewOriginY = rendered.OriginY;
+                        previewed++;
+                    }
+                }
+                catch
+                {
+                    svg = "";
+                }
+            }
+
+            blocks.Add(new
+            {
+                name = item.name,
+                type = item.isDyn ? "Dynamic" : "Static",
+                hasAttributes = item.hasAtts,
+                entityCount = item.entCount,
+                originX = Math.Round(item.origin.X, 4),
+                originY = Math.Round(item.origin.Y, 4),
+                originZ = Math.Round(item.origin.Z, 4),
+                svg,
+                previewOriginX,
+                previewOriginY
+            });
+        }
+
+        tr.Commit();
+        return new
+        {
+            success = true,
+            drawingName,
+            drawingPath,
+            totalCount = blocks.Count,
+            previewCount = previewed,
+            blocks
+        };
+    }
+
+    public Task<object> ReplaceBlocksAsync(JsonElement body)
+    {
+        var expectedDoc = CadHelpers.GetString(body, "expectedDocument").Trim();
+        var sourceMode = CadHelpers.GetString(body, "sourceMode", "drawing").Trim().ToLowerInvariant();
+        var targetBlockName = CadHelpers.GetString(body, "targetBlockName").Trim();
+        var sourceDrawing = CadHelpers.GetString(body, "sourceDrawing").Trim();
+        var sourceBlockInDrawing = CadHelpers.GetString(body, "sourceBlockInDrawing").Trim();
+        var sourceFilePath = CadHelpers.GetString(body, "sourceFilePath").Trim();
+
+        bool overwriteExisting = CadHelpers.GetBool(body, "overwriteExisting", true);
+        string scope = CadHelpers.GetString(body, "scope", "all_layouts").Trim().ToLowerInvariant();
+        bool includeNested = CadHelpers.GetBool(body, "includeNested", false);
+        bool preserveLayer = CadHelpers.GetBool(body, "preserveLayer", true);
+        bool preserveRotation = CadHelpers.GetBool(body, "preserveRotation", true);
+        bool preserveScale = CadHelpers.GetBool(body, "preserveScale", true);
+        bool preserveAttributes = CadHelpers.GetBool(body, "preserveAttributes", true);
+        bool purgeOldBlocks = CadHelpers.GetBool(body, "purgeOldBlocks", false);
+        bool dryRun = CadHelpers.GetBool(body, "dryRun", false);
+
+        var sourceNames = new List<string>();
+        if (body.ValueKind == JsonValueKind.Object && body.TryGetProperty("sourceBlockNames", out var srcArr) && srcArr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var el in srcArr.EnumerateArray())
+            {
+                if (el.ValueKind != JsonValueKind.String) continue;
+                var n = (el.GetString() ?? "").Trim();
+                if (!string.IsNullOrEmpty(n) && !sourceNames.Contains(n, StringComparer.OrdinalIgnoreCase))
+                    sourceNames.Add(n);
+            }
+        }
+        if (sourceNames.Count == 0)
+        {
+            var single = CadHelpers.GetString(body, "sourceBlockName").Trim();
+            if (!string.IsNullOrEmpty(single))
+                sourceNames.Add(single);
+        }
+
+        if (sourceNames.Count == 0)
+            throw new ApiException(400, "Sélectionnez au moins un bloc source à remplacer.");
+
+        if (sourceMode == "drawing")
+        {
+            if (string.IsNullOrEmpty(targetBlockName))
+                throw new ApiException(400, "Sélectionnez le bloc cible dans le dessin.");
+        }
+        else if (sourceMode == "other_drawing")
+        {
+            if (string.IsNullOrEmpty(sourceDrawing))
+                throw new ApiException(400, "Sélectionnez le dessin source.");
+            if (string.IsNullOrEmpty(sourceBlockInDrawing))
+                throw new ApiException(400, "Sélectionnez la définition de bloc à importer depuis le dessin source.");
+        }
+        else if (sourceMode == "disk_file")
+        {
+            if (string.IsNullOrEmpty(sourceFilePath))
+                throw new ApiException(400, "Sélectionnez un fichier bloc (.dwg / .dxf) sur le disque.");
+            if (!File.Exists(sourceFilePath))
+                throw new ApiException(404, $"Fichier bloc introuvable : {sourceFilePath}");
+        }
+        else
+        {
+            throw new ApiException(400, $"Mode source inconnu : {sourceMode}");
+        }
+
+        return _runtime.InvokeOnCadThreadAsync<object>(doc =>
+        {
+            CadHelpers.EnsureExpectedDocument(doc, expectedDoc, required: false);
+
+            var db = doc.Database;
+            var sourceSet = new HashSet<string>(sourceNames, StringComparer.OrdinalIgnoreCase);
+
+            if (dryRun)
+            {
+                using var dryTr = db.TransactionManager.StartTransaction();
+                var dryBt = (BlockTable)dryTr.GetObject(db.BlockTableId, OpenMode.ForRead);
+                var containerIds = GetReplaceTargetContainers(db, dryBt, dryTr, scope, includeNested, excludedBtrId: ObjectId.Null);
+                var perBlock = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                int totalMatches = 0;
+
+                foreach (var cid in containerIds)
+                {
+                    if (dryTr.GetObject(cid, OpenMode.ForRead) is not BlockTableRecord ownerBtr) continue;
+                    foreach (ObjectId entId in ownerBtr)
+                    {
+                        if (dryTr.GetObject(entId, OpenMode.ForRead) is not Entity ent || ent is Table || ent is not BlockReference br)
+                            continue;
+                        var effName = CadHelpers.GetEffectiveBlockName(br, dryTr, out _);
+                        if (!sourceSet.Contains(effName)) continue;
+                        totalMatches++;
+                        perBlock[effName] = perBlock.GetValueOrDefault(effName, 0) + 1;
+                    }
+                }
+                dryTr.Commit();
+
+                return new
+                {
+                    success = true,
+                    dryRun = true,
+                    document = Path.GetFileName(doc.Name),
+                    matchedCount = totalMatches,
+                    sourceCounts = perBlock
+                };
+            }
+
+            // Step 1: Resolve or import target BlockTableRecord in active Database
+            ObjectId targetBtrId = ObjectId.Null;
+            string resolvedTargetName = targetBlockName;
+            bool imported = false;
+
+            if (sourceMode == "drawing")
+            {
+                using var resolveTr = db.TransactionManager.StartTransaction();
+                var bt = (BlockTable)resolveTr.GetObject(db.BlockTableId, OpenMode.ForRead);
+                if (!TryFindBlockTableRecord(bt, resolveTr, targetBlockName, out targetBtrId, out resolvedTargetName))
+                    throw new ApiException(404, $"Bloc de remplacement introuvable dans le dessin : {targetBlockName}");
+
+                if (sourceSet.Contains(resolvedTargetName))
+                    throw new ApiException(400, $"Le bloc cible '{resolvedTargetName}' fait partie des blocs source à remplacer.");
+
+                resolveTr.Commit();
+            }
+            else if (sourceMode == "other_drawing")
+            {
+                var desiredName = string.IsNullOrWhiteSpace(targetBlockName) ? sourceBlockInDrawing : targetBlockName;
+                var openSrcDoc = FindOpenDocument(sourceDrawing, excludeDoc: null);
+
+                // If user actually picked the currently active drawing, treat as internal drawing replacement
+                if (openSrcDoc != null && ReferenceEquals(openSrcDoc, doc))
+                {
+                    using var resolveTr = db.TransactionManager.StartTransaction();
+                    var bt = (BlockTable)resolveTr.GetObject(db.BlockTableId, OpenMode.ForRead);
+                    if (!TryFindBlockTableRecord(bt, resolveTr, sourceBlockInDrawing, out targetBtrId, out resolvedTargetName))
+                        throw new ApiException(404, $"Bloc introuvable dans le dessin actif : {sourceBlockInDrawing}");
+                    if (sourceSet.Contains(resolvedTargetName))
+                        throw new ApiException(400, $"Le bloc '{resolvedTargetName}' est déjà le bloc source dans ce dessin.");
+                    resolveTr.Commit();
+                }
+                else
+                {
+                    Database? sideDb = null;
+                    try
+                    {
+                        Database srcDb;
+                        if (openSrcDoc != null)
+                        {
+                            srcDb = openSrcDoc.Database;
+                        }
+                        else
+                        {
+                            if (!File.Exists(sourceDrawing))
+                                throw new ApiException(404, $"Dessin source introuvable : {sourceDrawing}");
+                            sideDb = new Database(false, true);
+                            if (Path.GetExtension(sourceDrawing).Equals(".dxf", StringComparison.OrdinalIgnoreCase))
+                                sideDb.DxfIn(sourceDrawing, null);
+                            else
+                                sideDb.ReadDwgFile(sourceDrawing, FileOpenMode.OpenForReadAndAllShare, true, "");
+                            srcDb = sideDb;
+                        }
+
+                        ObjectId srcBtrId = ObjectId.Null;
+                        string actualSrcName = sourceBlockInDrawing;
+                        using (var srcTr = srcDb.TransactionManager.StartTransaction())
+                        {
+                            var srcBt = (BlockTable)srcTr.GetObject(srcDb.BlockTableId, OpenMode.ForRead);
+                            if (!TryFindBlockTableRecord(srcBt, srcTr, sourceBlockInDrawing, out srcBtrId, out actualSrcName))
+                                throw new ApiException(404, $"Bloc '{sourceBlockInDrawing}' introuvable dans le dessin source.");
+                            srcTr.Commit();
+                        }
+
+                        bool targetExists;
+                        ObjectId existingTargetId = ObjectId.Null;
+                        using (var chkTr = db.TransactionManager.StartTransaction())
+                        {
+                            var bt = (BlockTable)chkTr.GetObject(db.BlockTableId, OpenMode.ForRead);
+                            targetExists = TryFindBlockTableRecord(bt, chkTr, desiredName, out existingTargetId, out _);
+                            chkTr.Commit();
+                        }
+
+                        if (targetExists && !overwriteExisting)
+                        {
+                            targetBtrId = existingTargetId;
+                            resolvedTargetName = desiredName;
+                        }
+                        else if (!desiredName.Equals(actualSrcName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            // User requested a distinct target block name in active drawing:
+                            // Wblock the source definition (preserves Origin) and insert under desiredName.
+                            using var isolatedDb = srcDb.Wblock(srcBtrId);
+                            targetBtrId = db.Insert(desiredName, isolatedDb, true);
+                            resolvedTargetName = desiredName;
+                            imported = true;
+                        }
+                        else
+                        {
+                            // Clone exact BlockTableRecord (preserves Origin, attributes, dynamic authoring!)
+                            var idsToClone = new ObjectIdCollection { srcBtrId };
+                            using var idMap = new IdMapping();
+                            var cloning = overwriteExisting ? DuplicateRecordCloning.Replace : DuplicateRecordCloning.Ignore;
+                            srcDb.WblockCloneObjects(idsToClone, db.BlockTableId, idMap, cloning, false);
+
+                            if (idMap.Contains(srcBtrId))
+                            {
+                                targetBtrId = idMap[srcBtrId].Value;
+                            }
+
+                            if (targetBtrId.IsNull)
+                            {
+                                using var lookupTr = db.TransactionManager.StartTransaction();
+                                var bt = (BlockTable)lookupTr.GetObject(db.BlockTableId, OpenMode.ForRead);
+                                TryFindBlockTableRecord(bt, lookupTr, actualSrcName, out targetBtrId, out resolvedTargetName);
+                                lookupTr.Commit();
+                            }
+                            else
+                            {
+                                resolvedTargetName = actualSrcName;
+                            }
+                            imported = true;
+                        }
+                    }
+                    finally
+                    {
+                        sideDb?.Dispose();
+                    }
+                }
+            }
+            else if (sourceMode == "disk_file")
+            {
+                var rawBaseName = string.IsNullOrWhiteSpace(targetBlockName)
+                    ? Path.GetFileNameWithoutExtension(sourceFilePath)
+                    : targetBlockName;
+                var safeName = SanitizeBlockName(rawBaseName);
+                if (string.IsNullOrEmpty(safeName))
+                    throw new ApiException(400, "Nom de bloc importé invalide.");
+
+                bool targetExists = false;
+                ObjectId existingId = ObjectId.Null;
+                string existingExactName = safeName;
+                using (var chkTr = db.TransactionManager.StartTransaction())
+                {
+                    var bt = (BlockTable)chkTr.GetObject(db.BlockTableId, OpenMode.ForRead);
+                    targetExists = TryFindBlockTableRecord(bt, chkTr, safeName, out existingId, out existingExactName);
+                    chkTr.Commit();
+                }
+
+                if (targetExists && !overwriteExisting)
+                {
+                    targetBtrId = existingId;
+                    resolvedTargetName = existingExactName;
+                }
+                else
+                {
+                    using var extDb = new Database(false, true);
+                    if (Path.GetExtension(sourceFilePath).Equals(".dxf", StringComparison.OrdinalIgnoreCase))
+                        extDb.DxfIn(sourceFilePath, null);
+                    else
+                        extDb.ReadDwgFile(sourceFilePath, FileOpenMode.OpenForReadAndAllShare, true, "");
+
+                    targetBtrId = db.Insert(safeName, extDb, true);
+                    resolvedTargetName = safeName;
+                    imported = true;
+                }
+            }
+
+            if (targetBtrId.IsNull)
+                throw new ApiException(500, "Impossible de résoudre la définition du bloc de remplacement.");
+
+            // Step 2: Replace all matching occurrences (base point -> base point)
+            int replacedCount = 0;
+            int matchedCount = 0;
+            int lockedSkipped = 0;
+            int failedCount = 0;
+            var errors = new List<string>();
+            var sourceCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            var purgedOld = new List<string>();
+            Point3d targetOrigin = Point3d.Origin;
+
+            using (var tr = db.TransactionManager.StartTransaction())
+            {
+                var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+                var targetBtr = (BlockTableRecord)tr.GetObject(targetBtrId, OpenMode.ForRead);
+                resolvedTargetName = targetBtr.Name;
+                targetOrigin = targetBtr.Origin;
+
+                if (sourceMode == "disk_file" && imported)
+                {
+                    try
+                    {
+                        CadHelpers.SetLibraryVersion(targetBtr, tr, sourceFilePath);
+                    }
+                    catch
+                    {
+                        // Library version metadata is optional
+                    }
+                }
+
+                var lockedLayers = new HashSet<ObjectId>();
+                if (tr.GetObject(db.LayerTableId, OpenMode.ForRead) is LayerTable lt)
+                {
+                    foreach (ObjectId lid in lt)
+                    {
+                        if (tr.GetObject(lid, OpenMode.ForRead) is LayerTableRecord ltr && ltr.IsLocked)
+                            lockedLayers.Add(lid);
+                    }
+                }
+
+                var targetAttDefs = new List<AttributeDefinition>();
+                if (targetBtr.HasAttributeDefinitions)
+                {
+                    foreach (ObjectId defId in targetBtr)
+                    {
+                        if (tr.GetObject(defId, OpenMode.ForRead) is AttributeDefinition attDef && !attDef.IsErased && !attDef.Constant)
+                            targetAttDefs.Add(attDef);
+                    }
+                }
+
+                var containerIds = GetReplaceTargetContainers(db, bt, tr, scope, includeNested, excludedBtrId: targetBtrId);
+                var toReplace = new List<(ObjectId ownerId, BlockReference oldBr, string effName)>();
+
+                foreach (var cid in containerIds)
+                {
+                    if (tr.GetObject(cid, OpenMode.ForRead) is not BlockTableRecord ownerBtr) continue;
+                    foreach (ObjectId entId in ownerBtr)
+                    {
+                        if (tr.GetObject(entId, OpenMode.ForRead) is not Entity ent || ent.IsErased || ent is Table || ent is not BlockReference br)
+                            continue;
+                        var effName = CadHelpers.GetEffectiveBlockName(br, tr, out _);
+                        if (!sourceSet.Contains(effName)) continue;
+
+                        matchedCount++;
+                        sourceCounts[effName] = sourceCounts.GetValueOrDefault(effName, 0) + 1;
+
+                        if (lockedLayers.Contains(br.LayerId))
+                        {
+                            lockedSkipped++;
+                            continue;
+                        }
+                        toReplace.Add((cid, br, effName));
+                    }
+                }
+
+                foreach (var (ownerId, oldBr, _) in toReplace)
+                {
+                    try
+                    {
+                        var ownerBtr = (BlockTableRecord)tr.GetObject(ownerId, OpenMode.ForWrite);
+
+                        // Capture existing attributes before erasing
+                        var oldAttrs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                        if (preserveAttributes && oldBr.AttributeCollection.Count > 0)
+                        {
+                            foreach (ObjectId attId in oldBr.AttributeCollection)
+                            {
+                                if (tr.GetObject(attId, OpenMode.ForRead) is AttributeReference oldAtt && !oldAtt.IsErased)
+                                    oldAttrs.TryAdd(oldAtt.Tag, oldAtt.TextString ?? "");
+                            }
+                        }
+
+                        // Exact base point -> base point placement:
+                        // In AutoCAD, BlockReference.Position is the host coordinate where targetBtr.Origin is placed.
+                        Point3d basePoint = oldBr.Position;
+                        var newBr = new BlockReference(basePoint, targetBtrId)
+                        {
+                            Normal = oldBr.Normal,
+                            LayerId = preserveLayer ? oldBr.LayerId : db.Clayer,
+                            Rotation = preserveRotation ? oldBr.Rotation : 0.0,
+                            ScaleFactors = preserveScale ? oldBr.ScaleFactors : new Scale3d(1.0),
+                            Color = oldBr.Color,
+                            LinetypeId = oldBr.LinetypeId,
+                            LinetypeScale = oldBr.LinetypeScale,
+                            Lineweight = oldBr.Lineweight,
+                            Transparency = oldBr.Transparency,
+                            Visible = oldBr.Visible
+                        };
+
+                        ownerBtr.AppendEntity(newBr);
+                        tr.AddNewlyCreatedDBObject(newBr, true);
+
+                        foreach (var attDef in targetAttDefs)
+                        {
+                            var attRef = new AttributeReference();
+                            attRef.SetAttributeFromBlock(attDef, newBr.BlockTransform);
+                            attRef.Position = attDef.Position.TransformBy(newBr.BlockTransform);
+                            if (preserveAttributes && oldAttrs.TryGetValue(attDef.Tag, out var preservedVal))
+                            {
+                                attRef.TextString = preservedVal;
+                                if (attRef.IsMTextAttribute)
+                                    attRef.UpdateMTextAttribute();
+                            }
+                            newBr.AttributeCollection.AppendAttribute(attRef);
+                            tr.AddNewlyCreatedDBObject(attRef, true);
+                        }
+
+                        oldBr.UpgradeOpen();
+                        oldBr.Erase();
+                        replacedCount++;
+                    }
+                    catch (Exception ex)
+                    {
+                        failedCount++;
+                        if (errors.Count < 10)
+                            errors.Add(ex.Message);
+                    }
+                }
+
+                if (purgeOldBlocks)
+                {
+                    var purgeCandidates = new ObjectIdCollection();
+                    foreach (var sName in sourceNames)
+                    {
+                        if (sName.Equals(resolvedTargetName, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        if (TryFindBlockTableRecord(bt, tr, sName, out var oldBtrId, out var exactOldName))
+                        {
+                            if (oldBtrId != targetBtrId && tr.GetObject(oldBtrId, OpenMode.ForRead) is BlockTableRecord oldBtr
+                                && !oldBtr.IsLayout && !oldBtr.IsFromExternalReference && !oldBtr.Name.StartsWith('*'))
+                            {
+                                purgeCandidates.Add(oldBtrId);
+                            }
+                        }
+                    }
+
+                    if (purgeCandidates.Count > 0)
+                    {
+                        db.Purge(purgeCandidates);
+                        foreach (ObjectId pid in purgeCandidates)
+                        {
+                            try
+                            {
+                                if (tr.GetObject(pid, OpenMode.ForWrite) is BlockTableRecord pBtr)
+                                {
+                                    var pName = pBtr.Name;
+                                    pBtr.Erase();
+                                    purgedOld.Add(pName);
+                                }
+                            }
+                            catch
+                            {
+                                // Skip referenced/protected block
+                            }
+                        }
+                    }
+                }
+
+                tr.Commit();
+            }
+
+            doc.Editor.Regen();
+            doc.Editor.UpdateScreen();
+
+            return new
+            {
+                success = failedCount == 0,
+                dryRun = false,
+                document = Path.GetFileName(doc.Name),
+                targetBlockName = resolvedTargetName,
+                targetOrigin = new
+                {
+                    x = Math.Round(targetOrigin.X, 4),
+                    y = Math.Round(targetOrigin.Y, 4),
+                    z = Math.Round(targetOrigin.Z, 4)
+                },
+                imported,
+                matchedCount,
+                replacedCount,
+                lockedSkipped,
+                failedCount,
+                purgedOldBlocks = purgedOld,
+                sourceCounts,
+                errors,
+                error = failedCount > 0 && errors.Count > 0 ? errors[0] : (string?)null
+            };
+        }, timeoutMs: 180000);
+    }
+
+    private static Document? FindOpenDocument(string query, Document? excludeDoc)
+    {
+        if (string.IsNullOrWhiteSpace(query)) return null;
+        var normQuery = CadHelpers.NormalizePathKey(query);
+        var queryFileName = Path.GetFileName(query.Trim());
+        foreach (Document openDoc in AcadApp.DocumentManager)
+        {
+            if (excludeDoc != null && ReferenceEquals(openDoc, excludeDoc)) continue;
+            var openPath = openDoc.Database?.Filename ?? openDoc.Name ?? "";
+            var normOpen = CadHelpers.NormalizePathKey(openPath);
+            if (!string.IsNullOrEmpty(normOpen) && normOpen == normQuery)
+                return openDoc;
+            if (!string.IsNullOrEmpty(queryFileName)
+                && (Path.GetFileName(openDoc.Name).Equals(queryFileName, StringComparison.OrdinalIgnoreCase)
+                    || Path.GetFileName(openPath).Equals(queryFileName, StringComparison.OrdinalIgnoreCase)))
+            {
+                return openDoc;
+            }
+        }
+        return null;
+    }
+
+    private static bool TryFindBlockTableRecord(
+        BlockTable bt,
+        Transaction tr,
+        string requestedName,
+        out ObjectId btrId,
+        out string exactName)
+    {
+        btrId = ObjectId.Null;
+        exactName = requestedName;
+        if (string.IsNullOrWhiteSpace(requestedName)) return false;
+
+        if (bt.Has(requestedName))
+        {
+            btrId = bt[requestedName];
+            if (tr.GetObject(btrId, OpenMode.ForRead) is BlockTableRecord rec && !rec.IsLayout)
+            {
+                exactName = rec.Name;
+                return true;
+            }
+            btrId = ObjectId.Null;
+            return false;
+        }
+
+        foreach (ObjectId id in bt)
+        {
+            if (tr.GetObject(id, OpenMode.ForRead) is BlockTableRecord rec
+                && !rec.IsLayout
+                && rec.Name.Equals(requestedName, StringComparison.OrdinalIgnoreCase))
+            {
+                btrId = id;
+                exactName = rec.Name;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<ObjectId> GetReplaceTargetContainers(
+        Database db,
+        BlockTable bt,
+        Transaction tr,
+        string scope,
+        bool includeNested,
+        ObjectId excludedBtrId)
+    {
+        var containers = new List<ObjectId>();
+        if (scope == "model_only")
+        {
+            containers.Add(bt[BlockTableRecord.ModelSpace]);
+        }
+        else
+        {
+            containers.AddRange(CadHelpers.GetAllLayoutBlockIds(db, tr));
+        }
+
+        if (includeNested)
+        {
+            foreach (ObjectId id in bt)
+            {
+                if (id == excludedBtrId) continue;
+                if (tr.GetObject(id, OpenMode.ForRead) is BlockTableRecord btr
+                    && !btr.IsLayout
+                    && !btr.IsFromExternalReference
+                    && !btr.Name.StartsWith('*'))
+                {
+                    containers.Add(id);
+                }
+            }
+        }
+
+        return containers;
+    }
+
+    private static string SanitizeBlockName(string raw)
+    {
+        var cleaned = new string(raw.Trim().Select(ch => "<>/\\\":;?*|,=`".Contains(ch) ? '_' : ch).ToArray());
+        return cleaned.Trim();
     }
 }

@@ -1329,6 +1329,111 @@ def _pick_folder_native(initial_path="", title="Sélectionner un dossier de bibl
     }
 
 
+def _pick_cad_file_native(initial_path="", title="Sélectionner un fichier AutoCAD (.dwg / .dxf)"):
+    """Opens a native OS file picker for .dwg / .dxf files when a desktop session is available."""
+    sys_name = platform.system()
+    init_dir = ""
+    if initial_path:
+        cand = initial_path if os.path.isdir(initial_path) else os.path.dirname(initial_path)
+        if cand and os.path.isdir(cand):
+            init_dir = os.path.abspath(cand)
+    if not init_dir:
+        active = get_active_library_entry()
+        if active and active["exists"]:
+            init_dir = active["path"]
+
+    if sys_name == "Windows":
+        ps_script = (
+            "Add-Type -AssemblyName System.Windows.Forms;"
+            "$owner = New-Object System.Windows.Forms.Form;"
+            "$owner.TopMost = $true;"
+            "$owner.StartPosition = 'Manual';"
+            "$owner.Location = New-Object System.Drawing.Point(-32000, -32000);"
+            "$dialog = New-Object System.Windows.Forms.OpenFileDialog;"
+            "$dialog.Title = $env:KJL_PICK_TITLE;"
+            "$dialog.Filter = 'Dessins / Blocs AutoCAD (*.dwg;*.dxf)|*.dwg;*.dxf|Fichiers DWG (*.dwg)|*.dwg|Fichiers DXF (*.dxf)|*.dxf';"
+            "$dialog.FilterIndex = 1;"
+            "$dialog.Multiselect = $false;"
+            "if ($env:KJL_PICK_INIT -and (Test-Path $env:KJL_PICK_INIT)) { $dialog.InitialDirectory = $env:KJL_PICK_INIT };"
+            "$res = $dialog.ShowDialog($owner);"
+            "$owner.Dispose();"
+            "if ($res -eq [System.Windows.Forms.DialogResult]::OK) {"
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;"
+            "Write-Output $dialog.FileName"
+            "}"
+        )
+        env = dict(os.environ)
+        env["KJL_PICK_TITLE"] = title
+        env["KJL_PICK_INIT"] = init_dir
+        try:
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=env,
+                timeout=180,
+            )
+            if proc.returncode == 0:
+                chosen = (proc.stdout or "").strip()
+                if chosen:
+                    return {"success": True, "cancelled": False, "headless": False, "path": os.path.abspath(chosen)}
+                return {"success": True, "cancelled": True, "headless": False, "path": None}
+        except Exception:
+            pass
+
+    if sys_name == "Darwin":
+        try:
+            prompt_esc = title.replace('"', '\\"')
+            proc = subprocess.run(
+                ["osascript", "-e", f'POSIX path of (choose file with prompt "{prompt_esc}" of type {{"dwg", "dxf"}})'],
+                capture_output=True,
+                text=True,
+                timeout=180,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                return {"success": True, "cancelled": False, "headless": False, "path": os.path.abspath(proc.stdout.strip())}
+            return {"success": True, "cancelled": True, "headless": False, "path": None}
+        except Exception:
+            pass
+
+    has_display = sys_name == "Windows" or bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+    if has_display:
+        try:
+            import tkinter as tk
+            from tkinter import filedialog
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            chosen = filedialog.askopenfilename(
+                title=title,
+                initialdir=init_dir or None,
+                filetypes=[("Dessins / Blocs AutoCAD", "*.dwg *.dxf"), ("DWG", "*.dwg"), ("DXF", "*.dxf")],
+            )
+            root.destroy()
+            if chosen:
+                return {"success": True, "cancelled": False, "headless": False, "path": os.path.abspath(chosen)}
+            return {"success": True, "cancelled": True, "headless": False, "path": None}
+        except Exception as err:
+            return {"success": False, "cancelled": False, "headless": True, "path": None, "error": str(err)}
+
+    return {
+        "success": False,
+        "cancelled": False,
+        "headless": True,
+        "path": None,
+        "error": "Aucun environnement graphique local disponible. Saisissez le chemin du fichier ou utilisez l'explorateur intégré.",
+    }
+
+
+@app.route('/api/pick_cad_file', methods=['GET', 'POST'])
+def api_pick_cad_file():
+    req_data = (request.json or {}) if request.is_json else {}
+    initial = str(req_data.get("initialPath") or "").strip()
+    title = str(req_data.get("title") or "Sélectionner un fichier DWG / DXF").strip()
+    return jsonify(_pick_cad_file_native(initial_path=initial, title=title))
+
+
 @app.route('/api/pick_local_folder', methods=['GET', 'POST'])
 def api_pick_local_folder():
     req_data = (request.json or {}) if request.is_json else {}
@@ -1343,6 +1448,7 @@ def api_browse_fs():
     """Lists real drives, quick folders, or subdirectories on this machine so users can pick any PC path."""
     req_data = request.json or {}
     raw_path = str(req_data.get("path") or "").strip()
+    include_files = bool(req_data.get("includeFiles", False))
 
     quick_places = []
     active = get_active_library_entry()
@@ -1382,6 +1488,7 @@ def api_browse_fs():
             "quickPlaces": quick_places,
             "drives": drives,
             "directories": drives,
+            "files": [],
         })
 
     target = os.path.abspath(raw_path)
@@ -1393,6 +1500,7 @@ def api_browse_fs():
         parent = ""
 
     dirs = []
+    files = []
     try:
         with os.scandir(target) as it:
             for entry in it:
@@ -1401,12 +1509,15 @@ def api_browse_fs():
                 try:
                     if entry.is_dir():
                         dirs.append({"name": entry.name, "path": os.path.abspath(entry.path)})
+                    elif include_files and entry.is_file() and entry.name.lower().endswith((".dwg", ".dxf")):
+                        files.append({"name": entry.name, "path": os.path.abspath(entry.path)})
                 except OSError:
                     continue
     except OSError as err:
         return api_error(f"Accès refusé au dossier {target} : {err}", 403)
 
     dirs.sort(key=lambda item: item["name"].lower())
+    files.sort(key=lambda item: item["name"].lower())
     return jsonify({
         "success": True,
         "currentPath": target,
@@ -1414,6 +1525,7 @@ def api_browse_fs():
         "quickPlaces": quick_places,
         "drives": drives,
         "directories": dirs,
+        "files": files,
     })
 
 
@@ -2332,6 +2444,35 @@ def api_rename_block():
 def api_batch_rename_blocks():
     req_data = request.json or {}
     return jsonify(cad_proxy("cad/batch_rename_blocks", req_data, error_prefix="Renommage par lot impossible"))
+
+
+@app.route('/api/inspect_external_drawing', methods=['POST'])
+def api_inspect_external_drawing():
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/inspect_external_drawing",
+        req_data,
+        timeout=90.0,
+        error_prefix="Lecture des blocs du dessin source impossible",
+    ))
+
+
+@app.route('/api/replace_blocks', methods=['POST'])
+def api_replace_blocks():
+    req_data = request.json or {}
+    res = cad_proxy(
+        "cad/replace_blocks",
+        req_data,
+        timeout=180.0,
+        error_prefix="Remplacement des blocs impossible",
+    )
+    if isinstance(res, dict) and res.get("success") and not req_data.get("dryRun"):
+        with STATE_LOCK:
+            doc_path = str(WATCHDOG_STATE.get("document_path") or "")
+            doc_name = str(WATCHDOG_STATE.get("active_document") or "")
+        _, doc_key, _ = PREVIEW_CACHE.resolve_db_and_keys(doc_path, doc_name)
+        PREVIEW_CACHE.invalidate_session_verification(doc_key)
+    return jsonify(res)
 
 
 def _wblock_export_path(block_name, export_dir=None):

@@ -104,6 +104,7 @@ interface BlockThumbnailProps {
   showOriginCrosshair?: boolean;
   fallback?: React.ReactNode;
   eager?: boolean;
+  inlinePreview?: { svg: string; originX?: number; originY?: number } | null;
 }
 
 export const BlockThumbnail: React.FC<BlockThumbnailProps> = ({
@@ -116,17 +117,25 @@ export const BlockThumbnail: React.FC<BlockThumbnailProps> = ({
   showOriginCrosshair = false,
   fallback,
   eager = false,
+  inlinePreview = null,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
-  const [isVisible, setIsVisible] = useState(eager);
+  const [isVisible, setIsVisible] = useState(eager || !!inlinePreview);
   const [refreshTick, setRefreshTick] = useState(0);
 
   const initialCached = useMemo(() => {
+    if (inlinePreview) {
+      return {
+        svg: inlinePreview.svg || '',
+        originX: inlinePreview.originX ?? 50,
+        originY: inlinePreview.originY ?? 50,
+      };
+    }
     if (mode === 'asset') {
       return asset?.key ? getCachedAssetPreview(asset.key) : null;
     }
     return blockName ? getCachedBlockPreview(docKey, blockName) : null;
-  }, [mode, asset?.key, docKey, blockName, refreshTick]);
+  }, [inlinePreview, mode, asset?.key, docKey, blockName, refreshTick]);
 
   const [preview, setPreview] = useState<PreviewData | null>(initialCached);
   const [loading, setLoading] = useState(false);
@@ -163,6 +172,7 @@ export const BlockThumbnail: React.FC<BlockThumbnailProps> = ({
   }, [eager, blockName, asset?.key, docKey]);
 
   useEffect(() => {
+    if (inlinePreview) return;
     if (!isVisible) return;
     if (mode === 'block' && !blockName.trim()) return;
     if (mode === 'asset' && !asset?.key) return;

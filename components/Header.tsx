@@ -18,6 +18,7 @@ import {
   Play,
   ExternalLink,
   AlertCircle,
+  X,
 } from 'lucide-react';
 import type { OpenDrawing, InstalledAutoCADVersion } from '../bridge.ts';
 import type { WorkspaceStoreState } from '../utils/workspaceStore';
@@ -311,8 +312,18 @@ const Header: React.FC<HeaderProps> = ({
             placeholder="Filtrer les dessins ouverts..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="w-full bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl py-2 pl-10 pr-3 text-sm text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-emerald-500/50 transition-all"
+            className="w-full bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl py-2 pl-10 pr-8 text-sm text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-emerald-500/50 transition-all"
           />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              aria-label="Effacer le filtre"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors"
+            >
+              <X size={14} />
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-3 relative min-w-0" ref={dropdownRef}>

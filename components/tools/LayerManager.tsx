@@ -595,7 +595,17 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
           </div>
           <div className="relative group w-64">
              <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-             <input type="text" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="Filter name..." className="w-full bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2 pl-9 pr-4 text-xs font-bold text-slate-800 dark:text-slate-200 outline-none" />
+             <input type="text" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="Filter name..." className="w-full bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2 pl-9 pr-8 text-xs font-bold text-slate-800 dark:text-slate-200 outline-none" />
+             {searchQuery && (
+               <button
+                 type="button"
+                 onClick={() => setSearchQuery('')}
+                 aria-label="Effacer le filtre"
+                 className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors"
+               >
+                 <X size={13} />
+               </button>
+             )}
           </div>
         </div>
 

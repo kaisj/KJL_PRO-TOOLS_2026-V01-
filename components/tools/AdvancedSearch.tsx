@@ -390,8 +390,18 @@ const AdvancedSearch: React.FC<AdvancedSearchProps> = ({ activeFile, isConnected
                 value={layerFilter}
                 onChange={(e) => setLayerFilter(e.target.value)}
                 placeholder="Filtrer calque…"
-                className="w-40 rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-2.5 text-xs text-slate-700 placeholder-slate-400 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+                className="w-40 rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-7 text-xs text-slate-700 placeholder-slate-400 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
               />
+              {layerFilter && (
+                <button
+                  type="button"
+                  onClick={() => setLayerFilter('')}
+                  aria-label="Effacer le filtre de calque"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition-colors"
+                >
+                  <X size={12} />
+                </button>
+              )}
             </div>
           </div>
 
