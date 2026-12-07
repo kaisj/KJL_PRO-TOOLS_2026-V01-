@@ -2085,6 +2085,28 @@ def api_get_block_heatmap():
     ))
 
 
+@app.route('/api/search_drawing', methods=['POST'])
+def api_search_drawing():
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/search_drawing",
+        req_data,
+        timeout=120.0,
+        error_prefix="Recherche dans le dessin impossible",
+    ))
+
+
+@app.route('/api/zoom_entity', methods=['POST'])
+def api_zoom_entity():
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/zoom_entity",
+        req_data,
+        timeout=30.0,
+        error_prefix="Zoom automatique sur l'élément impossible",
+    ))
+
+
 @app.route('/api/create_cad_table', methods=['GET', 'POST'])
 def api_create_cad_table():
     req_data = request.json or {}
@@ -2380,6 +2402,17 @@ def api_analyze_duplicates():
 @app.route('/api/run_deep_purge', methods=['POST'])
 def api_run_deep_purge():
     return jsonify(cad_proxy("cad/run_deep_purge", {}, error_prefix="Purge profonde impossible"))
+
+
+@app.route('/api/run_drawing_cleanup', methods=['POST'])
+def api_run_drawing_cleanup():
+    payload = request.json if isinstance(request.json, dict) else {}
+    return jsonify(cad_proxy(
+        "cad/run_drawing_cleanup",
+        payload,
+        timeout=180.0,
+        error_prefix="Nettoyage complet du dessin impossible",
+    ))
 
 
 @app.route('/api/get_block_insertion_points', methods=['GET', 'POST'])

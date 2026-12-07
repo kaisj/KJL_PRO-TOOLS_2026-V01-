@@ -12,6 +12,7 @@ import BlockCounter from './components/tools/BlockCounter.tsx';
 import LayerManager from './components/tools/LayerManager.tsx';
 import BlockManager from './components/tools/BlockManager.tsx';
 import BlockColorizer from './components/tools/block-colorizer/index.tsx';
+import AdvancedSearch from './components/tools/AdvancedSearch.tsx';
 import LibraryView from './components/tools/LibraryView.tsx';
 import AdvancedTools from './components/tools/AdvancedTools.tsx';
 import Settings from './components/tools/Settings.tsx';
@@ -352,7 +353,7 @@ function App() {
 
             {/* Standard Dashboard and CAD Operations Layout */}
             <div className={activeTool !== 'preview' ? "" : "hidden"}>
-              <ToolLayout title={activeTool.toUpperCase()}>
+              <ToolLayout title={activeTool === 'search' ? 'RECHERCHE AVANCÉE' : activeTool.toUpperCase()}>
                 <div className={activeTool === 'dashboard' ? "" : "hidden"}>
                   <Dashboard onNavigate={setActiveTool} />
                 </div>
@@ -370,6 +371,9 @@ function App() {
                 </div>
                 <div className={activeTool === 'colorizer' ? "" : "hidden"}>
                   <BlockColorizer activeFile={effectiveActiveFile} isConnected={isConnected} />
+                </div>
+                <div className={activeTool === 'search' ? "" : "hidden"}>
+                  <AdvancedSearch activeFile={effectiveActiveFile} isConnected={isConnected} />
                 </div>
                 <div className={activeTool === 'library' ? "" : "hidden"}>
                   <LibraryView isDarkMode={isDarkMode} />

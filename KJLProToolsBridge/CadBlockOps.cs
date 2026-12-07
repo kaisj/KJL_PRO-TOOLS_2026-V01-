@@ -2113,6 +2113,482 @@ public sealed class CadBlockOps
         });
     }
 
+    public Task<object> RunDeepDrawingCleanupAsync(JsonElement body)
+    {
+        bool runAudit = CadHelpers.GetBool(body, "audit", true);
+        bool fixAuditErrors = CadHelpers.GetBool(body, "fixErrors", true);
+        bool runOverkill = CadHelpers.GetBool(body, "overkill", true);
+        bool runPurge = CadHelpers.GetBool(body, "purge", true);
+        bool purgeEmpty = CadHelpers.GetBool(body, "purgeEmpty", true);
+        bool ignoreLayer = CadHelpers.GetBool(body, "ignoreLayer", false);
+        bool ignoreColor = CadHelpers.GetBool(body, "ignoreColor", false);
+        double tolerance = Math.Clamp(CadHelpers.GetDouble(body, "tolerance", 0.001), 1e-6, 100.0);
+
+        return _runtime.InvokeOnCadThreadAsync<object>(doc =>
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var db = doc.Database;
+
+            bool auditRan = false;
+            string? auditError = null;
+            int emptyRemoved = 0;
+            int verticesCleaned = 0;
+            int duplicatesRemoved = 0;
+            int linesMerged = 0;
+            int blocksPurged = 0;
+            int layersPurged = 0;
+            int stylesPurged = 0;
+            int regAppsPurged = 0;
+            int otherPurged = 0;
+            int lockedLayerSkipped = 0;
+
+            // Phase 1: Initial Database Audit (must run outside any open Transaction)
+            if (runAudit)
+            {
+                try
+                {
+                    db.Audit(fixAuditErrors, true);
+                    auditRan = true;
+                }
+                catch (Exception ex)
+                {
+                    auditError = ex.Message;
+                }
+            }
+
+            // Phase 2 & 3: Empty Entity Cleanup + Overkill + Deep Multi-Pass Purge
+            using (var tr = db.TransactionManager.StartTransaction())
+            {
+                var lockedLayers = new HashSet<ObjectId>();
+                if (tr.GetObject(db.LayerTableId, OpenMode.ForRead) is LayerTable lt)
+                {
+                    foreach (ObjectId lid in lt)
+                    {
+                        if (tr.GetObject(lid, OpenMode.ForRead) is LayerTableRecord ltr && ltr.IsLocked)
+                            lockedLayers.Add(lid);
+                    }
+                }
+
+                if (purgeEmpty || runOverkill)
+                {
+                    long Q(double v) => (long)Math.Round(v / tolerance);
+                    string PtKey(Point3d p) => $"{Q(p.X)},{Q(p.Y)},{Q(p.Z)}";
+                    string Pt2Key(Point2d p) => $"{Q(p.X)},{Q(p.Y)}";
+
+                    string StyleKey(Entity e) =>
+                        $"{(ignoreLayer ? "*" : e.LayerId.ToString())}|{(ignoreColor ? "*" : e.Color.ToString())}|{e.LinetypeId}";
+
+                    var layoutIds = CadHelpers.GetAllLayoutBlockIds(db, tr);
+                    foreach (var layoutId in layoutIds)
+                    {
+                        if (tr.GetObject(layoutId, OpenMode.ForRead) is not BlockTableRecord layoutBtr)
+                            continue;
+
+                        var seenSignatures = new HashSet<string>(StringComparer.Ordinal);
+                        var lineGroups = new Dictionary<string, List<(Line line, Vector3d dir, Vector3d perp, double t0, double t1)>>(StringComparer.Ordinal);
+
+                        foreach (ObjectId entId in layoutBtr)
+                        {
+                            if (tr.GetObject(entId, OpenMode.ForRead) is not Entity ent || ent.IsErased)
+                                continue;
+
+                            if (lockedLayers.Contains(ent.LayerId))
+                            {
+                                lockedLayerSkipped++;
+                                continue;
+                            }
+
+                            // 2a. Zero-length / Empty entity removal
+                            if (purgeEmpty)
+                            {
+                                bool isEmpty = false;
+                                try
+                                {
+                                    isEmpty = ent switch
+                                    {
+                                        Line ln => ln.Length <= tolerance,
+                                        Polyline pl => pl.NumberOfVertices < 2 || pl.Length <= tolerance,
+                                        Circle cir => cir.Radius <= tolerance,
+                                        Arc arc => arc.Radius <= tolerance || arc.Length <= tolerance,
+                                        DBText txt when ent is not AttributeReference => string.IsNullOrWhiteSpace(txt.TextString),
+                                        MText mt => string.IsNullOrWhiteSpace(mt.Text) && string.IsNullOrWhiteSpace(mt.Contents),
+                                        _ => false,
+                                    };
+                                }
+                                catch
+                                {
+                                    isEmpty = false;
+                                }
+
+                                if (isEmpty)
+                                {
+                                    try
+                                    {
+                                        ent.UpgradeOpen();
+                                        ent.Erase();
+                                        emptyRemoved++;
+                                        continue;
+                                    }
+                                    catch
+                                    {
+                                        // Skip unerasable entity
+                                    }
+                                }
+                            }
+
+                            if (!runOverkill) continue;
+
+                            // 2b. Polyline duplicate & collinear vertex cleanup
+                            if (ent is Polyline poly && poly.NumberOfVertices > 2)
+                            {
+                                try
+                                {
+                                    bool upgraded = false;
+                                    for (int i = poly.NumberOfVertices - 1; i >= 1 && poly.NumberOfVertices > 2; i--)
+                                    {
+                                        var curr = poly.GetPoint2dAt(i);
+                                        var prev = poly.GetPoint2dAt(i - 1);
+                                        if (curr.GetDistanceTo(prev) <= tolerance && Math.Abs(poly.GetBulgeAt(i - 1)) <= 1e-6)
+                                        {
+                                            if (!upgraded) { poly.UpgradeOpen(); upgraded = true; }
+                                            poly.RemoveVertexAt(i);
+                                            verticesCleaned++;
+                                        }
+                                    }
+
+                                    for (int i = poly.NumberOfVertices - 2; i >= 1 && poly.NumberOfVertices > 2; i--)
+                                    {
+                                        if (Math.Abs(poly.GetBulgeAt(i - 1)) > 1e-6 || Math.Abs(poly.GetBulgeAt(i)) > 1e-6)
+                                            continue;
+
+                                        var a = poly.GetPoint2dAt(i - 1);
+                                        var b = poly.GetPoint2dAt(i);
+                                        var c = poly.GetPoint2dAt(i + 1);
+                                        var ac = c - a;
+                                        double len = ac.Length;
+                                        if (len <= tolerance) continue;
+
+                                        double proj = (b - a).DotProduct(ac) / len;
+                                        if (proj >= -tolerance && proj <= len + tolerance)
+                                        {
+                                            double crossDist = Math.Abs(ac.X * (b.Y - a.Y) - ac.Y * (b.X - a.X)) / len;
+                                            if (crossDist <= tolerance)
+                                            {
+                                                if (!upgraded) { poly.UpgradeOpen(); upgraded = true; }
+                                                poly.RemoveVertexAt(i);
+                                                verticesCleaned++;
+                                            }
+                                        }
+                                    }
+                                }
+                                catch
+                                {
+                                    // Skip vertex optimization on constrained polylines
+                                }
+                            }
+
+                            // 2c. Exact duplicate entity removal
+                            string? sig = null;
+                            try
+                            {
+                                if (ent is Line lineEnt)
+                                {
+                                    var a = PtKey(lineEnt.StartPoint);
+                                    var b = PtKey(lineEnt.EndPoint);
+                                    sig = string.CompareOrdinal(a, b) <= 0
+                                        ? $"L|{StyleKey(ent)}|{a}|{b}"
+                                        : $"L|{StyleKey(ent)}|{b}|{a}";
+                                }
+                                else if (ent is Polyline plEnt)
+                                {
+                                    var fwd = new List<string>(plEnt.NumberOfVertices);
+                                    var rev = new List<string>(plEnt.NumberOfVertices);
+                                    for (int i = 0; i < plEnt.NumberOfVertices; i++)
+                                        fwd.Add($"{Pt2Key(plEnt.GetPoint2dAt(i))}:{Math.Round(plEnt.GetBulgeAt(i), 4)}");
+                                    for (int i = plEnt.NumberOfVertices - 1; i >= 0; i--)
+                                    {
+                                        double revBulge = i > 0 ? -plEnt.GetBulgeAt(i - 1) : 0.0;
+                                        rev.Add($"{Pt2Key(plEnt.GetPoint2dAt(i))}:{Math.Round(revBulge, 4)}");
+                                    }
+                                    var sFwd = string.Join(";", fwd);
+                                    var sRev = string.Join(";", rev);
+                                    var geom = string.CompareOrdinal(sFwd, sRev) <= 0 ? sFwd : sRev;
+                                    sig = $"PL|{StyleKey(ent)}|{plEnt.Closed}|{Q(plEnt.Elevation)}|{geom}";
+                                }
+                                else if (ent is Circle cirEnt)
+                                {
+                                    sig = $"C|{StyleKey(ent)}|{PtKey(cirEnt.Center)}|{Q(cirEnt.Radius)}|{Math.Round(cirEnt.Normal.X, 3)},{Math.Round(cirEnt.Normal.Y, 3)},{Math.Round(cirEnt.Normal.Z, 3)}";
+                                }
+                                else if (ent is Arc arcEnt)
+                                {
+                                    sig = $"A|{StyleKey(ent)}|{PtKey(arcEnt.Center)}|{Q(arcEnt.Radius)}|{Math.Round(arcEnt.StartAngle, 4)}|{Math.Round(arcEnt.EndAngle, 4)}";
+                                }
+                                else if (ent is DBPoint ptEnt)
+                                {
+                                    sig = $"PT|{StyleKey(ent)}|{PtKey(ptEnt.Position)}";
+                                }
+                                else if (ent is DBText txtEnt && ent is not AttributeReference)
+                                {
+                                    sig = $"T|{StyleKey(ent)}|{PtKey(txtEnt.Position)}|{Q(txtEnt.Height)}|{txtEnt.TextString.Trim()}";
+                                }
+                                else if (ent is MText mtEnt)
+                                {
+                                    var txt = (!string.IsNullOrWhiteSpace(mtEnt.Text) ? mtEnt.Text : mtEnt.Contents).Trim();
+                                    sig = $"MT|{StyleKey(ent)}|{PtKey(mtEnt.Location)}|{Q(mtEnt.TextHeight)}|{txt}";
+                                }
+                                else if (ent is not Table && ent is BlockReference brEnt)
+                                {
+                                    var attParts = new List<string>();
+                                    foreach (ObjectId attId in brEnt.AttributeCollection)
+                                    {
+                                        if (tr.GetObject(attId, OpenMode.ForRead) is AttributeReference att && !att.IsErased)
+                                            attParts.Add($"{att.Tag}={att.TextString}");
+                                    }
+                                    attParts.Sort(StringComparer.Ordinal);
+                                    sig = $"BR|{StyleKey(ent)}|{brEnt.BlockTableRecord}|{PtKey(brEnt.Position)}|{Math.Round(brEnt.Rotation, 4)}|{Math.Round(brEnt.ScaleFactors.X, 4)},{Math.Round(brEnt.ScaleFactors.Y, 4)},{Math.Round(brEnt.ScaleFactors.Z, 4)}|{string.Join(";", attParts)}";
+                                }
+                            }
+                            catch
+                            {
+                                sig = null;
+                            }
+
+                            if (sig != null && !seenSignatures.Add(sig))
+                            {
+                                try
+                                {
+                                    ent.UpgradeOpen();
+                                    ent.Erase();
+                                    duplicatesRemoved++;
+                                    continue;
+                                }
+                                catch
+                                {
+                                    // Skip unerasable entity
+                                }
+                            }
+
+                            // Track surviving lines for collinear overlap merging
+                            if (ent is Line survivingLine && (survivingLine.EndPoint - survivingLine.StartPoint).Length > tolerance)
+                            {
+                                var dir = (survivingLine.EndPoint - survivingLine.StartPoint).GetNormal();
+                                if (dir.X < -1e-7
+                                    || (Math.Abs(dir.X) <= 1e-7 && dir.Y < -1e-7)
+                                    || (Math.Abs(dir.X) <= 1e-7 && Math.Abs(dir.Y) <= 1e-7 && dir.Z < 0))
+                                {
+                                    dir = -dir;
+                                }
+
+                                var sVec = survivingLine.StartPoint.GetAsVector();
+                                double tStart = sVec.DotProduct(dir);
+                                double tEnd = survivingLine.EndPoint.GetAsVector().DotProduct(dir);
+                                var perp = sVec - dir * tStart;
+
+                                string gKey = $"{StyleKey(survivingLine)}|{Math.Round(dir.X, 4)},{Math.Round(dir.Y, 4)},{Math.Round(dir.Z, 4)}|{Q(perp.X)},{Q(perp.Y)},{Q(perp.Z)}";
+                                if (!lineGroups.TryGetValue(gKey, out var group))
+                                {
+                                    group = new List<(Line, Vector3d, Vector3d, double, double)>();
+                                    lineGroups[gKey] = group;
+                                }
+                                group.Add((survivingLine, dir, perp, Math.Min(tStart, tEnd), Math.Max(tStart, tEnd)));
+                            }
+                        }
+
+                        // 2d. Merge collinear overlapping / touching lines
+                        if (runOverkill)
+                        {
+                            foreach (var group in lineGroups.Values)
+                            {
+                                if (group.Count < 2) continue;
+                                group.Sort((a, b) => a.t0.CompareTo(b.t0));
+
+                                var anchor = group[0];
+                                double curStart = anchor.t0;
+                                double curEnd = anchor.t1;
+                                var curLine = anchor.line;
+                                bool curModified = false;
+
+                                for (int i = 1; i < group.Count; i++)
+                                {
+                                    var next = group[i];
+                                    if (next.t0 <= curEnd + tolerance)
+                                    {
+                                        if (next.t1 > curEnd)
+                                        {
+                                            curEnd = next.t1;
+                                            curModified = true;
+                                        }
+                                        try
+                                        {
+                                            next.line.UpgradeOpen();
+                                            next.line.Erase();
+                                            linesMerged++;
+                                        }
+                                        catch
+                                        {
+                                            // Ignore unerasable line
+                                        }
+                                    }
+                                    else
+                                    {
+                                        if (curModified)
+                                        {
+                                            ApplyMergedLineSpan(curLine, anchor.perp, anchor.dir, curStart, curEnd);
+                                        }
+                                        anchor = next;
+                                        curLine = next.line;
+                                        curStart = next.t0;
+                                        curEnd = next.t1;
+                                        curModified = false;
+                                    }
+                                }
+
+                                if (curModified)
+                                {
+                                    ApplyMergedLineSpan(curLine, anchor.perp, anchor.dir, curStart, curEnd);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3. Multi-pass deep purge across all symbol tables and dictionaries
+                if (runPurge)
+                {
+                    var protectedLinetypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "ByLayer", "ByBlock", "Continuous" };
+                    var protectedStyles = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Standard" };
+                    var protectedMaterials = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Global", "ByLayer", "ByBlock" };
+
+                    for (int pass = 0; pass < 10; pass++)
+                    {
+                        var candidates = new ObjectIdCollection();
+                        CollectSymbolTableIds<BlockTable, BlockTableRecord>(db.BlockTableId, tr, candidates, btr => !btr.IsLayout && !btr.Name.StartsWith('*'));
+                        CollectSymbolTableIds<LayerTable, LayerTableRecord>(db.LayerTableId, tr, candidates, ltr => !ltr.Name.Equals("0", StringComparison.OrdinalIgnoreCase) && !ltr.Name.Equals("Defpoints", StringComparison.OrdinalIgnoreCase));
+                        CollectSymbolTableIds<LinetypeTable, LinetypeTableRecord>(db.LinetypeTableId, tr, candidates, r => !protectedLinetypes.Contains(r.Name));
+                        CollectSymbolTableIds<TextStyleTable, TextStyleTableRecord>(db.TextStyleTableId, tr, candidates, r => !protectedStyles.Contains(r.Name));
+                        CollectSymbolTableIds<DimStyleTable, DimStyleTableRecord>(db.DimStyleTableId, tr, candidates, r => !protectedStyles.Contains(r.Name));
+                        CollectSymbolTableIds<RegAppTable, RegAppTableRecord>(db.RegAppTableId, tr, candidates, r => !r.Name.Equals("ACAD", StringComparison.OrdinalIgnoreCase));
+                        CollectDictionaryIds(db.MLeaderStyleDictionaryId, tr, candidates, protectedStyles);
+                        CollectDictionaryIds(db.TableStyleDictionaryId, tr, candidates, protectedStyles);
+                        CollectDictionaryIds(db.MaterialDictionaryId, tr, candidates, protectedMaterials);
+                        CollectDictionaryIds(db.GroupDictionaryId, tr, candidates);
+
+                        if (candidates.Count == 0) break;
+                        db.Purge(candidates);
+                        if (candidates.Count == 0) break;
+
+                        int erasedThisPass = 0;
+                        foreach (ObjectId id in candidates)
+                        {
+                            try
+                            {
+                                var obj = tr.GetObject(id, OpenMode.ForWrite);
+                                switch (obj)
+                                {
+                                    case BlockTableRecord: blocksPurged++; break;
+                                    case LayerTableRecord: layersPurged++; break;
+                                    case RegAppTableRecord: regAppsPurged++; break;
+                                    case LinetypeTableRecord:
+                                    case TextStyleTableRecord:
+                                    case DimStyleTableRecord:
+                                    case MLeaderStyle:
+                                    case TableStyle:
+                                        stylesPurged++;
+                                        break;
+                                    default:
+                                        otherPurged++;
+                                        break;
+                                }
+                                obj.Erase();
+                                erasedThisPass++;
+                            }
+                            catch
+                            {
+                                // Ignore locked or protected object
+                            }
+                        }
+
+                        if (erasedThisPass == 0) break;
+                    }
+                }
+
+                tr.Commit();
+            }
+
+            // Final verification pass if audit enabled and previous cleanup altered entities
+            if (runAudit && auditRan && (duplicatesRemoved > 0 || linesMerged > 0 || emptyRemoved > 0))
+            {
+                try
+                {
+                    db.Audit(fixAuditErrors, false);
+                }
+                catch
+                {
+                    // Keep primary audit status
+                }
+            }
+
+            doc.Editor.Regen();
+            doc.Editor.UpdateScreen();
+            sw.Stop();
+
+            int totalPurged = blocksPurged + layersPurged + stylesPurged + regAppsPurged + otherPurged;
+            return new
+            {
+                success = true,
+                document = Path.GetFileName(doc.Name),
+                elapsedMs = sw.ElapsedMilliseconds,
+                auditRan,
+                auditError,
+                emptyRemoved,
+                verticesCleaned,
+                duplicatesRemoved,
+                linesMerged,
+                lockedLayerSkipped,
+                totalPurged,
+                purged = totalPurged,
+                breakdown = new
+                {
+                    blocks = blocksPurged,
+                    layers = layersPurged,
+                    styles = stylesPurged,
+                    regApps = regAppsPurged,
+                    other = otherPurged,
+                }
+            };
+        });
+    }
+
+    private static void ApplyMergedLineSpan(Line line, Vector3d perp, Vector3d dir, double tStart, double tEnd)
+    {
+        try
+        {
+            line.UpgradeOpen();
+            line.StartPoint = Point3d.Origin + perp + dir * tStart;
+            line.EndPoint = Point3d.Origin + perp + dir * tEnd;
+        }
+        catch
+        {
+            // Ignore unmodifiable line
+        }
+    }
+
+    private static void CollectDictionaryIds(
+        ObjectId dictId,
+        Transaction tr,
+        ObjectIdCollection target,
+        HashSet<string>? protectedNames = null)
+    {
+        if (dictId.IsNull || tr.GetObject(dictId, OpenMode.ForRead) is not DBDictionary dict) return;
+        foreach (DBDictionaryEntry entry in dict)
+        {
+            if (protectedNames != null && protectedNames.Contains(entry.Key))
+                continue;
+            if (!entry.Value.IsNull && !entry.Value.IsErased)
+                target.Add(entry.Value);
+        }
+    }
+
     public Task<object> RenameBlockAsync(JsonElement body)
     {
         var oldName = CadHelpers.GetString(body, "oldName").Trim();

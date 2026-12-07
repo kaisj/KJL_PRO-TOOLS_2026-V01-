@@ -251,7 +251,9 @@ public static class CadHelpers
     /// Restores AutoCAD if minimized, maximizes it to full screen, and forces it
     /// to the foreground ahead of browser/IDE windows on AutoCAD's UI thread.
     /// </summary>
-    public static void BringAutoCADToFrontMaximized()
+    public static void BringAutoCADToFrontMaximized() => BringAutoCADToFront(maximize: true);
+
+    public static void BringAutoCADToFront(bool maximize = false)
     {
         try
         {
@@ -287,7 +289,9 @@ public static class CadHelpers
                 if (IsIconic(hwnd))
                     ShowWindow(hwnd, SW_RESTORE);
 
-                ShowWindow(hwnd, SW_MAXIMIZE);
+                if (maximize)
+                    ShowWindow(hwnd, SW_MAXIMIZE);
+
                 BringWindowToTop(hwnd);
                 SetForegroundWindow(hwnd);
 
@@ -296,7 +300,8 @@ public static class CadHelpers
                     SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
                     SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
                     SwitchToThisWindow(hwnd, true);
-                    ShowWindow(hwnd, SW_MAXIMIZE);
+                    if (maximize)
+                        ShowWindow(hwnd, SW_MAXIMIZE);
                     SetForegroundWindow(hwnd);
                 }
 

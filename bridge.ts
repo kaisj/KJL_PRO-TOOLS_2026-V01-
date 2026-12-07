@@ -888,6 +888,39 @@ export const CADService = {
   async runDeepPurge() {
     return requestAPI("run_deep_purge", {});
   },
+  async runDrawingCleanup(options: {
+    audit?: boolean;
+    fixErrors?: boolean;
+    overkill?: boolean;
+    purge?: boolean;
+    purgeEmpty?: boolean;
+    ignoreLayer?: boolean;
+    ignoreColor?: boolean;
+    tolerance?: number;
+  }): Promise<{
+    success: boolean;
+    document?: string;
+    elapsedMs?: number;
+    auditRan?: boolean;
+    auditError?: string | null;
+    emptyRemoved?: number;
+    verticesCleaned?: number;
+    duplicatesRemoved?: number;
+    linesMerged?: number;
+    lockedLayerSkipped?: number;
+    totalPurged?: number;
+    purged?: number;
+    breakdown?: {
+      blocks: number;
+      layers: number;
+      styles: number;
+      regApps: number;
+      other: number;
+    };
+    error?: string;
+  }> {
+    return requestAPI("run_drawing_cleanup", options, 180000);
+  },
   async getDrawingStats() {
     return requestAPI("get_drawing_stats", {});
   },
@@ -958,6 +991,26 @@ export const CADService = {
   },
   async chooseWorkspaceSaveAs(defaultName: string, initialDir?: string) {
     return requestAPI("workspace_choose_save_as", { defaultName, initialDir }, 300000);
+  },
+
+  // Recherche Avancée & Zoom Entité
+  async searchDrawing(payload: {
+    query: string;
+    caseSensitive?: boolean;
+    exactMatch?: boolean;
+    spaceScope?: "all" | "model" | "layouts";
+    layerFilter?: string;
+    categories?: string[];
+    maxResults?: number;
+  }) {
+    return requestAPI("search_drawing", payload, 120000);
+  },
+  async zoomEntity(payload: {
+    handle: string;
+    expectedDocument?: string;
+    bringToFront?: boolean;
+  }) {
+    return requestAPI("zoom_entity", payload, 30000);
   },
 
   // Diagnostic & CAD Logging API
