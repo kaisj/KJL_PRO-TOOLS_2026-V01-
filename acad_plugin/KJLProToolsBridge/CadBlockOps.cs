@@ -3448,7 +3448,7 @@ public sealed class CadBlockOps
                             Color = oldBr.Color,
                             LinetypeId = oldBr.LinetypeId,
                             LinetypeScale = oldBr.LinetypeScale,
-                            Lineweight = oldBr.Lineweight,
+                            LineWeight = oldBr.LineWeight,
                             Transparency = oldBr.Transparency,
                             Visible = oldBr.Visible
                         };
