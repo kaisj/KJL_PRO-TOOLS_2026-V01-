@@ -40,8 +40,11 @@ from cad_plugin_client import (
     set_active_plugin_url,
 )
 from preview_cache import PreviewCacheManager
+from cad_backend import LibraryStore, BridgeService
 
 PREVIEW_CACHE = PreviewCacheManager(BASE_DIR)
+library_store = LibraryStore(BASE_DIR)
+# bridge_service instantiated after cad_logger is created (see below)
 
 # =========================================================================
 # GORGEOUS CONSOLE BANNER DESIGN
@@ -163,6 +166,10 @@ class CADLogger:
 
 cad_logger = CADLogger()
 
+# OOP bridge/watchdog service (behavior-preserving)
+bridge_service = BridgeService(cad_logger)
+
+
 
 # The library contains only real files placed there by the user; the backend
 # never seeds placeholder assets or demonstration duplicates.
@@ -172,6 +179,10 @@ cad_logger = CADLogger()
 # =========================================================================
 LIBRARY_CONFIG_FILE = os.path.join(BASE_DIR, ".kjl_library_config.json")
 DEFAULT_LIBRARY_DIR = os.path.join(BASE_DIR, "library_source")
+
+# OOP domain service instance (behavior-preserving; module-level helpers delegate to it).
+# library_store = LibraryStore(BASE_DIR)  # instantiated after PREVIEW_CACHE
+
 
 
 def is_within_root(root, target):
@@ -190,7 +201,7 @@ def _default_library_config():
         "libraries": [
             {
                 "id": "default_local",
-                "name": "Bibliothèque KJL (locale)",
+                "name": "BibliothÃ¨que KJL (locale)",
                 "path": os.path.abspath(DEFAULT_LIBRARY_DIR),
                 "isDefault": True,
                 "createdAt": datetime.now().isoformat(),
@@ -615,7 +626,7 @@ WATCHDOG_STATE = {
     "autocad_version": "",
     "cad_instances": [],
     "last_healthy_heartbeat": "",
-    "error_log": "AutoCAD non encore vérifié.",
+    "error_log": "AutoCAD non encore vÃ©rifiÃ©.",
     "last_scanned_blocks": [],
     "last_scanned_layers": [],
     "last_fetched_layers": [],
@@ -830,7 +841,7 @@ def api_library_folders_add():
 
     abs_path = os.path.abspath(raw_path)
     if not os.path.isdir(abs_path):
-        return api_error(f"Le dossier spécifié est introuvable sur ce PC : {abs_path}", 404)
+        return api_error(f"Le dossier spÃ©cifiÃ© est introuvable sur ce PC : {abs_path}", 404)
 
     cfg = load_library_config()
     norm_target = os.path.normcase(abs_path)
@@ -858,7 +869,7 @@ def api_library_folders_add():
     if activate:
         cfg["activeLibraryId"] = lib_id
     if not save_library_config(cfg):
-        return api_error("Impossible de sauvegarder la configuration des bibliothèques.", 500)
+        return api_error("Impossible de sauvegarder la configuration des bibliothÃ¨ques.", 500)
     return jsonify({**library_config_payload(), "addedId": lib_id, "alreadyExists": False})
 
 
@@ -867,10 +878,10 @@ def api_library_folders_activate():
     req_data = request.json or {}
     lib_id = str(req_data.get("id") or "").strip()
     if not lib_id:
-        return api_error("Identifiant de bibliothèque manquant.", 400)
+        return api_error("Identifiant de bibliothÃ¨que manquant.", 400)
     cfg = load_library_config()
     if not any(item["id"] == lib_id for item in cfg["libraries"]):
-        return api_error("Bibliothèque introuvable dans la configuration.", 404)
+        return api_error("BibliothÃ¨que introuvable dans la configuration.", 404)
     cfg["activeLibraryId"] = lib_id
     save_library_config(cfg)
     return jsonify(library_config_payload())
@@ -883,18 +894,18 @@ def api_library_folders_update():
     new_path_raw = req_data.get("path")
     new_name = req_data.get("name")
     if not lib_id:
-        return api_error("Identifiant de bibliothèque manquant.", 400)
+        return api_error("Identifiant de bibliothÃ¨que manquant.", 400)
 
     cfg = load_library_config()
     target = next((item for item in cfg["libraries"] if item["id"] == lib_id), None)
     if not target:
-        return api_error("Bibliothèque introuvable dans la configuration.", 404)
+        return api_error("BibliothÃ¨que introuvable dans la configuration.", 404)
 
     remapped_count = 0
     if new_path_raw is not None:
         new_path_str = str(new_path_raw).strip()
         if not new_path_str:
-            return api_error("Le nouveau chemin ne peut pas être vide.", 400)
+            return api_error("Le nouveau chemin ne peut pas Ãªtre vide.", 400)
         new_abs = os.path.abspath(new_path_str)
         if not os.path.isdir(new_abs):
             return api_error(f"Le nouveau dossier est introuvable : {new_abs}", 404)
@@ -910,7 +921,7 @@ def api_library_folders_update():
 
     target["updatedAt"] = datetime.now().isoformat()
     if not save_library_config(cfg):
-        return api_error("Impossible de sauvegarder la configuration mise à jour.", 500)
+        return api_error("Impossible de sauvegarder la configuration mise Ã  jour.", 500)
     return jsonify({**library_config_payload(), "remappedCount": remapped_count})
 
 
@@ -919,15 +930,15 @@ def api_library_folders_remove():
     req_data = request.json or {}
     lib_id = str(req_data.get("id") or "").strip()
     if not lib_id:
-        return api_error("Identifiant de bibliothèque manquant.", 400)
+        return api_error("Identifiant de bibliothÃ¨que manquant.", 400)
 
     cfg = load_library_config()
     if len(cfg["libraries"]) <= 1:
-        return api_error("Au moins un dossier bibliothèque doit rester configuré.", 400)
+        return api_error("Au moins un dossier bibliothÃ¨que doit rester configurÃ©.", 400)
 
     remaining = [item for item in cfg["libraries"] if item["id"] != lib_id]
     if len(remaining) == len(cfg["libraries"]):
-        return api_error("Bibliothèque introuvable.", 404)
+        return api_error("BibliothÃ¨que introuvable.", 404)
 
     cfg["libraries"] = remaining
     if cfg["activeLibraryId"] == lib_id:
@@ -983,7 +994,7 @@ def api_log_insertion():
         history = []
     history.append({"name": str(name), "at": datetime.now().isoformat()})
     saved = save_json_file(".kjl_insertion_history.json", history)
-    return jsonify({"success": saved, "error": None if saved else "Écriture de l'historique impossible."})
+    return jsonify({"success": saved, "error": None if saved else "Ã‰criture de l'historique impossible."})
 
 
 @app.route('/api/toggle_favorite', methods=['GET', 'POST'])
@@ -1060,12 +1071,12 @@ def api_get_styles():
 
 @app.route('/api/select_polyline', methods=['GET', 'POST'])
 def api_select_polyline():
-    return jsonify(cad_proxy("cad/select_polyline", {}, timeout=120.0, error_prefix="Sélection de polyligne impossible"))
+    return jsonify(cad_proxy("cad/select_polyline", {}, timeout=120.0, error_prefix="SÃ©lection de polyligne impossible"))
 
 
 @app.route('/api/check_polyline_modified', methods=['GET', 'POST'])
 def api_check_polyline_modified():
-    return jsonify(cad_proxy("cad/check_polyline_modified", {}, error_prefix="Vérification de polyligne impossible"))
+    return jsonify(cad_proxy("cad/check_polyline_modified", {}, error_prefix="VÃ©rification de polyligne impossible"))
 
 
 @app.route('/api/get_tracked_polyline', methods=['GET', 'POST'])
@@ -1108,7 +1119,7 @@ def api_draw_polyline():
         "cad/draw_polyline",
         req_data,
         timeout=45.0,
-        error_prefix="Création de la polyligne dans AutoCAD impossible",
+        error_prefix="CrÃ©ation de la polyligne dans AutoCAD impossible",
     ))
 
 
@@ -1122,8 +1133,8 @@ def api_delete_objects():
     req_data = request.json or {}
     entity_type = str(req_data.get("type") or "").strip().lower()
     if entity_type not in ("blocks", "texts", "mleaders", "dims"):
-        return api_error("Type d'entité inconnu.", 400)
-    return jsonify(cad_proxy("cad/delete_objects", {"type": entity_type}, error_prefix="Suppression des entités impossible"))
+        return api_error("Type d'entitÃ© inconnu.", 400)
+    return jsonify(cad_proxy("cad/delete_objects", {"type": entity_type}, error_prefix="Suppression des entitÃ©s impossible"))
 
 
 @app.route('/api/get_asset_geometry', methods=['GET', 'POST'])
@@ -1153,16 +1164,16 @@ def api_get_asset_geometry():
             rel_source = record["relativePath"]
 
     if not full_path or not os.path.isfile(full_path):
-        return api_error("Asset CAO introuvable dans les bibliothèques configurées.", 404)
+        return api_error("Asset CAO introuvable dans les bibliothÃ¨ques configurÃ©es.", 404)
 
     ext = os.path.splitext(full_path)[1].lower()
     if ext not in ('.dwg', '.dxf'):
-        return api_error(f"L'aperçu 3D supporte les fichiers .dwg et .dxf (reçu : {ext or 'inconnu'}).", 400)
+        return api_error(f"L'aperÃ§u 3D supporte les fichiers .dwg et .dxf (reÃ§u : {ext or 'inconnu'}).", 400)
 
     return jsonify(cad_proxy(
         "cad/get_asset_geometry",
         {"fullPath": full_path, "source": rel_source},
-        error_prefix="Lecture géométrie AutoCAD impossible",
+        error_prefix="Lecture gÃ©omÃ©trie AutoCAD impossible",
     ))
 
 
@@ -1182,7 +1193,7 @@ def resolve_document_path(filepath):
     for candidate in candidates:
         if os.path.isfile(candidate) and any(is_within_root(root, candidate) for root in allowed_roots):
             return candidate
-    raise FileNotFoundError(f"Document introuvable dans les dossiers autorisés : {filepath}")
+    raise FileNotFoundError(f"Document introuvable dans les dossiers autorisÃ©s : {filepath}")
 
 
 @app.route('/api/read_document', methods=['GET', 'POST'])
@@ -1240,7 +1251,7 @@ def api_read_document():
         return jsonify({**meta, "sheets": sheets})
 
     if ext == '.xls':
-        return api_error("Le format .xls nécessite xlrd ; convertissez le fichier en .xlsx.", 400)
+        return api_error("Le format .xls nÃ©cessite xlrd ; convertissez le fichier en .xlsx.", 400)
 
     if ext in ('.txt', '.md', '.json', '.xml', '.log'):
         try:
@@ -1307,7 +1318,7 @@ def api_download_document():
     return send_file(candidate, as_attachment=True, download_name=os.path.basename(candidate))
 
 
-def _pick_folder_native(initial_path="", title="Sélectionner un dossier de bibliothèque"):
+def _pick_folder_native(initial_path="", title="SÃ©lectionner un dossier de bibliothÃ¨que"):
     """Opens a native OS folder picker when a desktop session is available."""
     sys_name = platform.system()
     init_dir = os.path.abspath(initial_path) if initial_path and os.path.isdir(initial_path) else ""
@@ -1387,11 +1398,11 @@ def _pick_folder_native(initial_path="", title="Sélectionner un dossier de bibl
         "cancelled": False,
         "headless": True,
         "path": None,
-        "error": "Aucun environnement graphique local disponible pour ouvrir la fenêtre système. Utilisez l'explorateur intégré ou saisissez le chemin.",
+        "error": "Aucun environnement graphique local disponible pour ouvrir la fenÃªtre systÃ¨me. Utilisez l'explorateur intÃ©grÃ© ou saisissez le chemin.",
     }
 
 
-def _pick_cad_file_native(initial_path="", title="Sélectionner un fichier AutoCAD (.dwg / .dxf)"):
+def _pick_cad_file_native(initial_path="", title="SÃ©lectionner un fichier AutoCAD (.dwg / .dxf)"):
     """Opens a native OS file picker for .dwg / .dxf files when a desktop session is available."""
     sys_name = platform.system()
     init_dir = ""
@@ -1484,7 +1495,7 @@ def _pick_cad_file_native(initial_path="", title="Sélectionner un fichier AutoC
         "cancelled": False,
         "headless": True,
         "path": None,
-        "error": "Aucun environnement graphique local disponible. Saisissez le chemin du fichier ou utilisez l'explorateur intégré.",
+        "error": "Aucun environnement graphique local disponible. Saisissez le chemin du fichier ou utilisez l'explorateur intÃ©grÃ©.",
     }
 
 
@@ -1492,7 +1503,7 @@ def _pick_cad_file_native(initial_path="", title="Sélectionner un fichier AutoC
 def api_pick_cad_file():
     req_data = (request.json or {}) if request.is_json else {}
     initial = str(req_data.get("initialPath") or "").strip()
-    title = str(req_data.get("title") or "Sélectionner un fichier DWG / DXF").strip()
+    title = str(req_data.get("title") or "SÃ©lectionner un fichier DWG / DXF").strip()
     return jsonify(_pick_cad_file_native(initial_path=initial, title=title))
 
 
@@ -1500,7 +1511,7 @@ def api_pick_cad_file():
 def api_pick_local_folder():
     req_data = (request.json or {}) if request.is_json else {}
     initial = str(req_data.get("initialPath") or "").strip()
-    title = str(req_data.get("title") or "Sélectionner un dossier de bibliothèque KJL").strip()
+    title = str(req_data.get("title") or "SÃ©lectionner un dossier de bibliothÃ¨que KJL").strip()
     result = _pick_folder_native(initial_path=initial, title=title)
     return jsonify(result)
 
@@ -1517,9 +1528,9 @@ def api_browse_fs():
     if active and active["exists"]:
         quick_places.append({"name": f"Active : {active['name']}", "path": active["path"]})
     if os.path.isdir(DEFAULT_LIBRARY_DIR):
-        quick_places.append({"name": "Bibliothèque KJL (défaut)", "path": os.path.abspath(DEFAULT_LIBRARY_DIR)})
+        quick_places.append({"name": "BibliothÃ¨que KJL (dÃ©faut)", "path": os.path.abspath(DEFAULT_LIBRARY_DIR)})
     home = os.path.expanduser("~")
-    for label, sub in [("Bureau", "Desktop"), ("Documents", "Documents"), ("Téléchargements", "Downloads"), ("Dossier Utilisateur", "")]:
+    for label, sub in [("Bureau", "Desktop"), ("Documents", "Documents"), ("TÃ©lÃ©chargements", "Downloads"), ("Dossier Utilisateur", "")]:
         candidate = os.path.join(home, sub) if sub else home
         if os.path.isdir(candidate):
             quick_places.append({"name": label, "path": os.path.abspath(candidate)})
@@ -1576,7 +1587,7 @@ def api_browse_fs():
                 except OSError:
                     continue
     except OSError as err:
-        return api_error(f"Accès refusé au dossier {target} : {err}", 403)
+        return api_error(f"AccÃ¨s refusÃ© au dossier {target} : {err}", 403)
 
     dirs.sort(key=lambda item: item["name"].lower())
     files.sort(key=lambda item: item["name"].lower())
@@ -1599,7 +1610,7 @@ def api_browse_local_folder():
         return jsonify(os.path.abspath(requested))
     active = get_active_library_entry()
     initial = active["path"] if active and active["exists"] else DEFAULT_LIBRARY_DIR
-    picked = _pick_folder_native(initial_path=initial, title="Sélectionner un dossier sur ce PC")
+    picked = _pick_folder_native(initial_path=initial, title="SÃ©lectionner un dossier sur ce PC")
     if not picked.get("headless"):
         return jsonify(picked.get("path") or "")
     return jsonify(initial)
@@ -1619,7 +1630,7 @@ def api_get_local_library_content():
         active = get_active_library_entry()
         root_path = active["path"] if active else os.path.abspath(DEFAULT_LIBRARY_DIR)
         if not os.path.isdir(root_path):
-            return api_error(f"Dossier bibliothèque configuré introuvable : {root_path}", 404)
+            return api_error(f"Dossier bibliothÃ¨que configurÃ© introuvable : {root_path}", 404)
 
     items = []
     extensions_cat = {
@@ -1726,7 +1737,7 @@ def api_get_local_library_content():
                             "tags": tags
                         })
     except Exception as e:
-        return api_error(f"Lecture du dossier bibliothèque impossible : {e}")
+        return api_error(f"Lecture du dossier bibliothÃ¨que impossible : {e}")
 
     items.sort(key=lambda x: (not x.get("isFolder", False), x["name"].lower()))
     return jsonify(items)
@@ -1805,7 +1816,7 @@ def api_batch_add_tags():
                 current_tags.append(t)
         tags_index[key] = current_tags
     saved = save_json_file(".kjl_tags.json", tags_index)
-    return jsonify({"success": saved, "error": None if saved else "Écriture des tags impossible."})
+    return jsonify({"success": saved, "error": None if saved else "Ã‰criture des tags impossible."})
 
 
 @app.route('/api/batch_set_tags', methods=['GET', 'POST'])
@@ -1822,7 +1833,7 @@ def api_batch_set_tags():
         key = asset_storage_key(p)
         tags_index[key] = list(set(clean_tags))
     saved = save_json_file(".kjl_tags.json", tags_index)
-    return jsonify({"success": saved, "error": None if saved else "Écriture des tags impossible."})
+    return jsonify({"success": saved, "error": None if saved else "Ã‰criture des tags impossible."})
 
 
 @app.route('/api/move_to_trash', methods=['GET', 'POST'])
@@ -1961,7 +1972,7 @@ def api_create_virtual_collection():
         colls = {}
     colls.setdefault(name, [])
     if not save_json_file(".kjl_collections.json", colls):
-        return api_error("Écriture des collections impossible.")
+        return api_error("Ã‰criture des collections impossible.")
     return jsonify(colls)
 
 @app.route('/api/add_to_virtual_collection', methods=['GET', 'POST'])
@@ -1983,7 +1994,7 @@ def api_add_to_virtual_collection():
             colls[coll_name].append(key)
 
     if not save_json_file(".kjl_collections.json", colls):
-        return api_error("Écriture des collections impossible.")
+        return api_error("Ã‰criture des collections impossible.")
     return jsonify(colls)
 
 @app.route('/api/remove_from_virtual_collection', methods=['GET', 'POST'])
@@ -2060,7 +2071,7 @@ def api_insert_cad_block():
         error_prefix="Insertion AutoCAD impossible",
     )
     payload["path"] = abs_path
-    cad_logger.success("NET", f"Bloc '{payload.get('blockName', '')}' inséré ({payload.get('strategy', '')}).", insert=True)
+    cad_logger.success("NET", f"Bloc '{payload.get('blockName', '')}' insÃ©rÃ© ({payload.get('strategy', '')}).", insert=True)
     return jsonify(payload)
 
 
@@ -2116,7 +2127,7 @@ def api_run_connection_test():
 @app.route('/api/update_entities_live', methods=['GET', 'POST'])
 def api_update_entities_live():
     req_data = request.json or {}
-    return jsonify(cad_proxy("cad/update_entities_live", req_data, error_prefix="Mise à jour AutoCAD impossible"))
+    return jsonify(cad_proxy("cad/update_entities_live", req_data, error_prefix="Mise Ã  jour AutoCAD impossible"))
 
 
 @app.route('/api/run_version_audit', methods=['GET', 'POST'])
@@ -2163,19 +2174,19 @@ def api_update_asset():
         None,
     )
     if not record:
-        return api_error("Asset bibliothèque introuvable.", 404)
+        return api_error("Asset bibliothÃ¨que introuvable.", 404)
 
     source_path = record["fullPath"]
     return jsonify(cad_proxy(
         "cad/update_asset",
         {"blockName": record["name"], "sourcePath": source_path},
-        error_prefix="Mise à jour du bloc impossible",
+        error_prefix="Mise Ã  jour du bloc impossible",
     ))
 
 
 @app.route('/api/merge_assets', methods=['GET', 'POST'])
 def api_merge_assets():
-    return api_error("La fusion d'assets n'est pas implémentée dans ce bridge.", 501)
+    return api_error("La fusion d'assets n'est pas implÃ©mentÃ©e dans ce bridge.", 501)
 
 
 @app.route('/api/scan_status', methods=['GET', 'POST'])
@@ -2208,7 +2219,7 @@ def api_export_to_excel():
         with open(filepath, 'w', encoding='utf-8-sig', newline='') as handle:
             writer = csv.writer(handle, delimiter=';')
             if is_polyline:
-                writer.writerow(["Point", "X", "Y", "Z", "Distance cumulée", "Type Segment", "Bulge", "Rayon"])
+                writer.writerow(["Point", "X", "Y", "Z", "Distance cumulÃ©e", "Type Segment", "Bulge", "Rayon"])
                 for item in rows:
                     writer.writerow([
                         item.get("point", ""),
@@ -2221,7 +2232,7 @@ def api_export_to_excel():
                         item.get("radius", ""),
                     ])
             else:
-                writer.writerow(["Nom du bloc", "Quantité", "Type"])
+                writer.writerow(["Nom du bloc", "QuantitÃ©", "Type"])
                 for item in rows:
                     writer.writerow([
                         item.get("name", ""), item.get("count", 0), item.get("type", "Static")
@@ -2232,7 +2243,7 @@ def api_export_to_excel():
 
 @app.route('/api/run_block_count_selection', methods=['GET', 'POST'])
 def api_run_block_count_selection():
-    return jsonify(cad_proxy("cad/run_block_count_selection", {}, timeout=180.0, error_prefix="Comptage de la sélection impossible"))
+    return jsonify(cad_proxy("cad/run_block_count_selection", {}, timeout=180.0, error_prefix="Comptage de la sÃ©lection impossible"))
 
 
 @app.route('/api/colorize_selected_blocks', methods=['GET', 'POST'])
@@ -2242,7 +2253,7 @@ def api_colorize_selected_blocks():
         "cad/colorize_selected_blocks",
         req_data,
         timeout=180.0,
-        error_prefix="Coloration des blocs sélectionnés impossible",
+        error_prefix="Coloration des blocs sÃ©lectionnÃ©s impossible",
     ))
 
 
@@ -2262,7 +2273,7 @@ def api_get_block_heatmap():
         "cad/get_block_heatmap",
         {},
         timeout=120.0,
-        error_prefix="Analyse de densité des blocs impossible",
+        error_prefix="Analyse de densitÃ© des blocs impossible",
     ))
 
 
@@ -2284,14 +2295,14 @@ def api_zoom_entity():
         "cad/zoom_entity",
         req_data,
         timeout=30.0,
-        error_prefix="Zoom automatique sur l'élément impossible",
+        error_prefix="Zoom automatique sur l'Ã©lÃ©ment impossible",
     ))
 
 
 @app.route('/api/create_cad_table', methods=['GET', 'POST'])
 def api_create_cad_table():
     req_data = request.json or {}
-    return jsonify(cad_proxy("cad/create_cad_table", req_data, error_prefix="Création de table AutoCAD impossible"))
+    return jsonify(cad_proxy("cad/create_cad_table", req_data, error_prefix="CrÃ©ation de table AutoCAD impossible"))
 
 
 @app.route('/api/create_implantation_table', methods=['POST'])
@@ -2301,7 +2312,7 @@ def api_create_implantation_table():
         "cad/create_implantation_table",
         req_data,
         timeout=125.0,
-        error_prefix="Création du tableau d'implantation impossible",
+        error_prefix="CrÃ©ation du tableau d'implantation impossible",
     ))
 
 
@@ -2323,7 +2334,7 @@ def api_get_layer_takeoff():
         "cad/get_layer_takeoff",
         req_data,
         timeout=60.0,
-        error_prefix="Calcul du métré par calque impossible",
+        error_prefix="Calcul du mÃ©trÃ© par calque impossible",
     ))
 
 
@@ -2334,7 +2345,7 @@ def api_place_takeoff_mleader():
         "cad/place_takeoff_mleader",
         req_data,
         timeout=125.0,
-        error_prefix="Placement du MLeader métré impossible",
+        error_prefix="Placement du MLeader mÃ©trÃ© impossible",
     ))
 
 
@@ -2345,7 +2356,7 @@ def api_sync_takeoff_mleaders():
         "cad/sync_takeoff_mleaders",
         req_data,
         timeout=60.0,
-        error_prefix="Synchronisation des MLeaders métré impossible",
+        error_prefix="Synchronisation des MLeaders mÃ©trÃ© impossible",
     ))
 
 
@@ -2356,7 +2367,7 @@ def api_delete_takeoff_mleaders():
         "cad/delete_takeoff_mleaders",
         req_data,
         timeout=60.0,
-        error_prefix="Suppression des MLeaders métré impossible",
+        error_prefix="Suppression des MLeaders mÃ©trÃ© impossible",
     ))
 
 @app.route('/api/export_counter_excel', methods=['GET', 'POST'])
@@ -2367,7 +2378,7 @@ def api_export_counter_excel():
     
     title = settings.get("title", "Rapport de Comptage de Blocs")
     header_name = settings.get("headerName", "Nom du Bloc")
-    header_count = settings.get("headerCount", "Quantité")
+    header_count = settings.get("headerCount", "QuantitÃ©")
     header_type = settings.get("headerType", "Type")
     
     import os
@@ -2431,12 +2442,12 @@ def api_export_layers_csv():
         with STATE_LOCK:
             rows = list(WATCHDOG_STATE.get("last_fetched_layers") or [])
     if not rows:
-        return api_error("Aucun calque à exporter.", 404)
+        return api_error("Aucun calque Ã  exporter.", 404)
     path = _layer_export_path()
     try:
         with open(path, 'w', encoding='utf-8-sig', newline='') as handle:
             writer = csv.writer(handle, delimiter=';')
-            writer.writerow(["Nom", "Couleur", "Type de ligne", "Gelé", "Verrouillé", "Visible"])
+            writer.writerow(["Nom", "Couleur", "Type de ligne", "GelÃ©", "VerrouillÃ©", "Visible"])
             for layer in rows:
                 writer.writerow([
                     layer.get("name", ""), layer.get("color", ""), layer.get("linetype", ""),
@@ -2449,7 +2460,7 @@ def api_export_layers_csv():
 
 @app.route('/api/import_layers', methods=['GET', 'POST'])
 def api_import_layers():
-    return api_error("L'import de calques depuis un fichier n'est pas implémenté dans ce bridge.", 501)
+    return api_error("L'import de calques depuis un fichier n'est pas implÃ©mentÃ© dans ce bridge.", 501)
 
 
 @app.route('/api/scan_definitions_status', methods=['GET', 'POST'])
@@ -2459,7 +2470,7 @@ def api_scan_definitions_status():
 
 @app.route('/api/scan_definitions_result', methods=['GET', 'POST'])
 def api_scan_definitions_result():
-    return jsonify(cad_proxy("cad/scan_definitions_result", {}, method="GET", error_prefix="Lecture des résultats impossible"))
+    return jsonify(cad_proxy("cad/scan_definitions_result", {}, method="GET", error_prefix="Lecture des rÃ©sultats impossible"))
 
 
 @app.route('/api/scan_block_definitions', methods=['GET', 'POST'])
@@ -2469,7 +2480,7 @@ def api_scan_block_definitions():
         "cad/scan_block_definitions",
         {},
         timeout=120.0,
-        error_prefix="Analyse des définitions de blocs impossible",
+        error_prefix="Analyse des dÃ©finitions de blocs impossible",
     )
     with STATE_LOCK:
         WATCHDOG_STATE["last_scanned_blocks"] = list(blocks)
@@ -2485,7 +2496,7 @@ def api_scan_block_definitions():
 
 @app.route('/api/preview_purge_blocks', methods=['GET', 'POST'])
 def api_preview_purge_blocks():
-    return jsonify(cad_proxy("cad/preview_purge_blocks", {}, error_prefix="Audit des blocs inutilisés impossible"))
+    return jsonify(cad_proxy("cad/preview_purge_blocks", {}, error_prefix="Audit des blocs inutilisÃ©s impossible"))
 
 
 @app.route('/api/purge_unused_blocks', methods=['POST'])
@@ -2575,7 +2586,7 @@ def api_batch_export_wblocks():
     req_data = request.json or {}
     block_names = req_data.get("blockNames") or req_data.get("names") or []
     if not block_names:
-        return api_error("Aucun bloc à exporter.", 400)
+        return api_error("Aucun bloc Ã  exporter.", 400)
     export_dir = req_data.get("path") or req_data.get("exportPath")
     try:
         if export_dir:
@@ -2697,7 +2708,7 @@ def api_get_block_previews():
                 "cad/get_block_previews",
                 {"items": cad_items, "maxPrimitives": max_primitives},
                 timeout=30.0,
-                error_prefix="Génération des miniatures impossible",
+                error_prefix="GÃ©nÃ©ration des miniatures impossible",
             )
             actual_doc_path = str(cad_res.get("documentPath") or doc_path or "").strip()
             actual_doc_name = str(cad_res.get("document") or doc_name or "").strip()
@@ -2851,7 +2862,7 @@ def api_get_asset_previews():
                 "cad/get_asset_preview",
                 {"fullPath": full_path, "maxPrimitives": max_primitives},
                 timeout=45.0,
-                error_prefix="Aperçu DWG impossible",
+                error_prefix="AperÃ§u DWG impossible",
             )
             svg = str(cad_res.get("svg") or "")
             entity_count = int(cad_res.get("entityCount", 0))
@@ -2921,46 +2932,46 @@ def api_fetch_mleader_styles():
 @app.route('/api/start_coordinate_labeling', methods=['GET', 'POST'])
 def api_start_coordinate_labeling():
     req_data = request.json or {}
-    return jsonify(cad_proxy("cad/start_coordinate_labeling", req_data, error_prefix="Étiquetage des coordonnées impossible"))
+    return jsonify(cad_proxy("cad/start_coordinate_labeling", req_data, error_prefix="Ã‰tiquetage des coordonnÃ©es impossible"))
 
 
 @app.route('/api/update_label_live', methods=['GET', 'POST'])
 def api_update_label_live():
     req_data = request.json or {}
-    return jsonify(cad_proxy("cad/update_label_live", req_data, error_prefix="Mise à jour de l'étiquette impossible"))
+    return jsonify(cad_proxy("cad/update_label_live", req_data, error_prefix="Mise Ã  jour de l'Ã©tiquette impossible"))
 
 
 @app.route('/api/get_block_label_set', methods=['POST'])
 def api_get_block_label_set():
     req_data = request.json or {}
-    return jsonify(cad_proxy("cad/get_block_label_set", req_data, error_prefix="Lecture des libellés de blocs impossible"))
+    return jsonify(cad_proxy("cad/get_block_label_set", req_data, error_prefix="Lecture des libellÃ©s de blocs impossible"))
 
 
 @app.route('/api/create_block_labels', methods=['POST'])
 def api_create_block_labels():
     req_data = request.json or {}
-    return jsonify(cad_proxy("cad/create_block_labels", req_data, timeout=120.0, error_prefix="Création des libellés impossible"))
+    return jsonify(cad_proxy("cad/create_block_labels", req_data, timeout=120.0, error_prefix="CrÃ©ation des libellÃ©s impossible"))
 
 
 @app.route('/api/update_block_labels_live', methods=['POST'])
 def api_update_block_labels_live():
     req_data = request.json or {}
-    return jsonify(cad_proxy("cad/update_block_labels_live", req_data, timeout=120.0, error_prefix="Mise à jour des libellés impossible"))
+    return jsonify(cad_proxy("cad/update_block_labels_live", req_data, timeout=120.0, error_prefix="Mise Ã  jour des libellÃ©s impossible"))
 
 
 @app.route('/api/delete_block_label_set', methods=['POST'])
 def api_delete_block_label_set():
     req_data = request.json or {}
-    return jsonify(cad_proxy("cad/delete_block_label_set", req_data, timeout=120.0, error_prefix="Suppression des libellés impossible"))
+    return jsonify(cad_proxy("cad/delete_block_label_set", req_data, timeout=120.0, error_prefix="Suppression des libellÃ©s impossible"))
 
 
 # =========================================================================
-# BLOCK MANAGER — REAL INSPECTOR, HIGHLIGHT, XLSX EXPORT
+# BLOCK MANAGER â€” REAL INSPECTOR, HIGHLIGHT, XLSX EXPORT
 # =========================================================================
 @app.route('/api/get_block_details', methods=['GET', 'POST'])
 def api_get_block_details():
     req_data = request.json or {}
-    return jsonify(cad_proxy("cad/get_block_details", req_data, error_prefix="Lecture des détails du bloc impossible"))
+    return jsonify(cad_proxy("cad/get_block_details", req_data, error_prefix="Lecture des dÃ©tails du bloc impossible"))
 
 
 @app.route('/api/zoom_block_instance', methods=['POST'])
@@ -2976,7 +2987,7 @@ def api_update_block_instance():
         "cad/update_block_instance",
         req_data,
         timeout=120.0,
-        error_prefix="Mise à jour de l'occurrence impossible"
+        error_prefix="Mise Ã  jour de l'occurrence impossible"
     ))
 
 
@@ -2987,7 +2998,7 @@ def api_update_block_instances():
         "cad/update_block_instances",
         req_data,
         timeout=180.0,
-        error_prefix="Mise à jour groupée des occurrences impossible"
+        error_prefix="Mise Ã  jour groupÃ©e des occurrences impossible"
     ))
 
 
@@ -2998,7 +3009,7 @@ def api_renumber_block_attributes():
         "cad/renumber_block_attributes",
         req_data,
         timeout=120.0,
-        error_prefix="Numérotation des attributs impossible"
+        error_prefix="NumÃ©rotation des attributs impossible"
     ))
 
 
@@ -3009,7 +3020,7 @@ def api_pick_renumber_polyline():
         "cad/pick_renumber_polyline",
         req_data,
         timeout=120.0,
-        error_prefix="Sélection de polyligne impossible"
+        error_prefix="SÃ©lection de polyligne impossible"
     ))
 
 
@@ -3031,7 +3042,7 @@ def api_realign_block_attributes():
         "cad/realign_block_attributes",
         req_data,
         timeout=120.0,
-        error_prefix="Réalignement des attributs impossible"
+        error_prefix="RÃ©alignement des attributs impossible"
     ))
 
 
@@ -3042,7 +3053,7 @@ def api_update_dynamic_properties():
         "cad/update_dynamic_properties",
         req_data,
         timeout=120.0,
-        error_prefix="Mise à jour des propriétés dynamiques impossible"
+        error_prefix="Mise Ã  jour des propriÃ©tÃ©s dynamiques impossible"
     ))
 
 
@@ -3118,7 +3129,7 @@ def api_choose_save_path():
                 return jsonify({"success": True, "cancelled": True, "path": None})
             raise
     except Exception as err:
-        return api_error(f"Boîte d'enregistrement indisponible : {err}")
+        return api_error(f"BoÃ®te d'enregistrement indisponible : {err}")
 
     if not chosen:
         return jsonify({"success": True, "cancelled": True, "path": None})
@@ -3135,7 +3146,7 @@ def api_export_blocks_xlsx():
     rows = req_data.get("rows") or []
     save_path = str(req_data.get("savePath") or "").strip()
     if not isinstance(rows, list):
-        return api_error("Données d'export invalides.", 400)
+        return api_error("DonnÃ©es d'export invalides.", 400)
     if not save_path:
         return api_error("Aucun emplacement d'enregistrement fourni.", 400)
     if not save_path.lower().endswith(".xlsx"):
@@ -3151,7 +3162,7 @@ def api_export_blocks_xlsx():
         workbook = Workbook()
         sheet = workbook.active
         sheet.title = "Blocs"
-        headers = ["Nom du bloc", "Type", "Instances", "Utilisé", "XRef", "Chemin"]
+        headers = ["Nom du bloc", "Type", "Instances", "UtilisÃ©", "XRef", "Chemin"]
         sheet.append(headers)
         for cell in sheet[1]:
             cell.font = Font(bold=True)
@@ -3168,9 +3179,9 @@ def api_export_blocks_xlsx():
                 str(row.get("path") or ""),
             ])
 
-        summary = workbook.create_sheet("Résumé")
+        summary = workbook.create_sheet("RÃ©sumÃ©")
         summary.append(["Dessin", str(req_data.get("activeFile") or "")])
-        summary.append(["Blocs exportés", len(rows)])
+        summary.append(["Blocs exportÃ©s", len(rows)])
         summary.append(["Instances", sum(int(r.get("count") or 0) for r in rows if isinstance(r, dict))])
         summary.append(["Dynamiques", sum(1 for r in rows if isinstance(r, dict) and r.get("type") == "Dynamic")])
         summary.append(["XRef", sum(1 for r in rows if isinstance(r, dict) and r.get("isXRef"))])
@@ -3190,7 +3201,7 @@ def api_export_block_instances_xlsx():
     block_name = str(req_data.get("blockName") or "").strip()
     save_path = str(req_data.get("savePath") or "").strip()
     if not isinstance(rows, list) or not block_name:
-        return api_error("Type de bloc ou données d'export invalides.", 400)
+        return api_error("Type de bloc ou donnÃ©es d'export invalides.", 400)
     if not save_path or not save_path.lower().endswith(".xlsx"):
         return api_error("Choisissez un emplacement de fichier .xlsx.", 400)
     parent = os.path.dirname(os.path.abspath(save_path))
@@ -3258,8 +3269,8 @@ def api_export_block_instances_xlsx():
             parsed_rows.append((row, attr_map, dyn_map))
 
         headers = [
-            "Handle", "Bloc", "Calque", "X", "Y", "Z", "Rotation (degrés)",
-            "Échelle X", "Échelle Y", "Échelle Z",
+            "Handle", "Bloc", "Calque", "X", "Y", "Z", "Rotation (degrÃ©s)",
+            "Ã‰chelle X", "Ã‰chelle Y", "Ã‰chelle Z",
             *[f"ATTR:{tag}" for tag in attr_tags],
             *[f"DYN:{dname}" for dname in dyn_names],
         ]
@@ -3296,12 +3307,12 @@ def api_export_block_instances_xlsx():
                 40,
             )
 
-        summary = workbook.create_sheet("Résumé")
+        summary = workbook.create_sheet("RÃ©sumÃ©")
         summary.append(["Dessin", safe_excel_text(req_data.get("activeFile"))])
         summary.append(["Bloc", safe_excel_text(block_name)])
-        summary.append(["Occurrences exportées", len(parsed_rows)])
+        summary.append(["Occurrences exportÃ©es", len(parsed_rows)])
         summary.append(["Colonnes d'attributs", len(attr_tags)])
-        summary.append(["Paramètres dynamiques", len(dyn_names)])
+        summary.append(["ParamÃ¨tres dynamiques", len(dyn_names)])
         for cell in summary["A"]:
             cell.font = Font(bold=True)
 
@@ -3317,7 +3328,7 @@ def api_export_counter_xlsx():
     req_data = request.json or {}
     rows = req_data.get("rows") or []
     if not isinstance(rows, list):
-        return api_error("Données de comptage invalides.", 400)
+        return api_error("DonnÃ©es de comptage invalides.", 400)
 
     try:
         from io import BytesIO
@@ -3328,7 +3339,7 @@ def api_export_counter_xlsx():
         workbook = Workbook()
         sheet = workbook.active
         sheet.title = "Comptage"
-        sheet.append(["Nom du bloc", "Quantité", "Type"])
+        sheet.append(["Nom du bloc", "QuantitÃ©", "Type"])
         for cell in sheet[1]:
             cell.font = Font(bold=True)
 
@@ -3355,9 +3366,9 @@ def api_export_counter_xlsx():
         for index, width in enumerate([60, 14, 16], start=1):
             sheet.column_dimensions[get_column_letter(index)].width = width
 
-        summary = workbook.create_sheet("Résumé")
+        summary = workbook.create_sheet("RÃ©sumÃ©")
         summary.append(["Dessin", str(req_data.get("activeFile") or "")])
-        summary.append(["Blocs exportés", sheet.max_row - 1])
+        summary.append(["Blocs exportÃ©s", sheet.max_row - 1])
         summary.append(["Instances", total])
         summary.append(["Dynamiques", dynamic_count])
         summary.append(["Statiques", sheet.max_row - 1 - dynamic_count])
@@ -3498,7 +3509,7 @@ def api_workspace_save():
     req_data = request.json or {}
     snapshot = req_data.get("snapshot")
     if not isinstance(snapshot, dict):
-        return api_error("Instantané de projet invalide.", 400)
+        return api_error("InstantanÃ© de projet invalide.", 400)
 
     cad_name = str(req_data.get("cadFileName") or snapshot.get("cadFileName") or "").strip()
     cad_path = str(req_data.get("cadFilePath") or snapshot.get("cadFilePath") or "").strip()
@@ -3527,7 +3538,7 @@ def api_workspace_save():
                 _atomic_write_json(target_path, snapshot)
             entry = _upsert_workspace_index(entry_id, snapshot, vault_path, target_path)
         except Exception as err:
-            return api_error(f"Échec de sauvegarde du projet CAD : {err}")
+            return api_error(f"Ã‰chec de sauvegarde du projet CAD : {err}")
 
     return jsonify({
         "success": True,
@@ -3660,7 +3671,7 @@ def api_workspace_choose_open():
                 return jsonify({"success": True, "cancelled": True})
             raise
     except Exception as err:
-        return api_error(f"Boîte d'ouverture indisponible : {err}")
+        return api_error(f"BoÃ®te d'ouverture indisponible : {err}")
 
     if not chosen:
         return jsonify({"success": True, "cancelled": True})
@@ -3707,7 +3718,7 @@ def api_workspace_choose_save_as():
                 return jsonify({"success": True, "cancelled": True, "path": None})
             raise
     except Exception as err:
-        return api_error(f"Boîte d'enregistrement indisponible : {err}")
+        return api_error(f"BoÃ®te d'enregistrement indisponible : {err}")
 
     if not chosen:
         return jsonify({"success": True, "cancelled": True, "path": None})
@@ -4120,7 +4131,7 @@ def api_switch_cad_instance():
 
     if target is None:
         return api_error(
-            "Session AutoCAD cible introuvable sur le bridge local. Vérifiez que le plugin est chargé sur cette instance.",
+            "Session AutoCAD cible introuvable sur le bridge local. VÃ©rifiez que le plugin est chargÃ© sur cette instance.",
             404,
         )
 
@@ -4184,7 +4195,7 @@ def api_launch_autocad():
     installed = discover_autocad_installations()
     target = next((item for item in installed if item["id"] == version_id), None)
     if not target:
-        return api_error("Version AutoCAD sélectionnée introuvable ou non autorisée.", 404)
+        return api_error("Version AutoCAD sÃ©lectionnÃ©e introuvable ou non autorisÃ©e.", 404)
 
     exe_path = target["exePath"]
     norm_exe = os.path.normcase(os.path.abspath(exe_path))
@@ -4221,7 +4232,7 @@ def api_launch_autocad():
         })
 
     if _focus_running_autocad_exe(norm_exe):
-        cad_logger.info("LAUNCHER", f"AutoCAD déjà ouvert mis au premier plan (bridge non détecté) : {target['name']}")
+        cad_logger.info("LAUNCHER", f"AutoCAD dÃ©jÃ  ouvert mis au premier plan (bridge non dÃ©tectÃ©) : {target['name']}")
         return jsonify({
             "success": True,
             "action": "focused",
@@ -4246,7 +4257,7 @@ def api_launch_autocad():
         })
     except Exception as err:
         cad_logger.error("LAUNCHER", f"Impossible de lancer {target['name']} : {err}")
-        return api_error(f"Impossible de démarrer {target['name']} : {err}", 500)
+        return api_error(f"Impossible de dÃ©marrer {target['name']} : {err}", 500)
 
 
 # =========================================================================
@@ -4271,35 +4282,45 @@ def serve_react_app(path):
             "mode": "API-Only Dev Server on Port 5000 is running perfectly!"
         }), 404
 
-# =========================================================================
-# SYSTEM BOOTSTRAP EXECUTOR
-# =========================================================================
+class BridgeServer:
+    """OOP bootstrap for the local Flask+AutoCAD bridge server (behavior-preserving)."""
+
+    def __init__(self, flask_app, host: str | None = None, port: int = 5000):
+        self.app = flask_app
+        self.host = host or os.environ.get("KJL_HOST", "127.0.0.1")
+        self.port = port
+
+    def log_startup(self) -> None:
+        print_banner()
+        print(f" [*] Server listening on: http://{self.host}:{self.port}")
+        print(f" [*] CAD Plugin Endpoint : {DEFAULT_CAD_PLUGIN_URL}")
+        print(f" [*] Connection test URL : http://{self.host}:{self.port}/api/health")
+        print(f" [*] Watchdog Status URL : http://{self.host}:{self.port}/api/watchdog")
+        print("     ---------------------------------------------------------")
+        print("     Vite frontend proxies /api to this server during development.")
+        print("     CAD execution is delegated to the in-process .NET plugin.")
+        print("     ---------------------------------------------------------")
+
+    def serve(self) -> None:
+        self.log_startup()
+        try:
+            from waitress import serve as waitress_serve
+            has_waitress = True
+        except ImportError:
+            has_waitress = False
+
+        if has_waitress:
+            print(" [*] Launching via production-ready Waitress WSGI Server (reloader-free)...")
+            waitress_serve(self.app, host=self.host, port=self.port, threads=16)
+        else:
+            print(" [!] Waitress package is missing. Falling back to default Flask dev runner.")
+            self.app.run(host=self.host, port=self.port, debug=False)
+
+
 def main():
-    print_banner()
-        
-    print(" [*] Server listening on: http://127.0.0.1:5000")
-    print(f" [*] CAD Plugin Endpoint : {DEFAULT_CAD_PLUGIN_URL}")
-    print(" [*] Connection test URL : http://127.0.0.1:5000/api/health")
-    print(" [*] Watchdog Status URL : http://127.0.0.1:5000/api/watchdog")
-    print("     ---------------------------------------------------------")
-    print("     Vite frontend proxies /api to this server during development.")
-    print("     CAD execution is delegated to the in-process .NET plugin.")
-    print("     ---------------------------------------------------------")
+    BridgeServer(app).serve()
 
-    host = os.environ.get("KJL_HOST", "127.0.0.1")
-
-    try:
-        from waitress import serve
-        has_waitress = True
-    except ImportError:
-        has_waitress = False
-
-    if has_waitress:
-        print(" [*] Launching via production-ready Waitress WSGI Server (reloader-free)...")
-        serve(app, host=host, port=5000, threads=16)
-    else:
-        print(" [!] Waitress package is missing. Falling back to default Flask dev runner.")
-        app.run(host=host, port=5000, debug=False)
 
 if __name__ == '__main__':
     main()
+

@@ -10,14 +10,35 @@ View your app in AI Studio: https://ai.studio/apps/4643850f-2eff-4505-9bbb-8ad5d
 
 ## Run Locally
 
-**Prerequisites:**  Node.js
-
+**Prerequisites:** Node.js and Python 3.10+.
 
 1. Install dependencies:
    `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
+2. Install Python backend dependencies:
+   `python -m pip install -r requirements.txt`
+3. Run frontend + backend together:
    `npm run dev`
+
+### Local smoke check (CI/local, reproducible)
+
+Run the smoke script (py_compile + node --check + tsc --noEmit + vite build + backend boot + `/api/health` + `connection-test.py`):
+
+```powershell
+npm run smoke
+```
+
+Quick variant (skips frontend build):
+
+```powershell
+npm run smoke:quick
+```
+
+## Network / trust model (local tool)
+
+- **Backend Flask** binds to `127.0.0.1:5000` by default (local-only). Override intentionally with `KJL_HOST` only if you understand the risk.
+- **Vite dev server** is launched with `--host 0.0.0.0 --port 3000` by `dev.js` (reachable on LAN) for convenience during local development; it proxies `/api` to the local Flask backend.
+- The API is a **trusted local automation surface** (no auth): it can read/browse local files, open files, run AutoCAD bridge commands, and launch AutoCAD. Do **not** expose it to untrusted networks/users.
+- AutoCAD bridge plugin communication stays on loopback (`127.0.0.1`, ports 5055+).
 
 ## AutoCAD bridge connection
 
