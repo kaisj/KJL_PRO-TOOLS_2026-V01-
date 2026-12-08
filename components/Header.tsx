@@ -19,16 +19,32 @@ import {
   ExternalLink,
   AlertCircle,
   X,
+  ArrowLeftRight,
+  Layers,
 } from 'lucide-react';
-import type { OpenDrawing, InstalledAutoCADVersion } from '../bridge.ts';
+import { CADService, CADHeartbeat } from '../bridge.ts';
+import type { OpenDrawing, InstalledAutoCADVersion, CADInstanceInfo } from '../bridge.ts';
 import type { WorkspaceStoreState } from '../utils/workspaceStore';
 import { fetchInstalledAutoCADVersions } from '../utils/autocadLauncher.ts';
+import { matchesAnyWildcard } from '../utils/wildcardMatch.ts';
+
+interface SwitchInstanceOptions {
+  port?: number;
+  pid?: number;
+  exePath?: string;
+  file?: string;
+  focus?: boolean;
+  label?: string;
+}
 
 interface HeaderProps {
   isConnected: boolean;
   activeFile: string;
   availableDrawings: OpenDrawing[];
-  onFileChange: (file: string) => void;
+  cadInstances: CADInstanceInfo[];
+  activePluginPort: number;
+  onFileChange: (file: string, port?: number) => void;
+  onSwitchCADInstance: (opts: SwitchInstanceOptions) => Promise<void> | void;
   onReconnect: () => void;
   isDarkMode: boolean;
   toggleTheme: () => void;
@@ -42,11 +58,16 @@ interface HeaderProps {
   onLaunchAutoCAD: (version: InstalledAutoCADVersion) => Promise<void> | void;
 }
 
+const normalizeExePath = (p?: string) => (p || '').trim().replace(/\//g, '\\').toLowerCase();
+
 const Header: React.FC<HeaderProps> = ({
   isConnected,
   activeFile,
   availableDrawings,
+  cadInstances,
+  activePluginPort,
   onFileChange,
+  onSwitchCADInstance,
   onReconnect,
   isDarkMode,
   toggleTheme,
@@ -63,6 +84,7 @@ const Header: React.FC<HeaderProps> = ({
   const [showFileMenu, setShowFileMenu] = useState(false);
   const [showAcadLauncher, setShowAcadLauncher] = useState(false);
   const [acadVersions, setAcadVersions] = useState<InstalledAutoCADVersion[]>([]);
+  const [liveInstances, setLiveInstances] = useState<CADInstanceInfo[]>([]);
   const [isDetectingAcad, setIsDetectingAcad] = useState(false);
   const [acadDetectError, setAcadDetectError] = useState<string | null>(null);
   const [launchingId, setLaunchingId] = useState<string | null>(null);
@@ -71,16 +93,28 @@ const Header: React.FC<HeaderProps> = ({
   const fileMenuRef = useRef<HTMLDivElement>(null);
   const acadLauncherRef = useRef<HTMLDivElement>(null);
 
+  const effectiveInstances = liveInstances.length > 0 ? liveInstances : cadInstances;
+  const activeInstance =
+    cadInstances.find((inst) => inst.is_selected || inst.port === activePluginPort) ||
+    cadInstances[0] ||
+    null;
+
   const detectInstalledAutoCAD = async () => {
     setIsDetectingAcad(true);
     setAcadDetectError(null);
     try {
-      const res = await fetchInstalledAutoCADVersions();
-      if (res?.success) {
-        setAcadVersions(Array.isArray(res.versions) ? res.versions : []);
+      const [versionsRes, instancesRes] = await Promise.all([
+        fetchInstalledAutoCADVersions(),
+        CADService.getCADInstances().catch(() => null),
+      ]);
+      if (versionsRes?.success) {
+        setAcadVersions(Array.isArray(versionsRes.versions) ? versionsRes.versions : []);
       } else {
         setAcadVersions([]);
-        setAcadDetectError(res?.error || 'Impossible de détecter les versions AutoCAD.');
+        setAcadDetectError(versionsRes?.error || 'Impossible de détecter les versions AutoCAD.');
+      }
+      if (instancesRes?.success && Array.isArray(instancesRes.instances)) {
+        setLiveInstances(instancesRes.instances);
       }
     } catch (err: any) {
       setAcadVersions([]);
@@ -106,10 +140,8 @@ const Header: React.FC<HeaderProps> = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  const filteredDrawings = availableDrawings.filter(
-    (name) =>
-      name.name.toLowerCase().includes(search.trim().toLowerCase()) ||
-      name.path.toLowerCase().includes(search.trim().toLowerCase())
+  const filteredDrawings = availableDrawings.filter((drawing) =>
+    matchesAnyWildcard([drawing.name, drawing.path], search)
   );
 
   const formatSavedTime = (iso: string | null) => {
@@ -309,7 +341,7 @@ const Header: React.FC<HeaderProps> = ({
           <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 dark:text-slate-500" size={16} />
           <input
             type="text"
-            placeholder="Filtrer les dessins ouverts..."
+            placeholder="Filtrer dessins (n*, *n, *n*)..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="w-full bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl py-2 pl-10 pr-8 text-sm text-slate-700 dark:text-slate-300 focus:outline-none focus:ring-2 focus:ring-emerald-500/50 transition-all"
@@ -335,6 +367,15 @@ const Header: React.FC<HeaderProps> = ({
               <p className="text-[10px] text-slate-500 dark:text-slate-500 font-bold uppercase tracking-wider">
                 {workspaceState.isManualOffline && !isConnected ? 'Projet Chargé (Hors ligne)' : 'Active Project'}
               </p>
+              {isConnected && activeInstance && (
+                <span
+                  title={`Session connectée sur le port ${activeInstance.port} (PID ${activeInstance.pid || '?'})`}
+                  className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-cyan-500/10 text-cyan-700 dark:text-cyan-300 border border-cyan-500/20"
+                >
+                  {activeInstance.label}
+                  {cadInstances.length > 1 ? ` • :${activeInstance.port}` : ''}
+                </span>
+              )}
               {workspaceState.isSaving ? (
                 <span className="inline-flex items-center gap-1 text-[9px] font-bold text-cyan-600 dark:text-cyan-400">
                   <Loader2 size={10} className="animate-spin" /> Sauvegarde...
@@ -354,7 +395,20 @@ const Header: React.FC<HeaderProps> = ({
               ) : null}
             </div>
             <button
-              onClick={() => setShowDropdown(!showDropdown)}
+              onClick={() => {
+                const next = !showDropdown;
+                setShowDropdown(next);
+                if (next) {
+                  CADService.getCADInstances()
+                    .then((res) => {
+                      if (res?.success && Array.isArray(res.instances)) {
+                        setLiveInstances(res.instances);
+                      }
+                    })
+                    .catch(() => {});
+                  CADHeartbeat.checkOnce().catch(() => {});
+                }
+              }}
               className="flex items-center gap-2 cursor-pointer text-slate-800 dark:text-slate-200 hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors focus:outline-none"
             >
               <span className="text-sm font-semibold truncate max-w-[220px]">
@@ -368,44 +422,145 @@ const Header: React.FC<HeaderProps> = ({
           </div>
 
           {showDropdown && (
-            <div className="absolute top-14 left-0 w-72 bg-white/95 dark:bg-slate-950/95 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl p-3 z-[9999] backdrop-blur-xl animate-in fade-in slide-in-from-top-2 duration-150 font-sans">
-              <p className="text-[8px] font-black tracking-widest text-slate-500 uppercase px-3 py-2 border-b border-slate-200 dark:border-slate-800/60 mb-1">
-                DESSINS OUVERTS DANS AUTOCAD
-              </p>
-              <div className="space-y-0.5">
+            <div className="absolute top-14 left-0 w-80 sm:w-96 bg-white/95 dark:bg-slate-950/95 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl p-3 z-[9999] backdrop-blur-xl animate-in fade-in slide-in-from-top-2 duration-150 font-sans">
+              <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800/60 mb-1.5 flex items-center justify-between gap-2">
+                <p className="text-[9px] font-black tracking-widest text-slate-500 uppercase">
+                  DESSINS OUVERTS DANS AUTOCAD
+                </p>
+                {cadInstances.length > 1 && (
+                  <span className="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded bg-cyan-500/10 text-cyan-600 dark:text-cyan-300">
+                    {cadInstances.length} sessions
+                  </span>
+                )}
+              </div>
+              <div className="space-y-1 max-h-80 overflow-y-auto pr-0.5">
                 {!isConnected && (
                   <p className="px-3 py-2 text-[10px] font-bold text-rose-400">
                     AutoCAD hors ligne — utilisez le menu « Fichier » pour ouvrir une sauvegarde locale.
                   </p>
                 )}
-                {isConnected && filteredDrawings.length === 0 && (
-                  <p className="px-3 py-2 text-[10px] font-bold text-slate-400">
-                    Aucun dessin ouvert ou aucun résultat.
-                  </p>
-                )}
-                {isConnected &&
-                  filteredDrawings.map((dwg) => {
-                    const isActive = dwg.is_active;
+
+                {isConnected && cadInstances.length > 1 ? (
+                  cadInstances.map((inst) => {
+                    const instDocs = (inst.open_documents || []).filter((dwg) =>
+                      matchesAnyWildcard([dwg.name, dwg.path], search)
+                    );
+                    const isSessionSelected = inst.is_selected || inst.port === activePluginPort;
                     return (
-                      <button
-                        key={dwg.path || dwg.name}
-                        onClick={() => {
-                          onFileChange(dwg.path || dwg.name);
-                          setShowDropdown(false);
-                        }}
-                        className={`w-full text-left px-3 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between transition-all ${
-                          isActive
-                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25'
-                            : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-white border border-transparent'
+                      <div
+                        key={`inst-${inst.port}-${inst.pid}`}
+                        className={`rounded-xl border p-1.5 space-y-1 ${
+                          isSessionSelected
+                            ? 'border-emerald-500/30 bg-emerald-500/5'
+                            : 'border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40'
                         }`}
                       >
-                        <span className="truncate" title={dwg.path || dwg.name}>
-                          {dwg.name}
-                        </span>
-                        {isActive && <Check size={14} className="text-emerald-400 shrink-0" />}
-                      </button>
+                        <div className="flex items-center justify-between gap-2 px-2 py-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <Layers size={12} className={isSessionSelected ? 'text-emerald-500 shrink-0' : 'text-cyan-500 shrink-0'} />
+                            <span className="text-[11px] font-black text-slate-700 dark:text-slate-200 truncate">
+                              {inst.label}
+                            </span>
+                            <span className="text-[9px] font-mono text-slate-400 shrink-0">
+                              :{inst.port}
+                            </span>
+                          </div>
+                          {isSessionSelected ? (
+                            <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 shrink-0">
+                              Actif
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                setShowDropdown(false);
+                                await onSwitchCADInstance({
+                                  port: inst.port,
+                                  pid: inst.pid,
+                                  exePath: inst.exe_path,
+                                  label: inst.label,
+                                  focus: true,
+                                });
+                              }}
+                              className="inline-flex items-center gap-1 text-[9px] font-black uppercase px-2 py-0.5 rounded bg-cyan-500/15 hover:bg-cyan-500 text-cyan-700 dark:text-cyan-300 hover:text-white transition-colors shrink-0"
+                            >
+                              <ArrowLeftRight size={10} />
+                              Basculer
+                            </button>
+                          )}
+                        </div>
+
+                        {instDocs.length === 0 ? (
+                          <p className="px-2.5 py-1 text-[10px] text-slate-400">
+                            {search.trim() ? 'Aucun résultat dans cette session.' : 'Aucun dessin ouvert.'}
+                          </p>
+                        ) : (
+                          <div className="space-y-0.5">
+                            {instDocs.map((dwg) => {
+                              const isCurrentGlobal = isSessionSelected && dwg.is_active;
+                              return (
+                                <button
+                                  key={`${inst.port}-${dwg.path || dwg.name}`}
+                                  onClick={() => {
+                                    onFileChange(dwg.path || dwg.name, inst.port);
+                                    setShowDropdown(false);
+                                  }}
+                                  className={`w-full text-left px-2.5 py-2 rounded-lg text-xs font-semibold flex items-center justify-between gap-2 transition-all ${
+                                    isCurrentGlobal
+                                      ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25'
+                                      : 'text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800/80 border border-transparent'
+                                  }`}
+                                >
+                                  <span className="truncate" title={dwg.path || dwg.name}>
+                                    {dwg.name}
+                                  </span>
+                                  {isCurrentGlobal ? (
+                                    <Check size={13} className="text-emerald-500 shrink-0" />
+                                  ) : dwg.is_active ? (
+                                    <span className="text-[9px] font-mono text-cyan-600 dark:text-cyan-400 shrink-0">
+                                      ouvert
+                                    </span>
+                                  ) : null}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
                     );
-                  })}
+                  })
+                ) : (
+                  <>
+                    {isConnected && filteredDrawings.length === 0 && (
+                      <p className="px-3 py-2 text-[10px] font-bold text-slate-400">
+                        Aucun dessin ouvert ou aucun résultat.
+                      </p>
+                    )}
+                    {isConnected &&
+                      filteredDrawings.map((dwg) => {
+                        const isActive = dwg.is_active;
+                        return (
+                          <button
+                            key={dwg.path || dwg.name}
+                            onClick={() => {
+                              onFileChange(dwg.path || dwg.name, activePluginPort);
+                              setShowDropdown(false);
+                            }}
+                            className={`w-full text-left px-3 py-2.5 rounded-xl text-xs font-semibold flex items-center justify-between transition-all ${
+                              isActive
+                                ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/25'
+                                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-white border border-transparent'
+                            }`}
+                          >
+                            <span className="truncate" title={dwg.path || dwg.name}>
+                              {dwg.name}
+                            </span>
+                            {isActive && <Check size={14} className="text-emerald-400 shrink-0" />}
+                          </button>
+                        );
+                      })}
+                  </>
+                )}
               </div>
             </div>
           )}
@@ -439,6 +594,11 @@ const Header: React.FC<HeaderProps> = ({
               <Play size={14} className={showAcadLauncher ? '' : 'text-cyan-500'} />
             )}
             <span className="hidden md:inline">Ouvrir AutoCAD</span>
+            {cadInstances.length > 1 && (
+              <span className="px-1.5 py-0.5 rounded bg-cyan-500/20 text-[10px] font-mono font-bold text-cyan-700 dark:text-cyan-300">
+                {cadInstances.length}
+              </span>
+            )}
             <ChevronDown
               size={13}
               className={`transition-transform duration-200 ${showAcadLauncher ? 'rotate-180' : ''}`}
@@ -446,16 +606,17 @@ const Header: React.FC<HeaderProps> = ({
           </button>
 
           {showAcadLauncher && (
-            <div className="absolute top-14 right-0 w-80 sm:w-96 bg-white/98 dark:bg-slate-950/98 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl p-2.5 z-[9999] backdrop-blur-xl animate-in fade-in slide-in-from-top-2 duration-150 font-sans">
+            <div className="absolute top-14 right-0 w-80 sm:w-[420px] bg-white/98 dark:bg-slate-950/98 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl p-2.5 z-[9999] backdrop-blur-xl animate-in fade-in slide-in-from-top-2 duration-150 font-sans">
               <div className="px-2.5 py-1.5 mb-1.5 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between">
                 <span className="text-[9px] font-black uppercase tracking-widest text-slate-400">
-                  Versions AutoCAD détectées ({acadVersions.length})
+                  Versions AutoCAD ({acadVersions.length})
+                  {effectiveInstances.length > 0 ? ` • ${effectiveInstances.length} connectée(s)` : ''}
                 </span>
                 <button
                   type="button"
                   onClick={detectInstalledAutoCAD}
                   disabled={isDetectingAcad}
-                  title="Re-scanner les installations AutoCAD"
+                  title="Re-scanner les installations et sessions AutoCAD"
                   className="inline-flex items-center gap-1 text-[10px] font-bold text-cyan-600 dark:text-cyan-400 hover:underline disabled:opacity-50"
                 >
                   <RefreshCw size={11} className={isDetectingAcad ? 'animate-spin' : ''} />
@@ -466,14 +627,14 @@ const Header: React.FC<HeaderProps> = ({
               {isDetectingAcad ? (
                 <div className="px-3 py-5 flex items-center justify-center gap-2.5 text-xs font-semibold text-slate-500 dark:text-slate-400">
                   <Loader2 size={16} className="animate-spin text-cyan-500" />
-                  <span>Détection des versions installées...</span>
+                  <span>Détection des versions et sessions actives...</span>
                 </div>
               ) : acadDetectError ? (
                 <div className="px-3 py-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-xs text-rose-600 dark:text-rose-400 flex items-start gap-2">
                   <AlertCircle size={15} className="shrink-0 mt-0.5" />
                   <span>{acadDetectError}</span>
                 </div>
-              ) : acadVersions.length === 0 ? (
+              ) : acadVersions.length === 0 && effectiveInstances.length === 0 ? (
                 <div className="px-3 py-4 text-center space-y-1">
                   <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
                     Aucune installation AutoCAD détectée.
@@ -483,8 +644,94 @@ const Header: React.FC<HeaderProps> = ({
                   </p>
                 </div>
               ) : (
-                <div className="max-h-72 overflow-y-auto space-y-1 pr-0.5">
+                <div className="max-h-80 overflow-y-auto space-y-1 pr-0.5">
                   {acadVersions.map((ver) => {
+                    const normVerExe = normalizeExePath(ver.exePath);
+                    const matchedInstances = effectiveInstances.filter(
+                      (inst) => inst.exe_path && normalizeExePath(inst.exe_path) === normVerExe
+                    );
+
+                    if (matchedInstances.length > 0) {
+                      return matchedInstances.map((inst, idx) => {
+                        const rowKey = `${ver.id}-${inst.port}-${inst.pid}`;
+                        const isLaunching = launchingId === rowKey;
+                        const isSelected = inst.is_selected || inst.port === activePluginPort;
+                        const docCount = (inst.open_documents || []).length;
+                        return (
+                          <button
+                            key={rowKey}
+                            type="button"
+                            disabled={Boolean(launchingId)}
+                            onClick={async () => {
+                              setLaunchingId(rowKey);
+                              try {
+                                await onSwitchCADInstance({
+                                  port: inst.port,
+                                  pid: inst.pid,
+                                  exePath: ver.exePath,
+                                  label: ver.name,
+                                  focus: true,
+                                });
+                                setShowAcadLauncher(false);
+                              } finally {
+                                setLaunchingId(null);
+                              }
+                            }}
+                            title={`${ver.exePath} (Port ${inst.port}, PID ${inst.pid})`}
+                            className={`w-full text-left px-3 py-2.5 rounded-xl border transition-all flex items-center justify-between gap-2.5 group disabled:opacity-60 ${
+                              isSelected
+                                ? 'border-emerald-500/35 bg-emerald-500/10'
+                                : 'border-cyan-500/20 hover:border-cyan-500/40 bg-cyan-500/5 hover:bg-cyan-500/10'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+                                  {ver.name}
+                                  {matchedInstances.length > 1 ? ` #${idx + 1}` : ''}
+                                </span>
+                                <span
+                                  className={`text-[9px] font-mono font-black uppercase px-1.5 py-0.5 rounded shrink-0 ${
+                                    isSelected
+                                      ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
+                                      : 'bg-cyan-500/20 text-cyan-700 dark:text-cyan-300'
+                                  }`}
+                                >
+                                  {isSelected ? `Actif • :${inst.port}` : `Bridge • :${inst.port}`}
+                                </span>
+                              </div>
+                              <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                                {inst.active_document
+                                  ? `Dessin : ${inst.active_document}${docCount > 1 ? ` (+${docCount - 1})` : ''}`
+                                  : `Aucun dessin ouvert • PID ${inst.pid || '?'}`}
+                              </p>
+                            </div>
+                            <span
+                              className={`shrink-0 inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider ${
+                                isSelected
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-cyan-600 dark:text-cyan-400'
+                              }`}
+                            >
+                              {isLaunching ? (
+                                <Loader2 size={13} className="animate-spin" />
+                              ) : isSelected ? (
+                                <>
+                                  Au 1er plan
+                                  <ExternalLink size={12} />
+                                </>
+                              ) : (
+                                <>
+                                  Basculer
+                                  <ArrowLeftRight size={12} />
+                                </>
+                              )}
+                            </span>
+                          </button>
+                        );
+                      });
+                    }
+
                     const isLaunching = launchingId === ver.id;
                     return (
                       <button
@@ -514,8 +761,11 @@ const Header: React.FC<HeaderProps> = ({
                               </span>
                             )}
                             {ver.isRunning && (
-                              <span className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 shrink-0">
-                                Ouvert
+                              <span
+                                title="Processus ouvert sans bridge détecté sur ce port (déployez le plugin et relancez cette fenêtre)"
+                                className="text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 shrink-0"
+                              >
+                                Ouvert (sans bridge)
                               </span>
                             )}
                           </div>
@@ -536,6 +786,63 @@ const Header: React.FC<HeaderProps> = ({
                       </button>
                     );
                   })}
+
+                  {/* Fallback for any live bridge instance whose exe_path wasn't matched in acadVersions */}
+                  {effectiveInstances
+                    .filter(
+                      (inst) =>
+                        !inst.exe_path ||
+                        !acadVersions.some((ver) => normalizeExePath(ver.exePath) === normalizeExePath(inst.exe_path))
+                    )
+                    .map((inst) => {
+                      const rowKey = `extra-${inst.port}-${inst.pid}`;
+                      const isLaunching = launchingId === rowKey;
+                      const isSelected = inst.is_selected || inst.port === activePluginPort;
+                      return (
+                        <button
+                          key={rowKey}
+                          type="button"
+                          disabled={Boolean(launchingId)}
+                          onClick={async () => {
+                            setLaunchingId(rowKey);
+                            try {
+                              await onSwitchCADInstance({
+                                port: inst.port,
+                                pid: inst.pid,
+                                exePath: inst.exe_path,
+                                label: inst.label,
+                                focus: true,
+                              });
+                              setShowAcadLauncher(false);
+                            } finally {
+                              setLaunchingId(null);
+                            }
+                          }}
+                          className={`w-full text-left px-3 py-2.5 rounded-xl border transition-all flex items-center justify-between gap-2.5 ${
+                            isSelected
+                              ? 'border-emerald-500/35 bg-emerald-500/10'
+                              : 'border-cyan-500/20 hover:border-cyan-500/40 bg-cyan-500/5 hover:bg-cyan-500/10'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+                                {inst.label}
+                              </span>
+                              <span className="text-[9px] font-mono font-black uppercase px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                                :{inst.port}
+                              </span>
+                            </div>
+                            <p className="text-[10px] font-mono text-slate-400 truncate mt-0.5">
+                              {inst.active_document || `PID ${inst.pid}`}
+                            </p>
+                          </div>
+                          <span className="shrink-0 inline-flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-cyan-600 dark:text-cyan-400">
+                            {isLaunching ? <Loader2 size={13} className="animate-spin" /> : 'Basculer'}
+                          </span>
+                        </button>
+                      );
+                    })}
                 </div>
               )}
             </div>

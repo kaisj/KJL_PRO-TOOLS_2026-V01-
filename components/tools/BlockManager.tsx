@@ -16,6 +16,7 @@ import BlockInstanceEditor from './BlockInstanceEditor';
 import BlockReplacePanel from './BlockReplacePanel';
 import BlockThumbnail from '../BlockThumbnail';
 import { invalidateBlockPreviewMemory } from '../../utils/blockPreviewLoader';
+import { matchesWildcard } from '../../utils/wildcardMatch';
 
 interface BlockDefinition {
   name: string;
@@ -372,7 +373,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
   }, [activeFile, activeBlockName, blocks, definitionsFile, definitionsReady, insertionPointsReady, isConnected]);
 
   const filteredBlocks = useMemo(() => {
-    const result = (blocks || []).filter(b => b.name.toLowerCase().includes(searchQuery.toLowerCase()));
+    const result = (blocks || []).filter((b) => matchesWildcard(b.name, searchQuery));
     result.sort((left, right) => {
       let comparison = 0;
       switch (sortConfig.key) {
@@ -1389,7 +1390,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
               <Search size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 group-focus-within:text-emerald-500 transition-colors" />
               <input 
                 type="text" 
-                placeholder="Filter by name..." 
+                placeholder="Filtrer par nom (n*, *n, *n*)..." 
                 value={searchQuery} 
                 onChange={(e) => setSearchQuery(e.target.value)} 
                 className="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-2xl py-3 pl-12 pr-10 text-xs font-bold text-slate-800 dark:text-slate-200 outline-none focus:ring-1 focus:ring-emerald-500/50 transition-all" 

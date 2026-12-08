@@ -61,6 +61,21 @@ public sealed class CadDocumentOps
         }, requireDocument: false);
     }
 
+    public Task<object> FocusWindowAsync(JsonElement body)
+    {
+        bool maximize = CadHelpers.GetBool(body, "maximize", false);
+        return _runtime.InvokeOnCadThreadAsync<object>(_ =>
+        {
+            CadHelpers.BringAutoCADToFront(maximize: maximize);
+            return new
+            {
+                success = true,
+                pid = Environment.ProcessId,
+                port = PluginEntry.ActivePort
+            };
+        }, requireDocument: false);
+    }
+
     public Task<object> GetStylesAsync(JsonElement body)
     {
         var styleType = CadHelpers.GetString(body, "type", "texts").Trim().ToLowerInvariant();
@@ -2632,14 +2647,11 @@ public sealed class CadDocumentOps
         bool allCategories = enabledCategories.Count == 0;
         bool HasCategory(string cat) => allCategories || enabledCategories.Contains(cat);
 
-        var comparison = caseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
         bool IsMatch(string? candidate)
         {
             if (string.IsNullOrWhiteSpace(candidate)) return false;
-            var normalized = candidate.Replace('\r', ' ').Replace('\n', ' ');
-            return exactMatch
-                ? string.Equals(normalized.Trim(), query, comparison)
-                : normalized.Contains(query, comparison);
+            var normalized = candidate.Replace('\r', ' ').Replace('\n', ' ').Trim();
+            return CadHelpers.MatchesWildcard(normalized, query, caseSensitive, exactMatch);
         }
 
         return _runtime.InvokeOnCadThreadAsync<object>(doc =>
@@ -2788,7 +2800,7 @@ public sealed class CadDocumentOps
                     string layer = string.IsNullOrWhiteSpace(ent.Layer) ? "0" : ent.Layer;
                     availableLayers.Add(layer);
 
-                    if (!string.IsNullOrEmpty(layerFilter) && !layer.Contains(layerFilter, StringComparison.OrdinalIgnoreCase))
+                    if (!string.IsNullOrEmpty(layerFilter) && !CadHelpers.MatchesWildcard(layer, layerFilter))
                         continue;
 
                     string handle = ent.Handle.ToString();

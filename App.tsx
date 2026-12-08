@@ -17,7 +17,7 @@ import LibraryView from './components/tools/LibraryView.tsx';
 import AdvancedTools from './components/tools/AdvancedTools.tsx';
 import Settings from './components/tools/Settings.tsx';
 import { CADService, CADHeartbeat } from './bridge.ts';
-import type { OpenDrawing, InstalledAutoCADVersion } from './bridge.ts';
+import type { OpenDrawing, InstalledAutoCADVersion, CADInstanceInfo } from './bridge.ts';
 import { launchInstalledAutoCAD } from './utils/autocadLauncher.ts';
 
 // Importation des types et du ToastContext
@@ -33,6 +33,8 @@ function App() {
   const [activeFile, setActiveFile] = useState('');
   const [documentPath, setDocumentPath] = useState('');
   const [availableDrawings, setAvailableDrawings] = useState<OpenDrawing[]>([]);
+  const [cadInstances, setCadInstances] = useState<CADInstanceInfo[]>([]);
+  const [activePluginPort, setActivePluginPort] = useState<number>(5055);
   const [showLogs, setShowLogs] = useState(false);
   const [showQuickSettings, setShowQuickSettings] = useState(false);
   const [logs, setLogs] = useState<any[]>([]);
@@ -65,6 +67,8 @@ function App() {
         setDocumentPath('');
       }
       setAvailableDrawings(state.connected ? state.open_documents : []);
+      setActivePluginPort(state.active_plugin_port || 5055);
+      setCadInstances(Array.isArray(state.cad_instances) ? state.cad_instances : []);
 
       if (state.connected) {
         watchdogIssueLogged.current = false;
@@ -153,7 +157,65 @@ function App() {
     ]);
   };
 
-  const handleFileChange = async (file: string) => {
+  const handleSwitchCADInstance = async (opts: {
+    port?: number;
+    pid?: number;
+    exePath?: string;
+    file?: string;
+    focus?: boolean;
+    label?: string;
+  }) => {
+    const label = opts.label || (opts.port ? `AutoCAD :${opts.port}` : 'AutoCAD');
+    addLog(`Basculement vers la session ${label}...`, "info", "system");
+    try {
+      const res = await CADService.switchCADInstance({
+        port: opts.port,
+        pid: opts.pid,
+        exePath: opts.exePath,
+        file: opts.file,
+        focus: opts.focus ?? true,
+      });
+      if (!res?.success) {
+        const message = res?.error || "Impossible de basculer vers cette session AutoCAD.";
+        addToast(message, "error");
+        addLog(message, "error", "backend");
+        return;
+      }
+      const state = await CADHeartbeat.forceReconnect();
+      const instLabel = res.instance?.label || label;
+      const activeDoc = state.active_document || res.instance?.active_document || opts.file || '';
+      addToast(
+        activeDoc
+          ? `Session active : ${instLabel} — ${activeDoc}`
+          : `Session active : ${instLabel} (aucun dessin ouvert)`,
+        "success"
+      );
+      addLog(
+        `Session active basculée vers ${instLabel} (port ${res.instance?.port ?? state.active_plugin_port}).`,
+        "success",
+        "backend"
+      );
+    } catch (err: any) {
+      const message = err?.message || String(err);
+      addToast(`Basculement impossible : ${message}`, "error");
+      addLog(`Basculement impossible : ${message}`, "error", "backend");
+    }
+  };
+
+  const handleFileChange = async (file: string, targetPort?: number) => {
+    if (targetPort !== undefined && targetPort !== activePluginPort) {
+      const targetInst = cadInstances.find(inst => inst.port === targetPort);
+      await handleSwitchCADInstance({
+        port: targetPort,
+        pid: targetInst?.pid,
+        exePath: targetInst?.exe_path,
+        file,
+        focus: true,
+        label: targetInst?.label,
+      });
+      return;
+    }
+
     addLog(`Activation du dessin ouvert : ${file}`, "info", "system");
     try {
       const requestedDrawing = availableDrawings.find(
@@ -161,7 +223,7 @@ function App() {
       );
       const expectedName = requestedDrawing?.name || file;
       const expectedPath = requestedDrawing?.path || '';
-      const result = await CADService.activateDocument(file);
+      const result = await CADService.activateDocument(file, targetPort);
       if (result?.success !== true) {
         const message = result?.error || 'réponse inattendue du bridge AutoCAD';
         addToast(`Activation impossible : ${message}`, "error");
@@ -262,13 +324,37 @@ function App() {
   };
 
   const handleLaunchAutoCAD = async (version: InstalledAutoCADVersion) => {
+    const normalizeExe = (p: string) => p.replace(/\//g, '\\').toLowerCase();
+    const matchedLive = cadInstances.find(
+      inst => inst.exe_path && normalizeExe(inst.exe_path) === normalizeExe(version.exePath)
+    );
+    if (matchedLive) {
+      await handleSwitchCADInstance({
+        port: matchedLive.port,
+        pid: matchedLive.pid,
+        exePath: version.exePath,
+        label: version.name,
+        focus: true,
+      });
+      return;
+    }
+
     addLog(`Ouverture de ${version.name} (${version.exePath})...`, "info", "system");
     try {
       const res = await launchInstalledAutoCAD(version.id);
       if (res?.success) {
         if (res.action === 'focused') {
-          addToast(`${version.name} déjà ouvert — fenêtre mise au premier plan.`, "success");
-          addLog(`${version.name} mis au premier plan.`, "success", "backend");
+          await CADHeartbeat.forceReconnect();
+          if (res.bridgeConnected) {
+            addToast(`Basculé vers ${version.name} — fenêtre mise au premier plan.`, "success");
+            addLog(`${version.name} activé et mis au premier plan.`, "success", "backend");
+          } else {
+            addToast(
+              `${version.name} mis au premier plan, mais son bridge n'a pas répondu (déployez le plugin et redémarrez AutoCAD).`,
+              "warning"
+            );
+            addLog(`${version.name} mis au premier plan (bridge non détecté sur cette session).`, "warning", "backend");
+          }
         } else {
           addToast(`Lancement de ${version.name} en cours...`, "success");
           addLog(`${version.name} démarré (PID ${res.pid ?? '?'}).`, "success", "backend");
@@ -324,7 +410,10 @@ function App() {
           isConnected={isConnected}
           activeFile={effectiveActiveFile}
           availableDrawings={availableDrawings}
+          cadInstances={cadInstances}
+          activePluginPort={activePluginPort}
           onFileChange={handleFileChange}
+          onSwitchCADInstance={handleSwitchCADInstance}
           onReconnect={handleReconnect}
           isDarkMode={isDarkMode}
           toggleTheme={toggleTheme}

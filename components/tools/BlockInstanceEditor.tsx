@@ -21,6 +21,7 @@ import { CADService } from '../../bridge';
 import { useColorManager } from '../shared/ColorManagerContext';
 import RgbColorPicker from '../shared/RgbColorPicker';
 import { useToast } from '../ToastContext';
+import { matchesAnyWildcard } from '../../utils/wildcardMatch';
 import {
   BlockAttribute,
   BlockInstance,
@@ -444,15 +445,17 @@ const BlockInstanceEditor: React.FC<BlockInstanceEditorProps> = ({
   const visibleInstances = useMemo(
     () =>
       (details?.instances || []).filter((instance) => {
-        const query = search.trim().toLowerCase();
-        if (!query) return true;
-        return [
-          instance.handle,
-          instance.layer,
-          instance.dynamicName || '',
-          ...(instance.attributes || []).map((a) => `${a.tag} ${a.text}`),
-          ...(instance.dynamicProperties || []).map((d) => `${d.name} ${d.value ?? ''}`),
-        ].some((value) => value.toLowerCase().includes(query));
+        if (!search.trim()) return true;
+        return matchesAnyWildcard(
+          [
+            instance.handle,
+            instance.layer,
+            instance.dynamicName || '',
+            ...(instance.attributes || []).flatMap((a) => [a.tag, a.text, `${a.tag} ${a.text}`]),
+            ...(instance.dynamicProperties || []).flatMap((d) => [d.name, String(d.value ?? ''), `${d.name} ${d.value ?? ''}`]),
+          ],
+          search
+        );
       }),
     [details?.instances, search]
   );

@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { ChevronDown, RefreshCw, Search, Box } from 'lucide-react';
+import { matchesWildcard } from '../../utils/wildcardMatch';
 
 export interface SelectableBlockItem {
   name: string;
@@ -44,9 +45,9 @@ const BlockNameSelector: React.FC<BlockNameSelectorProps> = ({
   }, []);
 
   const filteredBlocks = useMemo(() => {
-    const q = filterByInput ? value.trim().toLowerCase() : '';
+    const q = filterByInput ? value.trim() : '';
     if (!q) return blocks;
-    return blocks.filter((b) => b.name.toLowerCase().includes(q));
+    return blocks.filter((b) => matchesWildcard(b.name, q));
   }, [blocks, value, filterByInput]);
 
   return (

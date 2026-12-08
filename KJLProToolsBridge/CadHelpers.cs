@@ -4,6 +4,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Autodesk.AutoCAD.ApplicationServices;
 using Autodesk.AutoCAD.DatabaseServices;
 using AcadApp = Autodesk.AutoCAD.ApplicationServices.Core.Application;
@@ -150,6 +151,32 @@ public static class CadHelpers
         {
             return path.Trim().Replace('/', '\\').ToLowerInvariant();
         }
+    }
+
+    public static bool MatchesWildcard(
+        string? candidate,
+        string? pattern,
+        bool caseSensitive = false,
+        bool exactWithoutWildcard = false)
+    {
+        if (string.IsNullOrWhiteSpace(pattern)) return true;
+        if (candidate == null) return false;
+
+        string q = pattern.Trim();
+        string target = candidate;
+
+        bool hasWildcard = q.Contains('*') || q.Contains('?');
+        if (!hasWildcard)
+        {
+            var comparison = caseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+            return exactWithoutWildcard
+                ? string.Equals(target.Trim(), q, comparison)
+                : target.Contains(q, comparison);
+        }
+
+        string regexPattern = "^" + Regex.Escape(q).Replace("\\*", ".*").Replace("\\?", ".") + "$";
+        var options = RegexOptions.Singleline | (caseSensitive ? RegexOptions.None : RegexOptions.IgnoreCase);
+        return Regex.IsMatch(target, regexPattern, options);
     }
 
     public static string GetString(JsonElement obj, string key, string fallback = "")

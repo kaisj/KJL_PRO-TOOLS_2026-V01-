@@ -158,6 +158,29 @@ async function waitForBlockDefinitionScan(): Promise<any[]> {
   }
 }
 
+export interface OpenDrawing {
+  name: string;
+  path: string;
+  is_active: boolean;
+}
+
+export interface CADInstanceInfo {
+  port: number;
+  url: string;
+  pid: number;
+  exe_path: string;
+  autocad_version: string;
+  label: string;
+  cad_state: string;
+  active_document: string;
+  document_path: string;
+  active_layer: string;
+  selection_count: number;
+  is_saving: boolean;
+  open_documents: OpenDrawing[];
+  is_selected: boolean;
+}
+
 export interface HeartbeatState {
   connected: boolean;
   status: 'connected' | 'disconnected' | 'reconnecting' | 'error';
@@ -166,15 +189,14 @@ export interface HeartbeatState {
   active_layer: string;
   selection_count: number;
   open_documents: OpenDrawing[];
+  active_plugin_port: number;
+  active_pid: number;
+  active_exe_path: string;
+  autocad_version: string;
+  cad_instances: CADInstanceInfo[];
   error: string | null;
   lastSuccess: Date | null;
   retryCount: number;
-}
-
-export interface OpenDrawing {
-  name: string;
-  path: string;
-  is_active: boolean;
 }
 
 export interface InstalledAutoCADVersion {
@@ -251,6 +273,11 @@ class CADHeartbeatClass {
     active_layer: '',
     selection_count: 0,
     open_documents: [],
+    active_plugin_port: 5055,
+    active_pid: 0,
+    active_exe_path: '',
+    autocad_version: '',
+    cad_instances: [],
     error: null,
     lastSuccess: null,
     retryCount: 0
@@ -277,6 +304,32 @@ class CADHeartbeatClass {
     this.subscribers.forEach(cb => cb(currentState));
   }
 
+  private areOpenDrawingsEqual(a: OpenDrawing[], b: OpenDrawing[]): boolean {
+    if (a.length !== b.length) return false;
+    return a.every((drawing, index) => {
+      const next = b[index];
+      return Boolean(next)
+        && drawing.name === next.name
+        && drawing.path === next.path
+        && drawing.is_active === next.is_active;
+    });
+  }
+
+  private areCadInstancesEqual(a: CADInstanceInfo[], b: CADInstanceInfo[]): boolean {
+    if (a.length !== b.length) return false;
+    return a.every((inst, index) => {
+      const next = b[index];
+      return Boolean(next)
+        && inst.port === next.port
+        && inst.pid === next.pid
+        && inst.is_selected === next.is_selected
+        && inst.cad_state === next.cad_state
+        && inst.active_document === next.active_document
+        && inst.document_path === next.document_path
+        && this.areOpenDrawingsEqual(inst.open_documents, next.open_documents);
+    });
+  }
+
   private hasSubscriberVisibleChanges(previous: HeartbeatState, next: HeartbeatState): boolean {
     return previous.connected !== next.connected
       || previous.status !== next.status
@@ -284,16 +337,14 @@ class CADHeartbeatClass {
       || previous.document_path !== next.document_path
       || previous.active_layer !== next.active_layer
       || previous.selection_count !== next.selection_count
+      || previous.active_plugin_port !== next.active_plugin_port
+      || previous.active_pid !== next.active_pid
+      || previous.active_exe_path !== next.active_exe_path
+      || previous.autocad_version !== next.autocad_version
       || previous.error !== next.error
       || previous.retryCount !== next.retryCount
-      || previous.open_documents.length !== next.open_documents.length
-      || previous.open_documents.some((drawing, index) => {
-        const nextDrawing = next.open_documents[index];
-        return !nextDrawing
-          || drawing.name !== nextDrawing.name
-          || drawing.path !== nextDrawing.path
-          || drawing.is_active !== nextDrawing.is_active;
-      });
+      || !this.areOpenDrawingsEqual(previous.open_documents, next.open_documents)
+      || !this.areCadInstancesEqual(previous.cad_instances, next.cad_instances);
   }
 
   public async checkOnce(): Promise<HeartbeatState> {
@@ -302,6 +353,17 @@ class CADHeartbeatClass {
       this.checkPromise = null;
     });
     return this.checkPromise;
+  }
+
+  private normalizeOpenDrawings(rawList: any): OpenDrawing[] {
+    if (!Array.isArray(rawList)) return [];
+    return rawList
+      .filter((item: any) => item && typeof item.name === 'string')
+      .map((item: any) => ({
+        name: item.name,
+        path: typeof item.path === 'string' ? item.path : '',
+        is_active: item.is_active === true
+      }));
   }
 
   private async performCheck(): Promise<HeartbeatState> {
@@ -323,13 +385,25 @@ class CADHeartbeatClass {
       const backendError = typeof data.error_log === 'string' && data.error_log.trim()
         ? data.error_log.trim()
         : null;
-      const openDocuments: OpenDrawing[] = Array.isArray(data.open_documents)
-        ? data.open_documents
-          .filter((item: any) => item && typeof item.name === 'string')
+      const openDocuments = this.normalizeOpenDrawings(data.open_documents);
+      const cadInstances: CADInstanceInfo[] = Array.isArray(data.cad_instances)
+        ? data.cad_instances
+          .filter((item: any) => item && typeof item.port === 'number')
           .map((item: any) => ({
-            name: item.name,
-            path: typeof item.path === 'string' ? item.path : '',
-            is_active: item.is_active === true
+            port: Number(item.port),
+            url: typeof item.url === 'string' ? item.url : `http://127.0.0.1:${item.port}`,
+            pid: Number(item.pid || 0),
+            exe_path: typeof item.exe_path === 'string' ? item.exe_path : '',
+            autocad_version: typeof item.autocad_version === 'string' ? item.autocad_version : '',
+            label: typeof item.label === 'string' && item.label.trim() ? item.label : 'AutoCAD',
+            cad_state: typeof item.cad_state === 'string' ? item.cad_state : 'ready',
+            active_document: typeof item.active_document === 'string' ? item.active_document : '',
+            document_path: typeof item.document_path === 'string' ? item.document_path : '',
+            active_layer: typeof item.active_layer === 'string' ? item.active_layer : '',
+            selection_count: Number(item.selection_count || 0),
+            is_saving: item.is_saving === true,
+            open_documents: this.normalizeOpenDrawings(item.open_documents),
+            is_selected: item.is_selected === true
           }))
         : [];
 
@@ -341,6 +415,11 @@ class CADHeartbeatClass {
         active_layer: connected ? (data.active_layer || '0') : '',
         selection_count: connected && typeof data.selection_count === 'number' ? data.selection_count : 0,
         open_documents: connected ? openDocuments : [],
+        active_plugin_port: typeof data.active_plugin_port === 'number' ? data.active_plugin_port : 5055,
+        active_pid: connected && typeof data.active_pid === 'number' ? data.active_pid : 0,
+        active_exe_path: connected && typeof data.active_exe_path === 'string' ? data.active_exe_path : '',
+        autocad_version: connected && typeof data.autocad_version === 'string' ? data.autocad_version : '',
+        cad_instances: cadInstances,
         error: connected ? null : (backendError || 'AutoCAD n’est pas joignable.'),
         lastSuccess: connected ? new Date() : this.state.lastSuccess,
         retryCount: connected ? 0 : Math.min(this.state.retryCount + 1, this.maxRetries)
@@ -371,6 +450,10 @@ class CADHeartbeatClass {
       active_layer: withinGracePeriod ? this.state.active_layer : '',
       selection_count: withinGracePeriod ? this.state.selection_count : 0,
       open_documents: withinGracePeriod ? this.state.open_documents : [],
+      active_pid: withinGracePeriod ? this.state.active_pid : 0,
+      active_exe_path: withinGracePeriod ? this.state.active_exe_path : '',
+      autocad_version: withinGracePeriod ? this.state.autocad_version : '',
+      cad_instances: withinGracePeriod ? this.state.cad_instances : [],
       error: withinGracePeriod ? null : `Serveur AutoCAD indisponible : ${errorMsg}`,
       lastSuccess: this.state.lastSuccess,
       retryCount
@@ -1037,8 +1120,30 @@ export const CADService = {
   async getOpenDocuments() {
     return requestAPI("get_open_documents", {});
   },
-  async activateDocument(file: string) {
-    return requestAPI("activate_document", { file });
+  async activateDocument(file: string, port?: number) {
+    return requestAPI("activate_document", port !== undefined ? { file, port } : { file });
+  },
+  async getCADInstances(): Promise<{
+    success: boolean;
+    active_plugin_port: number;
+    instances: CADInstanceInfo[];
+  }> {
+    return requestAPI("cad_instances", {}, 10000);
+  },
+  async switchCADInstance(options: {
+    port?: number;
+    pid?: number;
+    exePath?: string;
+    file?: string;
+    focus?: boolean;
+  }): Promise<{
+    success: boolean;
+    instance?: CADInstanceInfo;
+    activation?: any;
+    watchdog?: any;
+    error?: string;
+  }> {
+    return requestAPI("switch_cad_instance", options, 20000);
   },
   async getInstalledAutoCADVersions(): Promise<{
     success: boolean;
@@ -1051,6 +1156,8 @@ export const CADService = {
   async launchAutoCAD(versionId: string): Promise<{
     success: boolean;
     action: 'launched' | 'focused';
+    bridgeConnected?: boolean;
+    switchedInstance?: CADInstanceInfo;
     pid?: number;
     version: InstalledAutoCADVersion;
     error?: string;

@@ -24,6 +24,7 @@ import {
 } from '../../bridge';
 import BlockThumbnail from '../BlockThumbnail';
 import { useToast } from '../ToastContext';
+import { matchesWildcard } from '../../utils/wildcardMatch';
 
 export interface BlockDefinitionSummary {
   name: string;
@@ -147,19 +148,19 @@ const BlockReplacePanel: React.FC<BlockReplacePanelProps> = ({
   );
 
   const availableDrawingTargets = useMemo(() => {
-    const q = drawingFilter.trim().toLowerCase();
+    const q = drawingFilter.trim();
     return blocks.filter((b) => {
       if (b.isXRef || b.name.startsWith('*')) return false;
       if (sourceSet.has(b.name.toUpperCase())) return false;
-      if (q && !b.name.toLowerCase().includes(q)) return false;
+      if (q && !matchesWildcard(b.name, q)) return false;
       return true;
     });
   }, [blocks, drawingFilter, sourceSet]);
 
   const filteredExternalBlocks = useMemo(() => {
-    const q = externalFilter.trim().toLowerCase();
+    const q = externalFilter.trim();
     if (!q) return externalBlocks;
-    return externalBlocks.filter((b) => b.name.toLowerCase().includes(q));
+    return externalBlocks.filter((b) => matchesWildcard(b.name, q));
   }, [externalBlocks, externalFilter]);
 
   const selectedExternalInfo = useMemo(
@@ -670,7 +671,7 @@ const BlockReplacePanel: React.FC<BlockReplacePanelProps> = ({
               <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
-                placeholder="Rechercher un bloc dans le dessin..."
+                placeholder="Rechercher un bloc (n*, *n, *n*)..."
                 value={drawingFilter}
                 onChange={(e) => setDrawingFilter(e.target.value)}
                 className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2 pl-8 pr-8 text-[11px] font-bold text-slate-800 dark:text-slate-200 outline-none focus:border-indigo-500"
@@ -812,7 +813,7 @@ const BlockReplacePanel: React.FC<BlockReplacePanelProps> = ({
                   <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                   <input
                     type="text"
-                    placeholder="Filtrer les blocs du dessin source..."
+                    placeholder="Filtrer les blocs (n*, *n, *n*)..."
                     value={externalFilter}
                     onChange={(e) => setExternalFilter(e.target.value)}
                     className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-1.5 pl-8 pr-8 text-[10px] font-bold text-slate-800 dark:text-slate-200 outline-none focus:border-indigo-500"

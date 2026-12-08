@@ -298,7 +298,7 @@ const AdvancedSearch: React.FC<AdvancedSearchProps> = ({ activeFile, isConnected
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Tapez un texte, nom de bloc, tag ou valeur d’attribut, repère, cotation, tableau…"
+              placeholder="Texte, nom de bloc, attribut… (jokers acceptés : n*, *n, *n*)"
               className="w-full rounded-xl border border-slate-200 bg-slate-50 py-3 pl-11 pr-10 text-sm text-slate-900 placeholder-slate-400 outline-none transition-colors focus:border-emerald-500 focus:bg-white dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100 dark:focus:bg-slate-950"
             />
             {query && (
@@ -389,7 +389,7 @@ const AdvancedSearch: React.FC<AdvancedSearchProps> = ({ activeFile, isConnected
                 type="text"
                 value={layerFilter}
                 onChange={(e) => setLayerFilter(e.target.value)}
-                placeholder="Filtrer calque…"
+                placeholder="Calque (C-*, *ANNO*)…"
                 className="w-40 rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-7 text-xs text-slate-700 placeholder-slate-400 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
               />
               {layerFilter && (

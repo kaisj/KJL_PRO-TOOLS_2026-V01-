@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { CADService, CADHeartbeat } from '../../bridge';
 import { useToast } from '../ToastContext';
+import { matchesWildcard } from '../../utils/wildcardMatch';
 
 interface BlockCount {
   name: string;
@@ -129,7 +130,7 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   };
 
   const filteredData = useMemo(() => {
-    let result = data.filter(b => b.name.toLowerCase().includes(searchQuery.toLowerCase()));
+    let result = data.filter((b) => matchesWildcard(b.name, searchQuery));
     
     result.sort((a, b) => {
       const valA = settings.sortBy === 'name' ? a.name : a.count;
@@ -212,7 +213,7 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                   <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 group-focus-within:text-amber-500 transition-colors" />
                   <input 
                     type="text" 
-                    placeholder="Search results..." 
+                    placeholder="Rechercher (n*, *n, *n*)..." 
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
                     className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2 pl-9 pr-8 text-xs font-bold text-slate-600 dark:text-slate-300 outline-none focus:ring-1 focus:ring-amber-500/50"

@@ -53,6 +53,8 @@ export async function fetchInstalledAutoCADVersions(): Promise<{
 export async function launchInstalledAutoCAD(versionId: string): Promise<{
   success: boolean;
   action: 'launched' | 'focused';
+  bridgeConnected?: boolean;
+  switchedInstance?: import('../bridge.ts').CADInstanceInfo;
   pid?: number;
   version: InstalledAutoCADVersion;
   error?: string;

@@ -32,8 +32,12 @@ from cad_plugin_client import (
     CADPluginError,
     DEFAULT_CAD_PLUGIN_URL,
     call_cad_plugin,
+    discover_running_cad_instances,
     fetch_plugin_state,
+    get_active_plugin_port,
+    get_active_plugin_url,
     is_autocad_process_running,
+    set_active_plugin_url,
 )
 from preview_cache import PreviewCacheManager
 
@@ -605,6 +609,11 @@ WATCHDOG_STATE = {
     "active_layer": "",
     "selection_count": 0,
     "open_documents": [],
+    "active_plugin_port": get_active_plugin_port(),
+    "active_pid": 0,
+    "active_exe_path": "",
+    "autocad_version": "",
+    "cad_instances": [],
     "last_healthy_heartbeat": "",
     "error_log": "AutoCAD non encore vérifié.",
     "last_scanned_blocks": [],
@@ -615,6 +624,7 @@ WATCHDOG_STATE = {
 STATE_LOCK = threading.Lock()
 WATCHDOG_POLL_INTERVAL_SECONDS = 1.0
 WATCHDOG_FAILURE_GRACE_SECONDS = 10.0
+WATCHDOG_INSTANCES_REFRESH_SECONDS = 3.0
 WATCHDOG_STOP_EVENT = threading.Event()
 
 SCAN_LOCK = threading.Lock()
@@ -666,49 +676,96 @@ def definition_scan_status_payload():
         return state
 
 
+def _sync_watchdog_from_snapshot(snap: dict, instances: list[dict] | None = None):
+    timestamp = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+    active_port = int(snap.get("port") or get_active_plugin_port())
+    state_update = {
+        "connected": bool(snap.get("connected", True)),
+        "cad_state": str(snap.get("cad_state") or "ready"),
+        "is_saving": bool(snap.get("is_saving", False)),
+        "active_commands": list(snap.get("active_commands") or []),
+        "plugin_loaded": True,
+        "bridge_mode": "inprocess_dotnet",
+        "active_document": str(snap.get("active_document") or ""),
+        "document_path": str(snap.get("document_path") or ""),
+        "active_layer": str(snap.get("active_layer") or ""),
+        "selection_count": int(snap.get("selection_count") or 0),
+        "open_documents": list(snap.get("open_documents") or []),
+        "active_plugin_port": active_port,
+        "active_pid": int(snap.get("process_id") or 0),
+        "active_exe_path": str(snap.get("exe_path") or ""),
+        "autocad_version": str(snap.get("autocad_version") or ""),
+        "last_healthy_heartbeat": timestamp,
+        "error_log": "",
+    }
+    if instances is not None:
+        for item in instances:
+            item["is_selected"] = (int(item.get("port") or 0) == active_port)
+        state_update["cad_instances"] = instances
+    with STATE_LOCK:
+        WATCHDOG_STATE.update(state_update)
+
+
 def plugin_monitor_thread():
     """
     Polls the in-process .NET plugin's lock-free memory snapshot.
-    Never touches COM or AutoCAD's UI thread: clicks and AUTOSAVE never drop the bridge.
+    Periodically discovers all live AutoCAD instances across ports 5055..5070
+    and auto-switches if the active session closes while another session is open.
     """
     global WATCHDOG_STATE
     last_healthy_at = None
+    last_instances_scan_at = 0.0
+
     while not WATCHDOG_STOP_EVENT.is_set():
-        timestamp = datetime.now().strftime("%d/%m/%Y %H:%M:%S")
+        now_mono = time.monotonic()
+        discovered_instances = None
+        if now_mono - last_instances_scan_at >= WATCHDOG_INSTANCES_REFRESH_SECONDS:
+            try:
+                discovered_instances = discover_running_cad_instances(timeout=0.35)
+                last_instances_scan_at = now_mono
+            except Exception:
+                discovered_instances = None
+
         try:
             snap = fetch_plugin_state(timeout=2.0)
             last_healthy_at = time.monotonic()
-            state = {
-                "connected": bool(snap.get("connected", True)),
-                "cad_state": str(snap.get("cad_state") or "ready"),
-                "is_saving": bool(snap.get("is_saving", False)),
-                "active_commands": list(snap.get("active_commands") or []),
-                "plugin_loaded": True,
-                "bridge_mode": "inprocess_dotnet",
-                "active_document": str(snap.get("active_document") or ""),
-                "document_path": str(snap.get("document_path") or ""),
-                "active_layer": str(snap.get("active_layer") or ""),
-                "selection_count": int(snap.get("selection_count") or 0),
-                "open_documents": list(snap.get("open_documents") or []),
-                "last_healthy_heartbeat": timestamp,
-                "error_log": "",
-            }
-            with STATE_LOCK:
-                WATCHDOG_STATE.update(state)
+            _sync_watchdog_from_snapshot(snap, instances=discovered_instances)
         except Exception as err:
-            with STATE_LOCK:
-                within_grace = (
-                    last_healthy_at is not None
-                    and time.monotonic() - last_healthy_at < WATCHDOG_FAILURE_GRACE_SECONDS
-                )
-                if within_grace:
+            within_grace = (
+                last_healthy_at is not None
+                and time.monotonic() - last_healthy_at < WATCHDOG_FAILURE_GRACE_SECONDS
+            )
+            if within_grace:
+                with STATE_LOCK:
                     WATCHDOG_STATE.update({
                         "connected": True,
                         "cad_state": "busy",
                     })
-                else:
-                    acad_running = is_autocad_process_running()
-                    cad_state = "plugin_not_loaded" if acad_running else "offline"
+                    if discovered_instances is not None:
+                        WATCHDOG_STATE["cad_instances"] = discovered_instances
+            else:
+                # Active port unreachable: scan for another running AutoCAD bridge to fail over seamlessly
+                try:
+                    instances = discover_running_cad_instances(timeout=0.4)
+                    last_instances_scan_at = time.monotonic()
+                except Exception:
+                    instances = []
+
+                if instances:
+                    fallback = instances[0]
+                    set_active_plugin_url(fallback["port"])
+                    try:
+                        snap = fetch_plugin_state(timeout=2.0, base_url=fallback["url"])
+                        last_healthy_at = time.monotonic()
+                        _sync_watchdog_from_snapshot(snap, instances=instances)
+                        WATCHDOG_STOP_EVENT.wait(WATCHDOG_POLL_INTERVAL_SECONDS)
+                        continue
+                    except Exception:
+                        pass
+
+                acad_running = is_autocad_process_running()
+                cad_state = "plugin_not_loaded" if acad_running else "offline"
+                with STATE_LOCK:
                     WATCHDOG_STATE.update({
                         "connected": False,
                         "cad_state": cad_state,
@@ -720,6 +777,11 @@ def plugin_monitor_thread():
                         "active_layer": "",
                         "selection_count": 0,
                         "open_documents": [],
+                        "active_plugin_port": get_active_plugin_port(),
+                        "active_pid": 0,
+                        "active_exe_path": "",
+                        "autocad_version": "",
+                        "cad_instances": instances,
                         "error_log": str(err),
                     })
         WATCHDOG_STOP_EVENT.wait(WATCHDOG_POLL_INTERVAL_SECONDS)
@@ -2821,24 +2883,26 @@ def api_get_open_documents():
 
 @app.route('/api/activate_document', methods=['GET', 'POST'])
 def api_activate_document():
-    target = str(request.json.get("file", "") if request.json else "").strip()
+    req_data = request.json or {}
+    target = str(req_data.get("file", "")).strip()
     if not target:
         return api_error("Nom de dessin manquant.", 400)
+
+    target_port = req_data.get("port")
+    if target_port is not None:
+        try:
+            set_active_plugin_url(int(target_port))
+        except Exception:
+            pass
+
     res = cad_proxy("cad/activate_document", {"file": target}, error_prefix="Activation du dessin impossible")
     try:
+        instances = discover_running_cad_instances(timeout=0.35)
         snap = fetch_plugin_state(timeout=2.0)
-        with STATE_LOCK:
-            WATCHDOG_STATE.update({
-                "connected": bool(snap.get("connected", True)),
-                "cad_state": str(snap.get("cad_state") or "ready"),
-                "active_document": str(snap.get("active_document") or res.get("active_document") or ""),
-                "document_path": str(snap.get("document_path") or res.get("document_path") or ""),
-                "active_layer": str(snap.get("active_layer") or ""),
-                "selection_count": int(snap.get("selection_count") or 0),
-                "open_documents": list(snap.get("open_documents") or []),
-                "last_healthy_heartbeat": datetime.now().strftime("%d/%m/%Y %H:%M:%S"),
-                "error_log": "",
-            })
+        if not snap.get("active_document") and res.get("active_document"):
+            snap["active_document"] = res.get("active_document")
+            snap["document_path"] = res.get("document_path")
+        _sync_watchdog_from_snapshot(snap, instances=instances)
     except Exception:
         pass
     return jsonify(res)
@@ -4002,9 +4066,113 @@ def api_autocad_versions():
     })
 
 
+@app.route('/api/cad_instances', methods=['GET', 'POST'])
+def api_cad_instances():
+    """Discovers all running AutoCAD sessions whose KJLProToolsBridge HTTP server is responding."""
+    instances = discover_running_cad_instances(timeout=0.4)
+    active_port = get_active_plugin_port()
+    with STATE_LOCK:
+        WATCHDOG_STATE["cad_instances"] = instances
+    return jsonify({
+        "success": True,
+        "active_plugin_port": active_port,
+        "instances": instances,
+    })
+
+
+@app.route('/api/switch_cad_instance', methods=['POST'])
+def api_switch_cad_instance():
+    """Switches the active backend AutoCAD target by port, PID, or exePath, optionally opening a drawing and focusing AutoCAD."""
+    req_data = request.json or {}
+    raw_port = req_data.get("port")
+    raw_pid = req_data.get("pid")
+    raw_exe = str(req_data.get("exePath") or "").strip()
+    target_file = str(req_data.get("file") or "").strip()
+    should_focus = bool(req_data.get("focus", True))
+
+    instances = discover_running_cad_instances(timeout=0.45)
+    target = None
+
+    if raw_port is not None:
+        try:
+            want_port = int(raw_port)
+            target = next((inst for inst in instances if int(inst.get("port") or 0) == want_port), None)
+        except Exception:
+            target = None
+
+    if target is None and raw_pid is not None:
+        try:
+            want_pid = int(raw_pid)
+            target = next((inst for inst in instances if int(inst.get("pid") or 0) == want_pid), None)
+        except Exception:
+            target = None
+
+    if target is None and raw_exe:
+        norm_want = os.path.normcase(os.path.abspath(raw_exe))
+        target = next(
+            (
+                inst
+                for inst in instances
+                if inst.get("exe_path") and os.path.normcase(os.path.abspath(inst["exe_path"])) == norm_want
+            ),
+            None,
+        )
+
+    if target is None:
+        return api_error(
+            "Session AutoCAD cible introuvable sur le bridge local. Vérifiez que le plugin est chargé sur cette instance.",
+            404,
+        )
+
+    set_active_plugin_url(target["port"])
+
+    activation_result = None
+    if target_file:
+        try:
+            activation_result = call_cad_plugin(
+                "cad/activate_document",
+                {"file": target_file},
+                base_url=target["url"],
+            )
+        except CADPluginError as err:
+            return api_error(f"Activation du dessin impossible : {err}", err.status_code)
+
+    if should_focus:
+        focused = False
+        try:
+            call_cad_plugin("cad/focus_window", {"maximize": False}, timeout=3.0, base_url=target["url"])
+            focused = True
+        except Exception:
+            focused = False
+        if not focused and target.get("exe_path"):
+            _focus_running_autocad_exe(os.path.normcase(os.path.abspath(target["exe_path"])))
+
+    try:
+        instances = discover_running_cad_instances(timeout=0.4)
+        snap = fetch_plugin_state(timeout=2.0, base_url=target["url"])
+        _sync_watchdog_from_snapshot(snap, instances=instances)
+        updated_target = next((inst for inst in instances if inst["port"] == target["port"]), target)
+    except Exception:
+        updated_target = target
+
+    with STATE_LOCK:
+        watchdog_copy = dict(WATCHDOG_STATE)
+
+    cad_logger.info(
+        "BRIDGE",
+        f"Basculement vers {updated_target.get('label', 'AutoCAD')} (port {updated_target.get('port')}, PID {updated_target.get('pid')})",
+    )
+    return jsonify({
+        "success": True,
+        "instance": updated_target,
+        "activation": activation_result,
+        "watchdog": watchdog_copy,
+    })
+
+
 @app.route('/api/launch_autocad', methods=['POST'])
 def api_launch_autocad():
-    """Launches (or activates) an allowlisted AutoCAD version installed on this workstation."""
+    """Launches (or switches/activates) an allowlisted AutoCAD version installed on this workstation."""
     if platform.system() != "Windows":
         return api_error("Le lancement d'AutoCAD n'est disponible que sous Windows.", 400)
 
@@ -4021,11 +4189,43 @@ def api_launch_autocad():
     exe_path = target["exePath"]
     norm_exe = os.path.normcase(os.path.abspath(exe_path))
 
-    if _focus_running_autocad_exe(norm_exe):
-        cad_logger.info("LAUNCHER", f"AutoCAD déjà ouvert mis au premier plan : {target['name']}")
+    instances = discover_running_cad_instances(timeout=0.4)
+    matched_bridge = next(
+        (
+            inst
+            for inst in instances
+            if inst.get("exe_path") and os.path.normcase(os.path.abspath(inst["exe_path"])) == norm_exe
+        ),
+        None,
+    )
+
+    if matched_bridge:
+        set_active_plugin_url(matched_bridge["port"])
+        try:
+            call_cad_plugin("cad/focus_window", {"maximize": False}, timeout=3.0, base_url=matched_bridge["url"])
+        except Exception:
+            _focus_running_autocad_exe(norm_exe)
+        try:
+            snap = fetch_plugin_state(timeout=2.0, base_url=matched_bridge["url"])
+            instances = discover_running_cad_instances(timeout=0.4)
+            _sync_watchdog_from_snapshot(snap, instances=instances)
+        except Exception:
+            pass
+        cad_logger.info("LAUNCHER", f"Basculement vers session active : {target['name']} (port {matched_bridge['port']})")
         return jsonify({
             "success": True,
             "action": "focused",
+            "bridgeConnected": True,
+            "switchedInstance": matched_bridge,
+            "version": target,
+        })
+
+    if _focus_running_autocad_exe(norm_exe):
+        cad_logger.info("LAUNCHER", f"AutoCAD déjà ouvert mis au premier plan (bridge non détecté) : {target['name']}")
+        return jsonify({
+            "success": True,
+            "action": "focused",
+            "bridgeConnected": False,
             "version": target,
         })
 

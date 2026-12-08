@@ -3013,7 +3013,7 @@ public sealed class CadBlockOps
                 continue;
             if (btr.IsLayout || btr.IsFromExternalReference || btr.IsAnonymous || string.IsNullOrWhiteSpace(btr.Name) || btr.Name.StartsWith('*'))
                 continue;
-            if (!string.IsNullOrEmpty(filter) && !btr.Name.Contains(filter, StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrEmpty(filter) && !CadHelpers.MatchesWildcard(btr.Name, filter))
                 continue;
 
             int entCount = 0;

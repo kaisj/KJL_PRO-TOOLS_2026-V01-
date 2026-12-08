@@ -22,6 +22,8 @@ public sealed record BridgeSnapshot(
     bool is_saving,
     string autocad_version,
     int process_id,
+    int port,
+    string exe_path,
     long updated_at_ms
 );
 
@@ -44,12 +46,32 @@ public sealed class BridgeRuntime
     private readonly HashSet<string> _activeCommands = new(StringComparer.OrdinalIgnoreCase);
     private int _activeSaveCount;
     private long _lastIdleRefreshTick;
+    private int _activePort = PluginEntry.DefaultPort;
+    private readonly string _exePath = ResolveExePath();
     private volatile BridgeSnapshot _snapshot;
 
     public BridgeRuntime(Dispatcher uiDispatcher)
     {
         _uiDispatcher = uiDispatcher;
-        _snapshot = CreateEmptySnapshot("starting");
+        _snapshot = CreateEmptySnapshot("starting", _activePort, _exePath);
+    }
+
+    public void SetActivePort(int port)
+    {
+        if (port > 0)
+            _activePort = port;
+    }
+
+    private static string ResolveExePath()
+    {
+        try
+        {
+            return Process.GetCurrentProcess().MainModule?.FileName ?? "";
+        }
+        catch
+        {
+            return "";
+        }
     }
 
     public BridgeSnapshot GetSnapshot() => _snapshot;
@@ -417,6 +439,8 @@ public sealed class BridgeRuntime
                 is_saving: saving,
                 autocad_version: AcadApp.Version?.ToString() ?? "",
                 process_id: Environment.ProcessId,
+                port: _activePort,
+                exe_path: _exePath,
                 updated_at_ms: DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
             );
         }
@@ -426,7 +450,7 @@ public sealed class BridgeRuntime
         }
     }
 
-    private static BridgeSnapshot CreateEmptySnapshot(string state) => new(
+    private static BridgeSnapshot CreateEmptySnapshot(string state, int port, string exePath) => new(
         connected: true,
         cad_state: state,
         active_document: "",
@@ -438,6 +462,8 @@ public sealed class BridgeRuntime
         is_saving: false,
         autocad_version: AcadApp.Version?.ToString() ?? "",
         process_id: Environment.ProcessId,
+        port: port,
+        exe_path: exePath,
         updated_at_ms: DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
     );
 }

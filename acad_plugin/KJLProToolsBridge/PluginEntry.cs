@@ -14,6 +14,7 @@ namespace KJLProToolsBridge;
 public sealed class PluginEntry : IExtensionApplication
 {
     public const int DefaultPort = 5055;
+    public const int MaxPortScan = 16;
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = null,
@@ -37,7 +38,7 @@ public sealed class PluginEntry : IExtensionApplication
         try
         {
             var portStr = Environment.GetEnvironmentVariable("KJL_CAD_PLUGIN_PORT");
-            ActivePort = int.TryParse(portStr, out int p) && p > 0 ? p : DefaultPort;
+            int preferredPort = int.TryParse(portStr, out int p) && p > 0 ? p : DefaultPort;
 
             var dispatcher = Dispatcher.CurrentDispatcher;
             Runtime = new BridgeRuntime(dispatcher);
@@ -52,14 +53,50 @@ public sealed class PluginEntry : IExtensionApplication
             _takeoffOps.AttachEvents();
             _previewOps = new CadPreviewOps(Runtime);
 
-            _cts = new CancellationTokenSource();
-            _listener = new HttpListener();
-            _listener.Prefixes.Add($"http://127.0.0.1:{ActivePort}/");
-            _listener.Start();
+            var candidatePorts = new List<int> { preferredPort };
+            for (int offset = 0; offset < MaxPortScan; offset++)
+            {
+                int candidate = DefaultPort + offset;
+                if (!candidatePorts.Contains(candidate))
+                    candidatePorts.Add(candidate);
+            }
 
+            HttpListener? boundListener = null;
+            int boundPort = preferredPort;
+            System.Exception? lastBindError = null;
+
+            foreach (int candidatePort in candidatePorts)
+            {
+                var attempt = new HttpListener();
+                try
+                {
+                    attempt.Prefixes.Add($"http://127.0.0.1:{candidatePort}/");
+                    attempt.Start();
+                    boundListener = attempt;
+                    boundPort = candidatePort;
+                    break;
+                }
+                catch (System.Exception bindEx)
+                {
+                    lastBindError = bindEx;
+                    try { attempt.Close(); } catch { }
+                }
+            }
+
+            if (boundListener == null)
+            {
+                throw lastBindError ?? new InvalidOperationException("Aucun port disponible entre 5055 et 5070 pour KJLProToolsBridge.");
+            }
+
+            ActivePort = boundPort;
+            _listener = boundListener;
+            Runtime.SetActivePort(ActivePort);
+            Runtime.RefreshSnapshot();
+
+            _cts = new CancellationTokenSource();
             Task.Run(() => AcceptLoopAsync(_cts.Token));
 
-            WriteBannerToEditor($"[KJL Pro Bridge .NET] Serveur in-process démarré sur http://127.0.0.1:{ActivePort}/ (Zéro COM)");
+            WriteBannerToEditor($"[KJL Pro Bridge .NET] Serveur in-process démarré sur http://127.0.0.1:{ActivePort}/ (PID {Environment.ProcessId} — Zéro COM)");
         }
         catch (System.Exception ex)
         {
@@ -145,6 +182,7 @@ public sealed class PluginEntry : IExtensionApplication
             object result = path switch
             {
                 "/cad/activate_document" => await _docOps!.ActivateDocumentAsync(body),
+                "/cad/focus_window" => await _docOps!.FocusWindowAsync(body),
                 "/cad/get_styles" => await _docOps!.GetStylesAsync(body),
                 "/cad/fetch_mleader_styles" => await _docOps!.FetchMLeaderStylesAsync(),
                 "/cad/fetch_layers" => await _docOps!.FetchLayersAsync(),

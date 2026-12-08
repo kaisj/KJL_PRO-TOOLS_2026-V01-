@@ -27,6 +27,7 @@ import { aciHex } from '../../utils/blockHighlightColors';
 import { useToast } from '../ToastContext';
 import { readCachedJSON, writeCachedJSON } from '../../utils/localCache';
 import { workspaceStore } from '../../utils/workspaceStore';
+import { matchesWildcard } from '../../utils/wildcardMatch';
 import BlockThumbnail from '../BlockThumbnail';
 import { invalidateBlockPreviewMemory } from '../../utils/blockPreviewLoader';
 
@@ -303,18 +304,6 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
       window.removeEventListener('kjl-workspace-cleared', onWorkspaceCleared);
     };
   }, []);
-
-  const matchesWildcard = (text: string, pattern: string) => {
-    if (!pattern) return true;
-    if (!pattern.includes('*') && !pattern.includes('?')) {
-      return text.toLowerCase().includes(pattern.toLowerCase());
-    }
-    const regexPattern = pattern
-      .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-      .replace(/\*/g, '.*')
-      .replace(/\?/g, '.');
-    return new RegExp(`^${regexPattern}$`, 'i').test(text);
-  };
 
   const filteredAndSortedData = useMemo(() => {
     let result = [...data];

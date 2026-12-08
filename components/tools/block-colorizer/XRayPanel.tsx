@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { CADService } from '../../../bridge';
 import { useToast } from '../../ToastContext';
+import { matchesWildcard } from '../../../utils/wildcardMatch';
 import type { XRayNode, XRayResult } from './types';
 
 interface XRayPanelProps {
@@ -130,7 +131,7 @@ function collectExpandableIds(entry: TreeEntry, maxInitialDepth?: number): strin
 
 function filterTreeEntry(entry: TreeEntry, query: string): TreeEntry | null {
   if (!query) return entry;
-  const selfMatches = entry.node.name.toLowerCase().includes(query);
+  const selfMatches = matchesWildcard(entry.node.name, query);
   const matchingChildren = entry.children
     .map((child) => filterTreeEntry(child, query))
     .filter((child): child is TreeEntry => child !== null);

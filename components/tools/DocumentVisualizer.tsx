@@ -10,6 +10,7 @@ import {
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend } from 'recharts';
 import * as XLSX from 'xlsx';
 import { CADService, getDocumentDownloadUrl } from '../../bridge';
+import { hasWildcards, matchesWildcard } from '../../utils/wildcardMatch';
 
 interface DocumentVisualizerProps {
   fileName: string;
@@ -134,6 +135,19 @@ const DocumentVisualizer: React.FC<DocumentVisualizerProps> = ({
   const highlightText = (value: string, query: string) => {
     const term = query.trim();
     if (!term) return value;
+    if (hasWildcards(term) && !/\s/.test(term)) {
+      const tokens = value.split(/(\s+)/);
+      return tokens.map((token, index) => {
+        if (!token || /^\s+$/.test(token)) {
+          return <React.Fragment key={index}>{token}</React.Fragment>;
+        }
+        const cleaned = token.replace(/^[.,;:!?"'()[\]{}]+|[.,;:!?"'()[\]{}]+$/g, '');
+        const matched = matchesWildcard(token, term) || (cleaned && matchesWildcard(cleaned, term));
+        return matched
+          ? <mark key={index} className="bg-emerald-200 text-emerald-950 rounded px-0.5">{token}</mark>
+          : <React.Fragment key={index}>{token}</React.Fragment>;
+      });
+    }
     const parts = value.split(new RegExp(`(${term.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\$&')})`, 'gi'));
     return parts.map((part, index) =>
       part.toLowerCase() === term.toLowerCase()
@@ -146,10 +160,8 @@ const DocumentVisualizer: React.FC<DocumentVisualizerProps> = ({
   const filteredExcelRows = useMemo(() => {
     let rows = [...excelData];
     if (excelSearch.trim() !== '') {
-      rows = rows.filter(row => 
-        Object.values(row).some(val => 
-          String(val).toLowerCase().includes(excelSearch.toLowerCase())
-        )
+      rows = rows.filter((row) =>
+        Object.values(row).some((val) => matchesWildcard(String(val ?? ''), excelSearch))
       );
     }
     if (sortCol) {

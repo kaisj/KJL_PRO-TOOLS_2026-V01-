@@ -13,6 +13,7 @@ import { readCachedJSON, writeCachedJSON } from '../../utils/localCache';
 import { workspaceStore } from '../../utils/workspaceStore';
 import { useColorManager } from '../shared/ColorManagerContext';
 import RgbColorPicker from '../shared/RgbColorPicker';
+import { matchesWildcard } from '../../utils/wildcardMatch';
 
 // Generate the standard AutoCAD ACI palette (255 colors)
 const generateACI = () => {
@@ -198,7 +199,7 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
   }, [layers, cacheKeyLayers, activeFile, addToast]);
 
   const filteredAndSortedLayers = useMemo(() => {
-    let result = layers.filter(l => l.name.toLowerCase().includes(searchQuery.toLowerCase()));
+    let result = layers.filter((l) => matchesWildcard(l.name, searchQuery));
     if (sortConfig.order) {
       result.sort((a, b) => {
         const valA = a[sortConfig.key];
@@ -595,7 +596,7 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
           </div>
           <div className="relative group w-64">
              <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-             <input type="text" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="Filter name..." className="w-full bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2 pl-9 pr-8 text-xs font-bold text-slate-800 dark:text-slate-200 outline-none" />
+             <input type="text" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} placeholder="Filtrer nom (n*, *n, *n*)..." className="w-full bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2 pl-9 pr-8 text-xs font-bold text-slate-800 dark:text-slate-200 outline-none" />
              {searchQuery && (
                <button
                  type="button"

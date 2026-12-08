@@ -18,6 +18,7 @@ import AssetVisualizer from './AssetVisualizer';
 import DocumentVisualizer from './DocumentVisualizer';
 import BlockThumbnail from '../BlockThumbnail';
 import { useToast } from '../ToastContext';
+import { matchesWildcard, matchesAnyWildcard } from '../../utils/wildcardMatch';
 
 interface Asset {
   id: string;
@@ -703,7 +704,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       const allowedPaths = virtualCollections[activeCollectionName] || [];
       result = assets.filter((a) => assetMatchesCollection(a, allowedPaths));
     }
-    return result.filter((a) => a.name.toLowerCase().includes(searchQuery.toLowerCase()));
+    return result.filter((a) => matchesWildcard(a.name, searchQuery));
   }, [assets, searchQuery, activeCollectionName, virtualCollections]);
 
   // Filter Local Assets
@@ -728,11 +729,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       });
     }
 
-    return result.filter(
-      (a) =>
-        a.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        (a.relativeDir && a.relativeDir.toLowerCase().includes(searchQuery.toLowerCase()))
-    );
+    return result.filter((a) => matchesAnyWildcard([a.name, a.relativeDir], searchQuery));
   }, [localItems, searchQuery, localCategoryFilter, activeCollectionName, virtualCollections]);
 
   // Split selected group items for the duplicates view
@@ -1053,12 +1050,12 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
                   type="text"
                   placeholder={
                     activeTab === 'duplicates'
-                      ? 'Filtrer les doublons...'
+                      ? 'Filtrer les doublons (n*, *n, *n*)...'
                       : activeTab === 'trash'
-                        ? 'Rechercher dans la corbeille...'
+                        ? 'Rechercher dans la corbeille (n*, *n, *n*)...'
                         : activeTab === 'local'
-                          ? 'Rechercher dans le dossier et ses sous-dossiers...'
-                          : 'Filtrer les blocs CAO de la bibliothèque active...'
+                          ? 'Rechercher dans le dossier (n*, *n, *n*)...'
+                          : 'Filtrer les blocs CAO (n*, *n, *n*)...'
                   }
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}

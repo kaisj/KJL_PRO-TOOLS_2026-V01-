@@ -2,21 +2,40 @@
 """
 Client HTTP pour le plugin AutoCAD .NET in-process (KJLProToolsBridge).
 
-Remplace l'accès AutoCAD via win32com/pywin32 :
-- Zero appel COM out-of-process
-- Zero GetActiveObject / CoInitialize / RPC_E_CALL_REJECTED (-2147418111)
-- Le watchdog interroge uniquement le snapshot memoire du plugin (.NET)
+Supporte plusieurs instances / versions d'AutoCAD ouvertes simultanément :
+- Chaque instance AutoCAD lie dynamiquement un port libre (5055..5070)
+- L'interface découvre les instances actives et bascule d'une session à l'autre à chaud
+- Zéro appel COM out-of-process / zéro CoInitialize / zéro RPC_E_CALL_REJECTED
 """
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
 import platform
+import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 
-DEFAULT_CAD_PLUGIN_URL = os.environ.get("KJL_CAD_PLUGIN_URL") or (
-    f"http://127.0.0.1:{os.environ.get('KJL_CAD_PLUGIN_PORT', '5055')}"
-)
+DEFAULT_CAD_PLUGIN_PORT = int(os.environ.get("KJL_CAD_PLUGIN_PORT", "5055") or "5055")
+DEFAULT_CAD_PLUGIN_URL = os.environ.get("KJL_CAD_PLUGIN_URL") or f"http://127.0.0.1:{DEFAULT_CAD_PLUGIN_PORT}"
+CAD_PLUGIN_PORT_RANGE = range(5055, 5071)
+
+_ACTIVE_URL_LOCK = threading.Lock()
+_ACTIVE_CAD_PLUGIN_PORT = DEFAULT_CAD_PLUGIN_PORT
+_ACTIVE_CAD_PLUGIN_URL = DEFAULT_CAD_PLUGIN_URL
+
+_VERSION_YEAR_FALLBACK = {
+    "26.0": "2027",
+    "25.1": "2026",
+    "25.0": "2025",
+    "24.3": "2024",
+    "24.2": "2023",
+    "24.1": "2022",
+    "24.0": "2021",
+    "23.1": "2020",
+    "23.0": "2019",
+}
 
 
 class CADPluginError(RuntimeError):
@@ -27,8 +46,47 @@ class CADPluginError(RuntimeError):
         self.status_code = status_code
 
 
+def _extract_port_from_url(url: str, fallback: int = DEFAULT_CAD_PLUGIN_PORT) -> int:
+    try:
+        parsed = urllib.parse.urlparse(url)
+        if parsed.port:
+            return int(parsed.port)
+    except Exception:
+        pass
+    return fallback
+
+
+def get_active_plugin_url() -> str:
+    with _ACTIVE_URL_LOCK:
+        return _ACTIVE_CAD_PLUGIN_URL
+
+
+def get_active_plugin_port() -> int:
+    with _ACTIVE_URL_LOCK:
+        return _ACTIVE_CAD_PLUGIN_PORT
+
+
+def set_active_plugin_url(port_or_url: int | str) -> str:
+    global _ACTIVE_CAD_PLUGIN_URL, _ACTIVE_CAD_PLUGIN_PORT
+    with _ACTIVE_URL_LOCK:
+        if isinstance(port_or_url, int) or (isinstance(port_or_url, str) and port_or_url.strip().isdigit()):
+            port = int(port_or_url)
+            url = f"http://127.0.0.1:{port}"
+        else:
+            raw = str(port_or_url or "").strip().rstrip("/")
+            if not raw:
+                return _ACTIVE_CAD_PLUGIN_URL
+            if not raw.startswith(("http://", "https://")):
+                raw = f"http://{raw}"
+            port = _extract_port_from_url(raw, _ACTIVE_CAD_PLUGIN_PORT)
+            url = raw
+        _ACTIVE_CAD_PLUGIN_PORT = port
+        _ACTIVE_CAD_PLUGIN_URL = url
+        return _ACTIVE_CAD_PLUGIN_URL
+
+
 def is_autocad_process_running() -> bool:
-    """Vérifie sans COM si acad.exe est actif sous Windows."""
+    """Vérifie sans COM si acad.exe ou acadlt.exe est actif sous Windows."""
     if platform.system() != "Windows":
         return False
     try:
@@ -36,7 +94,7 @@ def is_autocad_process_running() -> bool:
 
         for proc in psutil.process_iter(["name"]):
             name = (proc.info.get("name") or "").lower()
-            if name == "acad.exe":
+            if name in ("acad.exe", "acadlt.exe"):
                 return True
         return False
     except Exception:
@@ -57,15 +115,90 @@ def is_autocad_process_running() -> bool:
         return False
 
 
+def _derive_instance_label(exe_path: str, acad_version: str) -> str:
+    norm = (exe_path or "").replace("\\", "/").strip("/")
+    parts = [p for p in norm.split("/") if p]
+    if len(parts) >= 2:
+        folder = parts[-2]
+        lower_folder = folder.lower()
+        if any(tok in lower_folder for tok in ("autocad", "civil", "autodesk", "map", "architecture")):
+            return folder
+
+    ver = (acad_version or "").strip()
+    major_minor = ".".join(ver.split(".")[:2]) if ver else ""
+    year = _VERSION_YEAR_FALLBACK.get(major_minor)
+    is_lt = norm.lower().endswith("/acadlt.exe")
+    if year:
+        return f"AutoCAD {'LT ' if is_lt else ''}{year}"
+    if ver:
+        return f"AutoCAD {'LT ' if is_lt else ''}({ver})"
+    return "AutoCAD"
+
+
+def _probe_port_state(port: int, timeout: float = 0.35) -> dict | None:
+    url = f"http://127.0.0.1:{port}/cad/state"
+    req = urllib.request.Request(url, headers={"Accept": "application/json"}, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8")
+            snap = json.loads(raw) if raw else None
+            if not isinstance(snap, dict):
+                return None
+            resolved_port = int(snap.get("port") or port)
+            exe_path = str(snap.get("exe_path") or "")
+            acad_ver = str(snap.get("autocad_version") or "")
+            return {
+                "port": resolved_port,
+                "url": f"http://127.0.0.1:{resolved_port}",
+                "pid": int(snap.get("process_id") or 0),
+                "exe_path": exe_path,
+                "autocad_version": acad_ver,
+                "label": _derive_instance_label(exe_path, acad_ver),
+                "cad_state": str(snap.get("cad_state") or "ready"),
+                "active_document": str(snap.get("active_document") or ""),
+                "document_path": str(snap.get("document_path") or ""),
+                "active_layer": str(snap.get("active_layer") or ""),
+                "selection_count": int(snap.get("selection_count") or 0),
+                "is_saving": bool(snap.get("is_saving", False)),
+                "active_commands": list(snap.get("active_commands") or []),
+                "open_documents": list(snap.get("open_documents") or []),
+                "is_selected": False,
+            }
+    except Exception:
+        return None
+
+
+def discover_running_cad_instances(timeout: float = 0.35) -> list[dict]:
+    """Scanne les ports locaux 5055..5070 pour lister toutes les sessions AutoCAD connectées au bridge."""
+    active_port = get_active_plugin_port()
+    ports = sorted({DEFAULT_CAD_PLUGIN_PORT, active_port, *CAD_PLUGIN_PORT_RANGE})
+    found: list[dict] = []
+
+    with ThreadPoolExecutor(max_workers=min(8, len(ports))) as executor:
+        futures = {executor.submit(_probe_port_state, port, timeout): port for port in ports}
+        for fut in as_completed(futures):
+            try:
+                item = fut.result()
+                if item:
+                    item["is_selected"] = (item["port"] == active_port)
+                    found.append(item)
+            except Exception:
+                continue
+
+    found.sort(key=lambda item: item["port"])
+    return found
+
+
 def call_cad_plugin(
     route: str,
     payload: dict | None = None,
     method: str = "POST",
     timeout: float = 120.0,
-    base_url: str = DEFAULT_CAD_PLUGIN_URL,
+    base_url: str | None = None,
 ):
-    """Envoie une requête JSON au plugin AutoCAD in-process."""
-    url = f"{base_url.rstrip('/')}/{route.lstrip('/')}"
+    """Envoie une requête JSON au plugin AutoCAD in-process actif (ou ciblé via base_url)."""
+    target_base = (base_url or get_active_plugin_url()).rstrip("/")
+    url = f"{target_base}/{route.lstrip('/')}"
     data = None
     headers = {"Accept": "application/json"}
     if method.upper() == "POST":
@@ -91,8 +224,8 @@ def call_cad_plugin(
         if is_autocad_process_running():
             raise CADPluginError(
                 "AutoCAD est ouvert mais le plugin in-process KJLProToolsBridge "
-                "n'est pas chargé (installez le .bundle ou exécutez NETLOAD sur "
-                "KJLProToolsBridge.dll).",
+                "n'est pas chargé sur ce port (déployez le plugin avec npm run deploy:plugin "
+                "ou basculez vers une session connectée).",
                 status_code=503,
             ) from err
         raise CADPluginError(
@@ -103,6 +236,6 @@ def call_cad_plugin(
         raise CADPluginError(f"Erreur de communication avec le plugin AutoCAD : {err}", status_code=503) from err
 
 
-def fetch_plugin_state(timeout: float = 2.0, base_url: str = DEFAULT_CAD_PLUGIN_URL) -> dict:
+def fetch_plugin_state(timeout: float = 2.0, base_url: str | None = None) -> dict:
     """Lit le snapshot temps réel (sans blocage) exposé par le plugin AutoCAD."""
     return call_cad_plugin("cad/state", method="GET", timeout=timeout, base_url=base_url)
