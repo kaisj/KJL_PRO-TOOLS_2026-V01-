@@ -478,6 +478,20 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     setSelectedBlockNames([]);
   };
 
+  const allFilteredSelected = filteredBlocks.length > 0 && filteredBlocks.every((b) => selectedBlockNameSet.has(b.name));
+  const someFilteredSelected = filteredBlocks.some((b) => selectedBlockNameSet.has(b.name));
+
+  const handleToggleSelectAllFiltered = () => {
+    if (allFilteredSelected) {
+      const filteredSet = new Set(filteredBlocks.map((b) => b.name));
+      setSelectedBlockNames((prev) => prev.filter((name) => !filteredSet.has(name)));
+    } else {
+      const merged = new Set(selectedBlockNames);
+      filteredBlocks.forEach((b) => merged.add(b.name));
+      setSelectedBlockNames(Array.from(merged));
+    }
+  };
+
   const handleSelectDynamicOnly = () => {
     setSelectedBlockNames(blocks.filter(b => b.type === 'Dynamic').map(b => b.name));
   };
@@ -1498,6 +1512,23 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                 </label>
               </Tooltip>
 
+              {/* Select all filtered blocks */}
+              <Tooltip content={allFilteredSelected ? 'Tout décocher (résultats filtrés)' : 'Tout sélectionner (résultats filtrés)'} position="bottom">
+                <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={allFilteredSelected}
+                    ref={(el) => { if (el) el.indeterminate = !allFilteredSelected && someFilteredSelected; }}
+                    onChange={handleToggleSelectAllFiltered}
+                    disabled={filteredBlocks.length === 0}
+                    className="accent-emerald-500"
+                  />
+                  <span className="text-[9px] font-black uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                    Tout sélectionner
+                  </span>
+                </label>
+              </Tooltip>
+
               {/* Layout Mode selectors */}
               <div className="flex bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-1">
                  <Tooltip content="Show blocks as high-density visual catalog cards" position="bottom">
@@ -1692,7 +1723,18 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                <table className="w-full text-left border-collapse">
                  <thead>
                    <tr className="bg-slate-50 dark:bg-slate-950/20 text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-widest">
-                     <th scope="col" className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 w-12 text-center">Sel</th>
+                     <th scope="col" className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 w-12 text-center">
+                       <input
+                         type="checkbox"
+                         checked={allFilteredSelected}
+                         ref={(el) => { if (el) el.indeterminate = !allFilteredSelected && someFilteredSelected; }}
+                         onChange={handleToggleSelectAllFiltered}
+                         disabled={filteredBlocks.length === 0}
+                         aria-label="Tout sélectionner les blocs filtrés"
+                         title="Tout sélectionner / décocher"
+                         className="accent-emerald-500 cursor-pointer"
+                       />
+                     </th>
                      {renderSortHeader('name', 'Block Name')}
                      {renderSortHeader('type', 'Type')}
                      {renderSortHeader('count', 'Instances Count', 'text-center')}
