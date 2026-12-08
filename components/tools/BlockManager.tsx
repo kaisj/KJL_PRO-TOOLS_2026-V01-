@@ -32,6 +32,16 @@ type BlockSortDirection = 'asc' | 'desc';
 
 const BLOCKS_PAGE_SIZE = 60;
 
+// Single-click zoom preference (persisted locally, independent from the CAD cache).
+const SINGLE_CLICK_ZOOM_STORAGE_KEY = 'kjl.blockManager.singleClickZoom';
+const readSingleClickZoomPreference = (): boolean => {
+  try {
+    return localStorage.getItem(SINGLE_CLICK_ZOOM_STORAGE_KEY) !== '0';
+  } catch {
+    return true;
+  }
+};
+
 interface BlockManagerProps {
   activeFile?: string;
 }
@@ -41,18 +51,24 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
   const [blocks, setBlocks] = useState<BlockDefinition[]>([]);
   const [loading, setLoading] = useState(false);
   const [isConnected, setIsConnected] = useState(CADHeartbeat.getState().connected);
+  const singleClickZoomTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     const unsubscribe = CADHeartbeat.subscribe((state) => setIsConnected(state.connected));
     return () => {
       unsubscribe();
       stopDefsProgressPolling();
+      if (singleClickZoomTimer.current) {
+        clearTimeout(singleClickZoomTimer.current);
+        singleClickZoomTimer.current = null;
+      }
     };
   }, []);
 
   const formatCoord = (value?: number) =>
     typeof value === 'number' && Number.isFinite(value) ? value.toFixed(2) : '—';
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
+  const [singleClickZoom, setSingleClickZoom] = useState<boolean>(readSingleClickZoomPreference);
   const [currentPage, setCurrentPage] = useState(0);
   const [searchQuery, setSearchQuery] = useState('');
   const [sortConfig, setSortConfig] = useState<{ key: BlockSortKey; direction: BlockSortDirection }>({
@@ -656,6 +672,64 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     }
     handleSelectBlockCard(name);
     setInstanceEditorBlock(name);
+  };
+
+  // Same spirit as Advanced Search: a click centres AutoCAD on the entity.
+  // A block definition can hold several insertions, so the first occurrence is used.
+  const zoomToFirstBlockInstance = async (name: string) => {
+    if (!activeFile || !isConnected) return;
+    try {
+      let handle: string | undefined;
+      if (blockDetails?.name === name) {
+        handle = blockDetails.instances?.[0]?.handle;
+      } else {
+        const details = await CADService.getBlockDetails(name, 1, activeFile);
+        handle = details?.success ? details.instances?.[0]?.handle : undefined;
+      }
+      if (!handle) return;
+      const res = await CADService.zoomEntity({
+        handle,
+        expectedDocument: activeFile,
+        bringToFront: true,
+      });
+      if (res?.success !== true) {
+        throw new Error(res?.error || 'Zoom AutoCAD refusé.');
+      }
+    } catch (e: any) {
+      addToast(`Zoom impossible : ${e?.message || String(e)}`, 'error');
+    }
+  };
+
+  const handleBlockCardClick = (name: string) => {
+    handleSelectBlockCard(name);
+    if (!singleClickZoom) return;
+    // Delay the zoom so a double-click (Occurrences) never zooms first.
+    if (singleClickZoomTimer.current) clearTimeout(singleClickZoomTimer.current);
+    singleClickZoomTimer.current = setTimeout(() => {
+      singleClickZoomTimer.current = null;
+      void zoomToFirstBlockInstance(name);
+    }, 230);
+  };
+
+  const handleBlockCardDoubleClick = (name: string) => {
+    if (singleClickZoomTimer.current) {
+      clearTimeout(singleClickZoomTimer.current);
+      singleClickZoomTimer.current = null;
+    }
+    handleOpenInstanceEditor(name);
+  };
+
+  const handleSingleClickZoomChange = (enabled: boolean) => {
+    setSingleClickZoom(enabled);
+    if (!enabled && singleClickZoomTimer.current) {
+      clearTimeout(singleClickZoomTimer.current);
+      singleClickZoomTimer.current = null;
+    }
+    try {
+      localStorage.setItem(SINGLE_CLICK_ZOOM_STORAGE_KEY, enabled ? '1' : '0');
+    } catch {
+      // Stockage indisponible : le réglage reste actif pour la session.
+    }
   };
 
   const handleInstanceUpdated = (instance: {
@@ -1384,9 +1458,9 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
       {/* Main Blocks Directory Content */}
       <div className="lg:col-span-8 flex flex-col bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-[2.5rem] shadow-2xl overflow-hidden">
         
-        {/* Search header with layout selections */}
-        <div className="p-6 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-4 bg-slate-50/50 dark:bg-slate-950/20">
-           <div className="relative flex-1 max-w-xl group">
+        {/* Search header: full-width search field, actions on the row below */}
+        <div className="p-6 border-b border-slate-100 dark:border-slate-800 flex flex-col gap-3 bg-slate-50/50 dark:bg-slate-950/20">
+           <div className="relative group w-full">
               <Search size={18} className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 group-focus-within:text-emerald-500 transition-colors" />
               <input 
                 type="text" 
@@ -1407,7 +1481,23 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
               )}
            </div>
            
-           <div className="flex items-center gap-3">
+           <div className="flex flex-wrap items-center gap-3">
+              {/* Single-click zoom toggle */}
+              <Tooltip content="Un simple clic centre AutoCAD sur la première occurrence du bloc" position="bottom">
+                <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={singleClickZoom}
+                    onChange={(e) => handleSingleClickZoomChange(e.target.checked)}
+                    className="accent-emerald-500"
+                  />
+                  <MousePointer2 size={13} className="text-emerald-500" />
+                  <span className="text-[9px] font-black uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                    Zoom clic simple
+                  </span>
+                </label>
+              </Tooltip>
+
               {/* Layout Mode selectors */}
               <div className="flex bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl p-1">
                  <Tooltip content="Show blocks as high-density visual catalog cards" position="bottom">
@@ -1559,9 +1649,9 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                   return (
                     <div 
                       key={i} 
-                      onClick={() => handleSelectBlockCard(block.name)} 
-                      onDoubleClick={() => handleOpenInstanceEditor(block.name)}
-                      title="Double-cliquer pour ouvrir les occurrences éditables"
+                      onClick={() => handleBlockCardClick(block.name)} 
+                      onDoubleClick={() => handleBlockCardDoubleClick(block.name)}
+                      title={singleClickZoom ? 'Clic : zoomer sur la première occurrence — double-clic : occurrences éditables' : 'Double-cliquer pour ouvrir les occurrences éditables'}
                       className={`bg-white dark:bg-slate-950 border rounded-[2rem] p-6 group transition-all flex flex-col shadow-md cursor-pointer relative overflow-hidden ${
                         isActive 
                           ? 'border-cyan-500 dark:border-cyan-500 ring-2 ring-cyan-500/20 bg-slate-50/50 dark:bg-slate-900/40 shadow-cyan-500/5' 
@@ -1619,7 +1709,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                      return (
                        <tr 
                          key={i} 
-                         onClick={() => handleSelectBlockCard(block.name)}
+                         onClick={() => handleBlockCardClick(block.name)}
                          className={`group cursor-pointer transition-all hover:bg-emerald-500/[0.02] ${
                            isActive 
                              ? 'bg-cyan-500/10 dark:bg-cyan-500/5 text-cyan-600 dark:text-cyan-400 border-l-4 border-l-cyan-500 font-semibold' 
@@ -1635,8 +1725,8 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                          </td>
                          <td
                            className="px-6 py-2.5 font-bold text-slate-900 dark:text-slate-100 group-hover:text-emerald-500 transition-colors uppercase"
-                           onDoubleClick={() => handleOpenInstanceEditor(block.name)}
-                           title="Double-cliquer pour modifier les occurrences de ce type"
+                           onDoubleClick={() => handleBlockCardDoubleClick(block.name)}
+                           title={singleClickZoom ? 'Clic : zoomer sur la première occurrence — double-clic : occurrences éditables' : 'Double-cliquer pour modifier les occurrences de ce type'}
                          >
                            <div className="flex items-center gap-3">
                              <div className="w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-1 shrink-0">
