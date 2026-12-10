@@ -1,13 +1,14 @@
 # Audit des modifications - Support AutoCAD 2015 & Civil 3D 2023
 
 ## Date : 2024-12-10
-## Commit : 645e5a9
+## Commit : 645e5a9 (importé) + f63590f (correction AutoCAD 2015)
 ## Auteur : kaisj
 
 ---
 
 ## Résumé des modifications
 
+### Import initial (commit 645e5a9)
 Ajout du support pour **AutoCAD 2015** et **Civil 3D / AutoCAD 2021-2024** via :
 
 1. **Nouveau fichier** : `NetFxCompat.cs` - Compatibilité .NET Framework 4.8
@@ -16,13 +17,25 @@ Ajout du support pour **AutoCAD 2015** et **Civil 3D / AutoCAD 2021-2024** via :
 4. **Refactorisation** : Remplacement des APIs .NET Core par wrappers `CadHelpers`
 5. **Nouveaux bundles** : `KJLProTools2015.bundle`, `KJLProTools2023.bundle`
 
+### Correction (commit f63590f)
+**AutoCAD 2015 abandonné** car incompatible avec .NET Framework 4.8 :
+
+- AutoCAD 2015 utilise **.NET Framework 4.5**
+- Notre code nécessite **.NET Framework 4.8** minimum (System.Text.Json, ValueTuple)
+- Impossible de compiler en net451 sans réécriture majeure du code
+
+**Modifications :**
+- Suppression de `KJLProTools2015.bundle`
+- Commentaire de la section AutoCAD 2015 dans `install_bundle.ps1`
+- Retour à 3 bundles supportés
+
 ---
 
 ## Versions supportées
 
 | Bundle | AutoCAD | Framework | Statut |
 |--------|---------|-----------|--------|
-| `KJLProTools2015.bundle` | AutoCAD 2015 (R20.0) | .NET Framework 4.8 | ✅ |
+| ~~`KJLProTools2015.bundle`~~ | ~~AutoCAD 2015 (R20.0)~~ | ~~.NET Framework 4.8~~ | ❌ **Non supporté** |
 | `KJLProTools2023.bundle` | Civil 3D / AutoCAD 2021-2024 (R24.0) | .NET Framework 4.8 | ✅ |
 | `KJLProTools2026.bundle` | AutoCAD 2025/2026 (R25.0) | .NET 8 | ✅ |
 | `KJLProTools2027.bundle` | AutoCAD 2027 (R26.0) | .NET 10 | ✅ |
@@ -134,10 +147,9 @@ Aucun point critique détecté.
 
 ### 🟡 Important
 
-1. **File d'attente AutoCAD 2015**
-   - Risque de race condition si plusieurs commandes simultanées
-   - Recommandation : Tester avec charge concurrentielle sur AutoCAD 2015
-   - Alternative : Limiter à une commande à la fois pour AutoCAD 2015
+1. **~~File d'attente AutoCAD 2015~~**
+   - ❌ **AutoCAD 2015 n'est plus supporté** (commit f63590f)
+   - Raison : Incompatibilité .NET Framework 4.5 vs 4.8
 
 2. **Warnings nullable reference types**
    - 13 warnings CS8602/CS8604 dans `net48` build
@@ -163,13 +175,6 @@ Aucun point critique détecté.
 
 ## Tests recommandés
 
-### AutoCAD 2015
-- [ ] Chargement du plugin au démarrage
-- [ ] Exécution de commandes basiques (lister calques, blocs)
-- [ ] Test de la file d'attente `_cmdContextQueue`
-- [ ] Test avec plusieurs documents ouverts
-- [ ] Test de timeout et erreurs
-
 ### Civil 3D 2023
 - [ ] Chargement du plugin au démarrage
 - [ ] Détection automatique par `main_interface.py`
@@ -187,29 +192,28 @@ Aucun point critique détecté.
 
 **Évaluation globale : 8/10**
 
-Les modifications sont **techniquement correctes** et bien implémentées pour supporter AutoCAD 2015 et Civil 3D 2023. La solution de compatibilité .NET Framework est appropriée.
+Les modifications sont **techniquement correctes** pour Civil 3D 2023 et versions plus récentes. **AutoCAD 2015 a été abandonné** car incompatible avec .NET Framework 4.8.
 
 **Points forts :**
 - ✅ Architecture propre avec wrappers `CadHelpers`
 - ✅ Script d'installation robuste
 - ✅ Détection automatique des versions AutoCAD
 - ✅ Token d'authentification préservé
-- ✅ Build réussi pour toutes les versions
+- ✅ Build réussi pour 3 bundles supportés
 
 **Points à améliorer :**
-- ⚠️ File d'attente AutoCAD 2015 nécessite tests approfondis
 - ⚠️ Warnings nullable à corriger progressivement
 - ⚠️ Documentation des différences de comportement
 
 **Recommandation :**
-Procéder avec prudence pour AutoCAD 2015 (tests exhaustifs requis). Civil 3D 2023 et versions plus récentes sont prêts pour production.
+Civil 3D 2023 et versions plus récentes sont prêts pour production. AutoCAD 2015 n'est pas supporté (nécessite .NET Framework 4.5, incompatible avec notre code).
 
 ---
 
 ## Prochaines étapes
 
-1. **Test AutoCAD 2015** : Vérifier la file d'attente et les commandes
+1. **~~Test AutoCAD 2015~~** : ❌ Non supporté
 2. **Test Civil 3D 2023** : Vérifier la détection et les opérations
 3. **Corriger warnings** : Améliorer la gestion des nulls
-4. **Documentation** : Mettre à jour le guide utilisateur pour les nouvelles versions
-5. **Monitoring** : Surveiller les performances sur AutoCAD 2015
+4. **Documentation** : Mettre à jour le guide utilisateur pour les versions supportées
+5. **Monitoring** : Surveiller les performances sur Civil 3D 2023
