@@ -380,7 +380,7 @@ public sealed class CadBlockLabelOps
                 _pendingSources[databaseKey] = pending;
             }
             pending.Add(handle);
-            _followDueTicks[databaseKey] = Environment.TickCount64 + 120;
+            _followDueTicks[databaseKey] = CadHelpers.GetTickCount64() + 120;
         }
     }
 
@@ -394,7 +394,7 @@ public sealed class CadBlockLabelOps
         {
             if (_followUpdateRunning)
                 return;
-            var now = Environment.TickCount64;
+            var now = CadHelpers.GetTickCount64();
             ready = _pendingSources
                 .Where(entry => _followDueTicks.TryGetValue(entry.Key, out var due) && due <= now)
                 .Select(entry => (databaseKey: entry.Key, sourceHandles: entry.Value.ToArray()))
@@ -689,8 +689,7 @@ public sealed class CadBlockLabelOps
 
     private static string GetGroupId(string blockName)
     {
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(blockName.Trim().ToUpperInvariant()));
-        return Convert.ToHexString(hash.AsSpan(0, 12));
+        return CadHelpers.Sha256Hex(Encoding.UTF8.GetBytes(blockName.Trim().ToUpperInvariant()), 24);
     }
 
     private static LabelConfig ParseConfig(JsonElement body, string blockName, LabelConfig? previous)
@@ -717,10 +716,10 @@ public sealed class CadBlockLabelOps
             throw new ApiException(400, "Le préfixe, suffixe ou séparateur est trop long.");
         if (config.StartIndex < 0 || config.Increment < 1 || config.Padding is < 1 or > 8)
             throw new ApiException(400, "Vérifiez l'index de départ, l'incrément et le remplissage numérique.");
-        if (!double.IsFinite(config.BaseHeight) || config.BaseHeight is < 0.01 or > 10000
-            || !double.IsFinite(config.Scale) || config.Scale is < 0.01 or > 100
-            || !double.IsFinite(config.RotationDegrees)
-            || !double.IsFinite(config.OffsetX) || !double.IsFinite(config.OffsetY) || !double.IsFinite(config.OffsetZ))
+        if (!CadHelpers.IsFinite(config.BaseHeight) || config.BaseHeight is < 0.01 or > 10000
+            || !CadHelpers.IsFinite(config.Scale) || config.Scale is < 0.01 or > 100
+            || !CadHelpers.IsFinite(config.RotationDegrees)
+            || !CadHelpers.IsFinite(config.OffsetX) || !CadHelpers.IsFinite(config.OffsetY) || !CadHelpers.IsFinite(config.OffsetZ))
         {
             throw new ApiException(400, "Les paramètres de taille, rotation ou position sont invalides.");
         }

@@ -63,7 +63,7 @@ public sealed class CadPreviewOps
 
     public Task<object> GetBlockPreviewsAsync(JsonElement body)
     {
-        int maxPrimitives = Math.Clamp(CadHelpers.GetInt(body, "maxPrimitives", 360), 60, 600);
+        int maxPrimitives = CadHelpers.Clamp(CadHelpers.GetInt(body, "maxPrimitives", 360), 60, 600);
         var requests = new List<(string name, string knownSig)>();
 
         if (body.ValueKind == JsonValueKind.Object && body.TryGetProperty("items", out var itemsEl) && itemsEl.ValueKind == JsonValueKind.Array)
@@ -274,7 +274,7 @@ public sealed class CadPreviewOps
     public Task<object> GetAssetPreviewAsync(JsonElement body)
     {
         var fullPath = CadHelpers.GetString(body, "fullPath").Trim();
-        int maxPrimitives = Math.Clamp(CadHelpers.GetInt(body, "maxPrimitives", 420), 60, 800);
+        int maxPrimitives = CadHelpers.Clamp(CadHelpers.GetInt(body, "maxPrimitives", 420), 60, 800);
 
         if (string.IsNullOrEmpty(fullPath) || !File.Exists(fullPath))
             throw new ApiException(404, $"Fichier CAO introuvable : {fullPath}");
@@ -652,7 +652,7 @@ public sealed class CadPreviewOps
             }
         }
 
-        if (!double.IsFinite(minX) || !double.IsFinite(maxX))
+        if (!CadHelpers.IsFinite(minX) || !CadHelpers.IsFinite(maxX))
         {
             return new SvgRenderResult { Svg = "", EntityCount = entityCount, PrimitiveCount = 0, Truncated = truncated };
         }
@@ -670,8 +670,8 @@ public sealed class CadPreviewOps
         double MapX(double x) => offsetX + (x - minX) * scale;
         double MapY(double y) => 100.0 - (offsetY + (y - minY) * scale);
 
-        double originX = Math.Clamp(MapX(0.0), -20.0, 120.0);
-        double originY = Math.Clamp(MapY(0.0), -20.0, 120.0);
+        double originX = CadHelpers.Clamp(MapX(0.0), -20.0, 120.0);
+        double originY = CadHelpers.Clamp(MapY(0.0), -20.0, 120.0);
 
         var inv = CultureInfo.InvariantCulture;
         var sb = new StringBuilder(1024);
@@ -746,7 +746,7 @@ public sealed class CadPreviewOps
         var pts = new List<Point2d>(segments + 1);
         double startParam = curve.StartParam;
         double endParam = curve.EndParam;
-        if (!double.IsFinite(startParam) || !double.IsFinite(endParam) || Math.Abs(endParam - startParam) < 1e-9)
+        if (!CadHelpers.IsFinite(startParam) || !CadHelpers.IsFinite(endParam) || Math.Abs(endParam - startParam) < 1e-9)
             return pts;
 
         int limit = closed ? segments : segments;

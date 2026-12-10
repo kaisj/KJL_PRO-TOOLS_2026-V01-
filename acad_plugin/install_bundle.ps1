@@ -25,7 +25,7 @@ function Find-AutoCADInstallation {
     param(
         [string[]]$CandidateDirs,
         [string[]]$RegistrySeriesPrefixes,
-        [int]$TargetFrameworkAcadMajor,
+        [int[]]$AllowedAcadMajors,
         [string]$ExplicitDir
     )
 
@@ -36,7 +36,7 @@ function Find-AutoCADInstallation {
             throw "accoremgd.dll introuvable dans le dossier -AutoCADDir fourni : $trimmed"
         }
         $major = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($accore).FileMajorPart
-        if (($major -eq 25 -or $major -eq 26) -and $major -ne $TargetFrameworkAcadMajor) {
+        if ($AllowedAcadMajors -and ($AllowedAcadMajors -notcontains $major)) {
             return $null
         }
         return $trimmed
@@ -113,10 +113,43 @@ function Copy-DirectoryContentsLiteral {
 
 $bundles = @(
     @{
+        Name = "KJLProTools2015.bundle"
+        Framework = "net48"
+        AcadVariant = "2015"
+        OutputSubdir = "acad2015"
+        RequiredSdkMajor = 6
+        AllowedAcadMajors = @(20)
+        Description = "AutoCAD 2015 (.NET Framework 4.8)"
+        RegistryPrefixes = @("R20.0", "R20.")
+        CandidateDirs = @(
+            (Join-Path $env:ProgramFiles "Autodesk\AutoCAD 2015")
+        )
+    },
+    @{
+        Name = "KJLProTools2023.bundle"
+        Framework = "net48"
+        AcadVariant = "2023"
+        OutputSubdir = "acad2023"
+        RequiredSdkMajor = 6
+        AllowedAcadMajors = @(24)
+        Description = "Civil 3D / AutoCAD 2021-2024 (.NET Framework 4.8)"
+        RegistryPrefixes = @("R24.2", "R24.")
+        CandidateDirs = @(
+            (Join-Path $env:ProgramFiles "Autodesk\AutoCAD 2023"),
+            (Join-Path $env:ProgramFiles "Autodesk\AutoCAD Civil 3D 2023"),
+            (Join-Path $env:ProgramFiles "Autodesk\Civil 3D 2023"),
+            (Join-Path $env:ProgramFiles "Autodesk\AutoCAD 2024"),
+            (Join-Path $env:ProgramFiles "Autodesk\AutoCAD 2022"),
+            (Join-Path $env:ProgramFiles "Autodesk\AutoCAD 2021")
+        )
+    },
+    @{
         Name = "KJLProTools2026.bundle"
         Framework = "net8.0-windows"
+        AcadVariant = ""
+        OutputSubdir = ""
         RequiredSdkMajor = 8
-        AcadFileMajor = 25
+        AllowedAcadMajors = @(25)
         Description = "AutoCAD 2025/2026 (.NET 8)"
         RegistryPrefixes = @("R25.")
         CandidateDirs = @(
@@ -127,8 +160,10 @@ $bundles = @(
     @{
         Name = "KJLProTools2027.bundle"
         Framework = "net10.0-windows"
+        AcadVariant = ""
+        OutputSubdir = ""
         RequiredSdkMajor = 10
-        AcadFileMajor = 26
+        AllowedAcadMajors = @(26)
         Description = "AutoCAD 2027 (.NET 10)"
         RegistryPrefixes = @("R26.")
         CandidateDirs = @(
@@ -145,9 +180,9 @@ $dotnetExe = if ($dotnetCmd) { $dotnetCmd.Source } else { $null }
 $sdkMajors = Get-InstalledDotNetMajors -DotNetExe $dotnetExe
 
 if (-not $BuildOnly) {
-    $runningAcad = Get-Process -Name "acad" -ErrorAction SilentlyContinue
+    $runningAcad = Get-Process -Name "acad", "acadlt" -ErrorAction SilentlyContinue
     if ($runningAcad) {
-        Write-Warning "AutoCAD est actuellement ouvert (PID: $($runningAcad.Id -join ', ')). Si une DLL est deja chargee, fermez AutoCAD puis relancez ce script."
+        Write-Warning "AutoCAD / Civil 3D est actuellement ouvert (PID: $($runningAcad.Id -join ', ')). Si une DLL est deja chargee, fermez AutoCAD puis relancez ce script."
     }
 }
 
@@ -157,7 +192,8 @@ $builtCount = 0
 foreach ($bundle in $bundles) {
     $sourceBundle = Join-Path $PluginRoot $bundle.Name
     $sourceContents = Join-Path $sourceBundle "Contents"
-    $buildOutput = Join-Path $BuildRoot $bundle.Framework
+    $subFolder = if ($bundle.OutputSubdir) { $bundle.OutputSubdir } else { $bundle.Framework }
+    $buildOutput = Join-Path $BuildRoot $subFolder
     $targetBundle = Join-Path $TargetRoot $bundle.Name
     $buildDll = Join-Path $buildOutput "KJLProToolsBridge.dll"
     $bundledDll = Join-Path $sourceContents "KJLProToolsBridge.dll"
@@ -165,26 +201,40 @@ foreach ($bundle in $bundles) {
     $detectedAcadDir = Find-AutoCADInstallation `
         -CandidateDirs $bundle.CandidateDirs `
         -RegistrySeriesPrefixes $bundle.RegistryPrefixes `
-        -TargetFrameworkAcadMajor $bundle.AcadFileMajor `
+        -AllowedAcadMajors $bundle.AllowedAcadMajors `
         -ExplicitDir $AutoCADDir
 
     if (-not $SkipBuild) {
         if ($detectedAcadDir -and $dotnetExe) {
             $hasSdk = ($sdkMajors -contains $bundle.RequiredSdkMajor) -or ($sdkMajors.Count -eq 0)
             if (-not $hasSdk -and $bundle.RequiredSdkMajor -lt 10) {
-                # Un SDK superieur (.NET 9/10) peut compiler net8.0-windows dans certains cas
+                # Un SDK superieur (.NET 8/9/10) peut compiler net48 / net8.0-windows
                 $hasSdk = ($sdkMajors | Where-Object { $_ -ge $bundle.RequiredSdkMajor }).Count -gt 0
             }
 
             if ($hasSdk) {
                 Write-Host "[BUILD] $($bundle.Description) via $detectedAcadDir ..." -ForegroundColor Yellow
-                & $dotnetExe build $ProjectFile -c $Configuration -f $bundle.Framework "-p:AutoCADDir=$detectedAcadDir" --nologo
+                $buildArgs = @(
+                    "build",
+                    $ProjectFile,
+                    "-c", $Configuration,
+                    "-f", $bundle.Framework,
+                    "-p:AutoCADDir=$detectedAcadDir",
+                    "--nologo"
+                )
+                if ($bundle.AcadVariant) {
+                    $buildArgs += "-p:AcadVariant=$($bundle.AcadVariant)"
+                }
+                if ($bundle.OutputSubdir) {
+                    $buildArgs += "-p:AcadOutputSubdir=$($bundle.OutputSubdir)"
+                }
+                & $dotnetExe @buildArgs
                 if ($LASTEXITCODE -ne 0) {
                     throw "Echec de compilation pour $($bundle.Description) ($($bundle.Framework))."
                 }
                 $builtCount++
             } else {
-                Write-Host "[INFO] SDK .NET $($bundle.RequiredSdkMajor) absent pour $($bundle.Description) ; utilisation des fichiers compiles si disponibles." -ForegroundColor DarkYellow
+                Write-Host "[INFO] SDK .NET $($bundle.RequiredSdkMajor)+ absent pour $($bundle.Description) ; utilisation des fichiers compiles si disponibles." -ForegroundColor DarkYellow
             }
         } elseif (-not $detectedAcadDir) {
             Write-Host "[INFO] $($bundle.Description) non detecte sur cette machine." -ForegroundColor DarkGray
@@ -202,20 +252,28 @@ foreach ($bundle in $bundles) {
 
     if ($hasBuildOutput) {
         New-Item -ItemType Directory -Force -Path $sourceContents | Out-Null
-        foreach ($file in @("KJLProToolsBridge.dll", "KJLProToolsBridge.deps.json", "KJLProToolsBridge.pdb")) {
-            $buildFile = Join-Path $buildOutput $file
-            if (Test-Path -LiteralPath $buildFile) {
-                Copy-Item -LiteralPath $buildFile -Destination (Join-Path $sourceContents $file) -Force
+        Get-ChildItem -LiteralPath $sourceContents -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Extension -in @(".dll", ".pdb", ".json") } |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+        Get-ChildItem -LiteralPath $buildOutput -File |
+            Where-Object { $_.Extension -in @(".dll", ".pdb") -or $_.Name -eq "KJLProToolsBridge.deps.json" } |
+            ForEach-Object {
+                Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $sourceContents $_.Name) -Force
             }
-        }
     } elseif ($hasBundledOutput -and ($SkipBuild -or -not $dotnetExe -or $detectedAcadDir)) {
-        Write-Warning "Sortie '$Configuration\$($bundle.Framework)' absente ; copie du DLL precompile present dans $($bundle.Name)\Contents."
+        Write-Warning "Sortie '$Configuration\$subFolder' absente ; copie du DLL precompile present dans $($bundle.Name)\Contents."
     } else {
         continue
     }
 
     try {
         New-Item -ItemType Directory -Force -Path $TargetRoot | Out-Null
+        $targetContents = Join-Path $targetBundle "Contents"
+        if (Test-Path -LiteralPath $targetContents) {
+            Get-ChildItem -LiteralPath $targetContents -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Extension -in @(".dll", ".pdb", ".json") } |
+                Remove-Item -Force -ErrorAction SilentlyContinue
+        }
         Copy-DirectoryContentsLiteral -SourceDir $sourceBundle -DestinationDir $targetBundle
         Write-Host "[OK] $($bundle.Description) installe dans : $targetBundle" -ForegroundColor Green
         $installedCount++

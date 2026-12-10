@@ -40,6 +40,9 @@ public sealed class BridgeRuntime
 {
     private readonly Dispatcher _uiDispatcher;
     private readonly ConcurrentQueue<Action> _idleQueue = new();
+#if ACAD2015
+    private readonly ConcurrentQueue<Action<Document>> _cmdContextQueue = new();
+#endif
     private readonly HashSet<IntPtr> _hookedDocs = new();
     private readonly HashSet<IntPtr> _hookedDbs = new();
     private readonly object _eventLock = new();
@@ -139,12 +142,12 @@ public sealed class BridgeRuntime
     public Task<T> InvokeOnCadThreadAsync<T>(Func<Document, T> work, bool requireDocument = true, int timeoutMs = 60000)
     {
         var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var deadline = Environment.TickCount64 + timeoutMs;
+        var deadline = CadHelpers.GetTickCount64() + timeoutMs;
 
         void TryExecute()
         {
             if (tcs.Task.IsCompleted) return;
-            if (Environment.TickCount64 > deadline)
+            if (CadHelpers.GetTickCount64() > deadline)
             {
                 tcs.TrySetException(new ApiException(504, "Délai d'attente dépassé : AutoCAD est occupé par une opération longue."));
                 return;
@@ -220,6 +223,31 @@ public sealed class BridgeRuntime
             throw new ApiException(503, "Aucun dessin AutoCAD actif.");
         }
 
+#if ACAD2015
+        _cmdContextQueue.Enqueue(activeDoc =>
+        {
+            try
+            {
+                if (bringToFront)
+                    CadHelpers.BringAutoCADToFrontMaximized();
+                var result = work(activeDoc);
+                tcs.TrySetResult(result);
+                RefreshSnapshot();
+            }
+            catch (Exception ex)
+            {
+                tcs.TrySetException(ex);
+            }
+        });
+
+        await InvokeOnCadThreadAsync(d =>
+        {
+            d.SendStringToExecute("_.KJL_EXEC_CMD ", true, false, false);
+            return true;
+        }, requireDocument: true, timeoutMs: 10000);
+
+        return await tcs.Task;
+#else
         await AcadApp.DocumentManager.ExecuteInCommandContextAsync(
             _ =>
             {
@@ -241,7 +269,20 @@ public sealed class BridgeRuntime
             null);
 
         return await tcs.Task;
+#endif
     }
+
+#if ACAD2015
+    public void DrainCommandContextQueue()
+    {
+        var active = AcadApp.DocumentManager.MdiActiveDocument;
+        if (active == null) return;
+        while (_cmdContextQueue.TryDequeue(out var action))
+        {
+            action(active);
+        }
+    }
+#endif
 
     private void ScheduleRetry(Action action, int delayMs)
     {
@@ -291,7 +332,7 @@ public sealed class BridgeRuntime
             try { pending(); } catch { /* handled inside TryExecute */ }
         }
 
-        var now = Environment.TickCount64;
+        var now = CadHelpers.GetTickCount64();
         if (now - _lastIdleRefreshTick >= 800)
         {
             _lastIdleRefreshTick = now;
@@ -438,7 +479,7 @@ public sealed class BridgeRuntime
                 active_commands: cmds,
                 is_saving: saving,
                 autocad_version: AcadApp.Version?.ToString() ?? "",
-                process_id: Environment.ProcessId,
+                process_id: CadHelpers.CurrentProcessId,
                 port: _activePort,
                 exe_path: _exePath,
                 updated_at_ms: DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
@@ -461,7 +502,7 @@ public sealed class BridgeRuntime
         active_commands: new List<string>(),
         is_saving: false,
         autocad_version: AcadApp.Version?.ToString() ?? "",
-        process_id: Environment.ProcessId,
+        process_id: CadHelpers.CurrentProcessId,
         port: port,
         exe_path: exePath,
         updated_at_ms: DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()

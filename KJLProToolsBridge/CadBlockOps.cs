@@ -472,7 +472,7 @@ public sealed class CadBlockOps
         var name = CadHelpers.GetString(body, "name").Trim();
         if (string.IsNullOrEmpty(name))
             throw new ApiException(400, "Nom de bloc manquant.");
-        int maxInstances = Math.Clamp(CadHelpers.GetInt(body, "maxInstances", 5000), 1, 20000);
+        int maxInstances = CadHelpers.Clamp(CadHelpers.GetInt(body, "maxInstances", 5000), 1, 20000);
         string expectedDocument = CadHelpers.GetString(body, "expectedDocument").Trim();
 
         return _runtime.InvokeOnCadThreadAsync<object>(doc =>
@@ -1266,7 +1266,7 @@ public sealed class CadBlockOps
         var sortMode = CadHelpers.GetString(body, "sortMode", "selection").Trim().ToLowerInvariant();
         if (string.IsNullOrEmpty(sortMode)) sortMode = "selection";
         var rowTolerance = CadHelpers.GetDouble(body, "rowTolerance", 0.5);
-        if (!double.IsFinite(rowTolerance) || rowTolerance < 0)
+        if (!CadHelpers.IsFinite(rowTolerance) || rowTolerance < 0)
             rowTolerance = 0.5;
         var polylineHandle = CadHelpers.GetString(body, "polylineHandle").Trim();
         var reverseOrder = CadHelpers.GetBool(body, "reverseOrder", false);
@@ -1833,7 +1833,7 @@ public sealed class CadBlockOps
     private static double GetRequiredFiniteDouble(JsonElement body, string key)
     {
         var value = CadHelpers.GetDouble(body, key, double.NaN);
-        if (!double.IsFinite(value))
+        if (!CadHelpers.IsFinite(value))
             throw new ApiException(400, $"La valeur « {key} » doit être un nombre fini.");
         return value;
     }
@@ -1847,7 +1847,7 @@ public sealed class CadBlockOps
         if (element.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(element.GetString()))
             return null;
         var value = CadHelpers.GetDouble(body, key, double.NaN);
-        if (!double.IsFinite(value))
+        if (!CadHelpers.IsFinite(value))
             throw new ApiException(400, $"La valeur « {key} » doit être un nombre fini.");
         return value;
     }
@@ -2060,7 +2060,7 @@ public sealed class CadBlockOps
             || string.Equals(unitsType, "Distance", StringComparison.OrdinalIgnoreCase)
             || string.Equals(unitsType, "Area", StringComparison.OrdinalIgnoreCase))
         {
-            if (!double.TryParse(incomingText.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var num) || !double.IsFinite(num))
+            if (!double.TryParse(incomingText.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var num) || !CadHelpers.IsFinite(num))
                 throw new ApiException(400, $"La valeur de « {prop.PropertyName} » doit être un nombre valide.");
             if (isAngular)
                 num = num * Math.PI / 180.0;
@@ -2141,10 +2141,10 @@ public sealed class CadBlockOps
                 var rows = new List<List<(string handle, BlockReference br, double x, double y, double curveDist)>>();
                 foreach (var item in byY)
                 {
-                    if (rows.Count == 0 || Math.Abs(rows[^1][0].y - item.y) > tolerance)
+                    if (rows.Count == 0 || Math.Abs(rows[rows.Count - 1][0].y - item.y) > tolerance)
                         rows.Add(new List<(string, BlockReference, double, double, double)> { item });
                     else
-                        rows[^1].Add(item);
+                        rows[rows.Count - 1].Add(item);
                 }
                 for (int r = 0; r < rows.Count; r++)
                 {
@@ -2166,10 +2166,10 @@ public sealed class CadBlockOps
                 var cols = new List<List<(string handle, BlockReference br, double x, double y, double curveDist)>>();
                 foreach (var item in byX)
                 {
-                    if (cols.Count == 0 || Math.Abs(cols[^1][0].x - item.x) > tolerance)
+                    if (cols.Count == 0 || Math.Abs(cols[cols.Count - 1][0].x - item.x) > tolerance)
                         cols.Add(new List<(string, BlockReference, double, double, double)> { item });
                     else
-                        cols[^1].Add(item);
+                        cols[cols.Count - 1].Add(item);
                 }
                 for (int c = 0; c < cols.Count; c++)
                 {
@@ -2224,7 +2224,7 @@ public sealed class CadBlockOps
         if (wanted.Count == 0)
             throw new ApiException(400, "Sélectionnez au moins un bloc à surligner.");
 
-        int maxFrames = Math.Clamp(CadHelpers.GetInt(body, "maxFrames", 2000), 1, 10000);
+        int maxFrames = CadHelpers.Clamp(CadHelpers.GetInt(body, "maxFrames", 2000), 1, 10000);
         double paddingPercent = CadHelpers.GetDouble(body, "paddingPercent", 5.0);
         int transparency = CadHelpers.GetInt(body, "transparency", 65);
         if (paddingPercent is < 0 or > 25)
@@ -2320,7 +2320,7 @@ public sealed class CadBlockOps
             if (matching.Count == 0)
                 throw new ApiException(404, "Aucune occurrence correspondant aux types choisis n'a été trouvée dans le dessin actif.");
 
-            byte alpha = (byte)Math.Clamp((int)Math.Round((100 - transparency) * 2.55), 0, 255);
+            byte alpha = (byte)CadHelpers.Clamp((int)Math.Round((100 - transparency) * 2.55), 0, 255);
             int fallbackFrames = 0;
 
             foreach (var (name, layoutId, bounds) in matching)
@@ -2445,8 +2445,8 @@ public sealed class CadBlockOps
             var minY = extents.MinPoint.Y;
             var maxX = extents.MaxPoint.X;
             var maxY = extents.MaxPoint.Y;
-            if (double.IsFinite(minX) && double.IsFinite(minY)
-                && double.IsFinite(maxX) && double.IsFinite(maxY)
+            if (CadHelpers.IsFinite(minX) && CadHelpers.IsFinite(minY)
+                && CadHelpers.IsFinite(maxX) && CadHelpers.IsFinite(maxY)
                 && maxX >= minX && maxY >= minY)
             {
                 return (minX, minY, maxX, maxY, false, null);
@@ -2626,7 +2626,7 @@ public sealed class CadBlockOps
         bool purgeEmpty = CadHelpers.GetBool(body, "purgeEmpty", true);
         bool ignoreLayer = CadHelpers.GetBool(body, "ignoreLayer", false);
         bool ignoreColor = CadHelpers.GetBool(body, "ignoreColor", false);
-        double tolerance = Math.Clamp(CadHelpers.GetDouble(body, "tolerance", 0.001), 1e-6, 100.0);
+        double tolerance = CadHelpers.Clamp(CadHelpers.GetDouble(body, "tolerance", 0.001), 1e-6, 100.0);
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
         bool auditRan = false;
@@ -3441,7 +3441,7 @@ public sealed class CadBlockOps
             throw new ApiException(400, "Veuillez indiquer un dessin ouvert ou un fichier DWG/DXF à inspecter.");
 
         bool includePreviews = CadHelpers.GetBool(body, "includePreviews", true);
-        int maxPreviewCount = Math.Clamp(CadHelpers.GetInt(body, "maxPreviewCount", 60), 0, 120);
+        int maxPreviewCount = CadHelpers.Clamp(CadHelpers.GetInt(body, "maxPreviewCount", 60), 0, 120);
         string filter = CadHelpers.GetString(body, "filter").Trim();
 
         // Check lock-free snapshot first: if it's a closed file on disk, read off-thread without touching CAD UI.

@@ -70,7 +70,7 @@ public sealed class CadDocumentOps
             return new
             {
                 success = true,
-                pid = Environment.ProcessId,
+                pid = CadHelpers.CurrentProcessId,
                 port = PluginEntry.ActivePort
             };
         }, requireDocument: false);
@@ -243,7 +243,7 @@ public sealed class CadDocumentOps
                 if (layDef.TryGetProperty("color", out _))
                 {
                     int colorIdx = CadHelpers.GetInt(layDef, "color", 7);
-                    ltr.Color = Color.FromColorIndex(ColorMethod.ByAci, (short)Math.Clamp(colorIdx, 1, 255));
+                    ltr.Color = Color.FromColorIndex(ColorMethod.ByAci, (short)CadHelpers.Clamp(colorIdx, 1, 255));
                 }
 
                 var ltype = CadHelpers.GetString(layDef, "linetype");
@@ -595,8 +595,8 @@ public sealed class CadDocumentOps
             double y = CadHelpers.GetDouble(pt, "y", double.NaN);
             double z = CadHelpers.GetDouble(pt, "z", 0.0);
             double bulge = CadHelpers.GetDouble(pt, "bulge", 0.0);
-            if (double.IsFinite(x) && double.IsFinite(y))
-                vertices.Add((x, y, double.IsFinite(z) ? z : 0.0, double.IsFinite(bulge) ? bulge : 0.0));
+            if (CadHelpers.IsFinite(x) && CadHelpers.IsFinite(y))
+                vertices.Add((x, y, CadHelpers.IsFinite(z) ? z : 0.0, CadHelpers.IsFinite(bulge) ? bulge : 0.0));
         }
 
         if (vertices.Count < 2)
@@ -722,7 +722,7 @@ public sealed class CadDocumentOps
             try
             {
                 trueLength = Math.Abs(curve.GetDistanceAtParameter(curve.EndParam) - curve.GetDistanceAtParameter(curve.StartParam));
-                if (!double.IsFinite(trueLength)) trueLength = 0.0;
+                if (!CadHelpers.IsFinite(trueLength)) trueLength = 0.0;
             }
             catch
             {
@@ -734,7 +734,7 @@ public sealed class CadDocumentOps
                 try
                 {
                     trueArea = Math.Abs(curve.Area);
-                    if (!double.IsFinite(trueArea)) trueArea = 0.0;
+                    if (!CadHelpers.IsFinite(trueArea)) trueArea = 0.0;
                 }
                 catch
                 {
@@ -938,7 +938,7 @@ public sealed class CadDocumentOps
                 sigBuilder.Append('#').Append(sp.X.ToString("F4", inv)).Append(',').Append(sp.Y.ToString("F4", inv));
             }
         }
-        var sigHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sigBuilder.ToString())))[..24];
+        var sigHash = CadHelpers.Sha256Hex(Encoding.UTF8.GetBytes(sigBuilder.ToString()), 24);
 
         return new PolylineSnapshot(
             handle,
@@ -985,7 +985,7 @@ public sealed class CadDocumentOps
                 double cy = (p1.Y + p2.Y) * 0.5 + d * ny;
                 double a1 = Math.Atan2(p1.Y - cy, p1.X - cx);
                 double arcLen = r * Math.Abs(theta);
-                int steps = Math.Clamp((int)Math.Ceiling(Math.Abs(theta) / (Math.PI / 24.0)), 8, 48);
+                int steps = CadHelpers.Clamp((int)Math.Ceiling(Math.Abs(theta) / (Math.PI / 24.0)), 8, 48);
 
                 for (int s = 1; s <= steps; s++)
                 {
@@ -1016,10 +1016,10 @@ public sealed class CadDocumentOps
             pts.Add(new SampledCurvePoint(curve.StartPoint.X, curve.StartPoint.Y, curve.StartPoint.Z, 0.0));
             return pts;
         }
-        int n = Math.Clamp(segments, 8, 120);
+        int n = CadHelpers.Clamp(segments, 8, 120);
         for (int i = 0; i <= n; i++)
         {
-            double dist = Math.Clamp(totalLength * i / n, 0.0, totalLength);
+            double dist = CadHelpers.Clamp(totalLength * i / n, 0.0, totalLength);
             try
             {
                 var p = curve.GetPointAtDist(dist);
@@ -1784,7 +1784,7 @@ public sealed class CadDocumentOps
                 for (int i = 0; i < indices.Count - 1; i++)
                     edges.Add(new[] { indices[i], indices[i + 1] });
                 if (closed && indices.Count > 2)
-                    edges.Add(new[] { indices[^1], indices[0] });
+                    edges.Add(new[] { indices[indices.Count - 1], indices[0] });
             }
             else if (ent is Line line)
             {
@@ -1809,7 +1809,7 @@ public sealed class CadDocumentOps
                 for (int s = 0; s < ring.Count - 1; s++)
                     edges.Add(new[] { ring[s], ring[s + 1] });
                 if (ring.Count > 2)
-                    edges.Add(new[] { ring[^1], ring[0] });
+                    edges.Add(new[] { ring[ring.Count - 1], ring[0] });
             }
             else if (ent is Arc arc)
             {
@@ -2015,10 +2015,10 @@ public sealed class CadDocumentOps
         string title = CadHelpers.GetString(body, "title", "TABLEAU D'IMPLANTATION").Trim();
         if (string.IsNullOrEmpty(title)) title = "TABLEAU D'IMPLANTATION";
         string prefix = CadHelpers.GetString(body, "prefix", "PT-");
-        int precision = Math.Clamp(CadHelpers.GetInt(body, "precision", 3), 0, 6);
+        int precision = CadHelpers.Clamp(CadHelpers.GetInt(body, "precision", 3), 0, 6);
         string layerName = CadHelpers.GetString(body, "layer", "KJL_IMPLANTATION").Trim();
         if (string.IsNullOrEmpty(layerName)) layerName = "KJL_IMPLANTATION";
-        double textHeight = Math.Clamp(CadHelpers.GetDouble(body, "textHeight", 2.5), 0.1, 1000.0);
+        double textHeight = CadHelpers.Clamp(CadHelpers.GetDouble(body, "textHeight", 2.5), 0.1, 1000.0);
         bool includeSegmentInfo = CadHelpers.GetBool(body, "includeSegmentInfo", true);
         bool interactivePlacement = CadHelpers.GetBool(body, "interactivePlacement", true);
         bool isClosed = CadHelpers.GetBool(body, "isClosed", false);
@@ -2051,10 +2051,10 @@ public sealed class CadDocumentOps
 
             if (totalLength <= 0.0 && rows.Count > 1)
             {
-                totalLength = rows[^1].Dist;
+                totalLength = rows[rows.Count - 1].Dist;
                 if (isClosed)
                 {
-                    var pLast = rows[^1];
+                    var pLast = rows[rows.Count - 1];
                     var pFirst = rows[0];
                     totalLength += Hypot2D(pFirst.X - pLast.X, pFirst.Y - pLast.Y);
                 }
@@ -2226,7 +2226,7 @@ public sealed class CadDocumentOps
             mode = "fixed_step";
 
         double step = CadHelpers.GetDouble(body, "step", 5.0);
-        int count = Math.Clamp(CadHelpers.GetInt(body, "count", 10), 1, 5000);
+        int count = CadHelpers.Clamp(CadHelpers.GetInt(body, "count", 10), 1, 5000);
         double startOffset = Math.Max(0.0, CadHelpers.GetDouble(body, "startOffset", 0.0));
         double endMargin = Math.Max(0.0, CadHelpers.GetDouble(body, "endMargin", 0.0));
         bool includeStart = CadHelpers.GetBool(body, "includeStart", true);
@@ -2238,14 +2238,14 @@ public sealed class CadDocumentOps
         bool dryRun = CadHelpers.GetBool(body, "dryRun", false);
         string blockName = CadHelpers.GetString(body, "blockName", "PT").Trim().ToUpperInvariant();
         double blockScale = CadHelpers.GetDouble(body, "scale", 1.0);
-        if (!double.IsFinite(blockScale) || blockScale <= 0) blockScale = 1.0;
+        if (!CadHelpers.IsFinite(blockScale) || blockScale <= 0) blockScale = 1.0;
         string layerName = CadHelpers.GetString(body, "layer", "KJL_CALEPINAGE").Trim();
         if (string.IsNullOrEmpty(layerName)) layerName = "KJL_CALEPINAGE";
         bool autoCreateBlock = CadHelpers.GetBool(body, "autoCreateBlock", true);
         bool autoNumber = CadHelpers.GetBool(body, "autoNumber", true);
         string attrTag = CadHelpers.GetString(body, "attrTag", "NUM").Trim().ToUpperInvariant();
         int startNumber = CadHelpers.GetInt(body, "startNumber", 1);
-        int padding = Math.Clamp(CadHelpers.GetInt(body, "padding", 2), 1, 6);
+        int padding = CadHelpers.Clamp(CadHelpers.GetInt(body, "padding", 2), 1, 6);
         string numberPrefix = CadHelpers.GetString(body, "numberPrefix", "");
         bool isClosed = CadHelpers.GetBool(body, "isClosed", false);
 
@@ -2283,7 +2283,7 @@ public sealed class CadDocumentOps
                 }
 
                 double totalLength = Math.Abs(targetCurve.GetDistanceAtParameter(targetCurve.EndParam) - targetCurve.GetDistanceAtParameter(targetCurve.StartParam));
-                if (!double.IsFinite(totalLength) || totalLength <= 1e-7)
+                if (!CadHelpers.IsFinite(totalLength) || totalLength <= 1e-7)
                     throw new ApiException(400, "La polyligne a une longueur nulle.");
 
                 var distances = ComputeDistributionDistances(
@@ -2305,7 +2305,7 @@ public sealed class CadDocumentOps
 
                 for (int i = 0; i < distances.Count; i++)
                 {
-                    double d = Math.Clamp(distances[i], 0.0, totalLength);
+                    double d = CadHelpers.Clamp(distances[i], 0.0, totalLength);
                     var basePt = targetCurve.GetPointAtDist(d);
                     var tangentVec = SafeTangentAtDist(targetCurve, d, totalLength);
                     double tangentRad = Math.Atan2(tangentVec.Y, tangentVec.X);
@@ -2526,7 +2526,7 @@ public sealed class CadDocumentOps
 
         if (includeEnd && usableEnd > startOffset + 1e-6)
         {
-            if (distances.Count == 0 || Math.Abs(distances[^1] - usableEnd) > 1e-4)
+            if (distances.Count == 0 || Math.Abs(distances[distances.Count - 1] - usableEnd) > 1e-4)
                 distances.Add(usableEnd);
         }
 
@@ -2633,7 +2633,7 @@ public sealed class CadDocumentOps
         bool includeXrefs = CadHelpers.GetBool(body, "includeXrefs", false);
         string spaceScope = CadHelpers.GetString(body, "spaceScope", "all").Trim().ToLowerInvariant();
         string layerFilter = CadHelpers.GetString(body, "layerFilter").Trim();
-        int maxResults = Math.Clamp(CadHelpers.GetInt(body, "maxResults", 500), 10, 2000);
+        int maxResults = CadHelpers.Clamp(CadHelpers.GetInt(body, "maxResults", 500), 10, 2000);
 
         var enabledCategories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (body.TryGetProperty("categories", out var catEl) && catEl.ValueKind == JsonValueKind.Array)
@@ -2763,7 +2763,7 @@ public sealed class CadDocumentOps
                     handle,
                     category,
                     categoryLabel,
-                    matchedText = matchedText.Length > 240 ? matchedText[..240] + "…" : matchedText,
+                    matchedText = matchedText.Length > 240 ? matchedText.Substring(0, 240) + "…" : matchedText,
                     context,
                     entityType,
                     layer,
@@ -3209,7 +3209,7 @@ public sealed class CadDocumentOps
                     double maxX = CadHelpers.GetDouble(bEl, "maxX", double.NaN);
                     double maxY = CadHelpers.GetDouble(bEl, "maxY", double.NaN);
                     double maxZ = CadHelpers.GetDouble(bEl, "maxZ", 0.0);
-                    if (double.IsFinite(minX) && double.IsFinite(minY) && double.IsFinite(maxX) && double.IsFinite(maxY))
+                    if (CadHelpers.IsFinite(minX) && CadHelpers.IsFinite(minY) && CadHelpers.IsFinite(maxX) && CadHelpers.IsFinite(maxY))
                     {
                         resolvedBounds = (
                             new Point3d(Math.Min(minX, maxX), Math.Min(minY, maxY), Math.Min(minZ, maxZ)),
@@ -3329,10 +3329,10 @@ public sealed class CadDocumentOps
         try
         {
             extents = ent.GeometricExtents;
-            return double.IsFinite(extents.MinPoint.X)
-                && double.IsFinite(extents.MinPoint.Y)
-                && double.IsFinite(extents.MaxPoint.X)
-                && double.IsFinite(extents.MaxPoint.Y);
+            return CadHelpers.IsFinite(extents.MinPoint.X)
+                && CadHelpers.IsFinite(extents.MinPoint.Y)
+                && CadHelpers.IsFinite(extents.MaxPoint.X)
+                && CadHelpers.IsFinite(extents.MaxPoint.Y);
         }
         catch
         {

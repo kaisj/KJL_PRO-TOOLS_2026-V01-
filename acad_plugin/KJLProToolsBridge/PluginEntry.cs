@@ -13,6 +13,28 @@ namespace KJLProToolsBridge;
 
 public sealed class PluginEntry : IExtensionApplication
 {
+#if NETFRAMEWORK
+    static PluginEntry()
+    {
+        AppDomain.CurrentDomain.AssemblyResolve += (_, args) =>
+        {
+            try
+            {
+                var asmName = new System.Reflection.AssemblyName(args.Name).Name;
+                if (string.IsNullOrEmpty(asmName)) return null;
+                var dir = Path.GetDirectoryName(typeof(PluginEntry).Assembly.Location);
+                if (string.IsNullOrEmpty(dir)) return null;
+                var candidate = Path.Combine(dir, asmName + ".dll");
+                return File.Exists(candidate) ? System.Reflection.Assembly.LoadFrom(candidate) : null;
+            }
+            catch
+            {
+                return null;
+            }
+        };
+    }
+#endif
+
     public const int DefaultPort = 5055;
     public const int MaxPortScan = 16;
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -113,7 +135,7 @@ public sealed class PluginEntry : IExtensionApplication
             _cts = new CancellationTokenSource();
             Task.Run(() => AcceptLoopAsync(_cts.Token));
 
-            WriteBannerToEditor($"[KJL Pro Bridge .NET] Serveur in-process démarré sur http://127.0.0.1:{ActivePort}/ (PID {Environment.ProcessId} — Zéro COM)");
+            WriteBannerToEditor($"[KJL Pro Bridge .NET] Serveur in-process démarré sur http://127.0.0.1:{ActivePort}/ (PID {CadHelpers.CurrentProcessId} — Zéro COM)");
         }
         catch (System.Exception ex)
         {
@@ -323,7 +345,7 @@ public sealed class PluginEntry : IExtensionApplication
         var json = JsonSerializer.Serialize(payload, JsonOptions);
         var bytes = Encoding.UTF8.GetBytes(json);
         res.ContentLength64 = bytes.Length;
-        await res.OutputStream.WriteAsync(bytes);
+        await CadHelpers.WriteBytesAsync(res.OutputStream, bytes);
     }
 
     private static void WriteBannerToEditor(string message)
@@ -349,7 +371,15 @@ public sealed class PluginCommands
         if (doc == null) return;
         var snap = PluginEntry.Runtime?.GetSnapshot();
         doc.Editor.WriteMessage(
-            $"\n[KJL Pro Bridge .NET] Port={PluginEntry.ActivePort} | Etat={snap?.cad_state ?? "?"} | Dessin={snap?.active_document ?? "Aucun"} | PID={Environment.ProcessId}\n"
+            $"\n[KJL Pro Bridge .NET] Port={PluginEntry.ActivePort} | Etat={snap?.cad_state ?? "?"} | Dessin={snap?.active_document ?? "Aucun"} | PID={CadHelpers.CurrentProcessId}\n"
         );
     }
+
+#if ACAD2015
+    [CommandMethod("KJL_EXEC_CMD", CommandFlags.Modal | CommandFlags.NoHistory)]
+    public void ExecuteQueuedCommandWork()
+    {
+        PluginEntry.Runtime?.DrainCommandContextQueue();
+    }
+#endif
 }

@@ -49,7 +49,7 @@ function cleanupPort5000() {
 
 function hasPythonDeps() {
   try {
-    execSync(`${pythonCmd} -c "import flask, flask_cors, waitress"`, {
+    execSync(`${pythonCmd} -c "from flask import Flask; from flask_cors import CORS; from waitress import serve"`, {
       env: pythonEnv,
       stdio: 'ignore',
     });
@@ -141,12 +141,21 @@ function launchVite() {
 
 function installDepsAndLaunchFlask() {
   console.log('[Flask] Python dependencies missing. Installing asynchronously...');
+  const linuxInstallCmd = [
+    `rm -rf "${pydepsDir}";`,
+    'if python3 -m pip --version >/dev/null 2>&1; then',
+    `  python3 -m pip install --no-cache-dir --target="${pydepsDir}" -r requirements.txt;`,
+    'elif command -v pip3 >/dev/null 2>&1; then',
+    `  pip3 install --no-cache-dir --target="${pydepsDir}" -r requirements.txt || pip3 install --break-system-packages -r requirements.txt;`,
+    'else',
+    '  python3 -c "import urllib.request; urllib.request.urlretrieve(\'https://bootstrap.pypa.io/pip/pip.pyz\', \'/tmp/pip.pyz\')"',
+    `  && python3 /tmp/pip.pyz install --no-cache-dir --target="${pydepsDir}" -r requirements.txt`,
+    '  && rm -f /tmp/pip.pyz;',
+    'fi',
+  ].join(' ');
   const installer = isWin
     ? spawn(pythonCmd, ['-m', 'pip', 'install', '-r', 'requirements.txt'], { stdio: 'inherit' })
-    : spawn(
-        `python3 -m pip install --target="${pydepsDir}" -r requirements.txt || pip3 install --break-system-packages -r requirements.txt`,
-        { shell: true, stdio: 'inherit' },
-      );
+    : spawn(linuxInstallCmd, { shell: true, stdio: 'inherit' });
   installer.on('close', (code) => {
     if (code === 0) {
       if (!isWin && fs.existsSync(pydepsDir)) {

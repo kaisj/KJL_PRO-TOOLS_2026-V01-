@@ -229,10 +229,10 @@ public sealed class CadColorizerOps
             {
                 var column = width <= 0
                     ? 0
-                    : Math.Clamp((int)((position.X - minX) / width * HeatmapColumns), 0, HeatmapColumns - 1);
+                    : CadHelpers.Clamp((int)((position.X - minX) / width * HeatmapColumns), 0, HeatmapColumns - 1);
                 var row = height <= 0
                     ? 0
-                    : Math.Clamp((int)((position.Y - minY) / height * HeatmapRows), 0, HeatmapRows - 1);
+                    : CadHelpers.Clamp((int)((position.Y - minY) / height * HeatmapRows), 0, HeatmapRows - 1);
                 grid[column, row]++;
             }
 

@@ -75,7 +75,7 @@ public sealed class CadTakeoffOps
     public Task<object> GetLayerTakeoffAsync(JsonElement body)
     {
         double unitScale = CadHelpers.GetDouble(body, "unitScale", 1.0);
-        if (!double.IsFinite(unitScale) || unitScale <= 0) unitScale = 1.0;
+        if (!CadHelpers.IsFinite(unitScale) || unitScale <= 0) unitScale = 1.0;
 
         return _runtime.InvokeOnCadThreadAsync<object>(doc =>
         {
@@ -129,9 +129,9 @@ public sealed class CadTakeoffOps
             throw new ApiException(400, "Nom du calque cible manquant.");
 
         double unitScale = CadHelpers.GetDouble(body, "unitScale", 1.0);
-        if (!double.IsFinite(unitScale) || unitScale <= 0) unitScale = 1.0;
+        if (!CadHelpers.IsFinite(unitScale) || unitScale <= 0) unitScale = 1.0;
 
-        int precision = Math.Clamp(CadHelpers.GetInt(body, "precision", 2), 0, 6);
+        int precision = CadHelpers.Clamp(CadHelpers.GetInt(body, "precision", 2), 0, 6);
         bool showLength = CadHelpers.GetBool(body, "showLength", true);
         bool showArea = CadHelpers.GetBool(body, "showArea", true);
         string unitLabelLength = CadHelpers.GetString(body, "unitLabelLength", "ml").Trim();
@@ -140,7 +140,7 @@ public sealed class CadTakeoffOps
         if (areaMode is not ("auto" or "curves" or "hatch" or "sum")) areaMode = "auto";
 
         double mleaderScale = CadHelpers.GetDouble(body, "mleaderScale", 2.5);
-        if (!double.IsFinite(mleaderScale) || mleaderScale <= 0) mleaderScale = 2.5;
+        if (!CadHelpers.IsFinite(mleaderScale) || mleaderScale <= 0) mleaderScale = 2.5;
         string mleaderLayer = CadHelpers.GetString(body, "mleaderLayer", DefaultMLeaderLayer).Trim();
         if (string.IsNullOrEmpty(mleaderLayer)) mleaderLayer = DefaultMLeaderLayer;
         string mleaderStyle = CadHelpers.GetString(body, "mleaderStyle", "Standard").Trim();
@@ -449,7 +449,7 @@ public sealed class CadTakeoffOps
                 {
                     len = 0.0;
                 }
-                if (double.IsFinite(len) && len > 0)
+                if (CadHelpers.IsFinite(len) && len > 0)
                     acc.LinearLength += len * unitScale;
 
                 bool isClosedCurve = curve.Closed
@@ -462,7 +462,7 @@ public sealed class CadTakeoffOps
                     try
                     {
                         double a = Math.Abs(curve.Area);
-                        if (double.IsFinite(a) && a > 0)
+                        if (CadHelpers.IsFinite(a) && a > 0)
                             acc.CurveArea += a * unitScale * unitScale;
                     }
                     catch
@@ -478,7 +478,7 @@ public sealed class CadTakeoffOps
                 try
                 {
                     double a = Math.Abs(hatch.Area);
-                    if (double.IsFinite(a) && a > 0)
+                    if (CadHelpers.IsFinite(a) && a > 0)
                         acc.HatchArea += a * unitScale * unitScale;
                 }
                 catch
@@ -617,7 +617,7 @@ public sealed class CadTakeoffOps
                 _pendingLayers[key] = pending;
             }
             pending.Add(layerName);
-            _dueTicks[key] = Environment.TickCount64 + 180;
+            _dueTicks[key] = CadHelpers.GetTickCount64() + 180;
         }
     }
 
@@ -629,7 +629,7 @@ public sealed class CadTakeoffOps
         lock (_syncLock)
         {
             if (_isUpdating) return;
-            var now = Environment.TickCount64;
+            var now = CadHelpers.GetTickCount64();
             ready = _pendingLayers
                 .Where(kv => _dueTicks.TryGetValue(kv.Key, out var due) && due <= now)
                 .Select(kv => (kv.Key, kv.Value.ToArray()))

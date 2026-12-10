@@ -3959,7 +3959,7 @@ def discover_autocad_installations():
 
             display_name = str(product_name or "").strip()
             if not display_name or display_name.lower() in ("autocad", "autocad application"):
-                if "autocad" in folder_name.lower():
+                if "autocad" in folder_name.lower() or "civil" in folder_name.lower():
                     display_name = folder_name
                 elif year:
                     display_name = f"AutoCAD {'LT ' if is_lt else ''}{year}"
@@ -3971,7 +3971,7 @@ def discover_autocad_installations():
             if existing:
                 if source == "registry" and existing["source"] != "registry":
                     existing["source"] = "registry"
-                if display_name and len(display_name) > len(existing["name"]) and "autocad" in display_name.lower():
+                if display_name and len(display_name) > len(existing["name"]) and ("autocad" in display_name.lower() or "civil" in display_name.lower()):
                     existing["name"] = display_name
                 if rel_clean and not existing["release"]:
                     existing["release"] = rel_clean
@@ -4111,7 +4111,7 @@ def discover_autocad_installations():
         try:
             for entry_name in os.listdir(root_dir):
                 full_sub = os.path.join(root_dir, entry_name)
-                if os.path.isdir(full_sub) and "autocad" in entry_name.lower():
+                if os.path.isdir(full_sub) and ("autocad" in entry_name.lower() or "civil" in entry_name.lower()):
                     register_candidate(full_sub, entry_name, "", source="filesystem")
         except OSError:
             continue
@@ -4152,7 +4152,8 @@ def _focus_running_autocad_exe(target_exe_norm):
             _, pid = win32process.GetWindowThreadProcessId(hwnd)
             if pid in target_pids:
                 title = win32gui.GetWindowText(hwnd) or ""
-                if "autocad" in title.lower():
+                lower_title = title.lower()
+                if "autocad" in lower_title or "civil 3d" in lower_title or "civil" in lower_title:
                     matched_hwnds.append(hwnd)
             return True
 

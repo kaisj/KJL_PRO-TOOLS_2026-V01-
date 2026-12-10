@@ -19,6 +19,63 @@ public static class CadHelpers
     public const string HighlightAppId = "KJL_BLOCK_HIGHLIGHT";
     public const string HighlightXDataMarker = "KJL_BLOCK_HIGHLIGHT_V1";
     public static readonly short[] HighlightColors = { 1, 3, 5, 2, 6, 4, 8, 30, 140, 210, 50, 20 };
+    public static readonly int CurrentProcessId = ResolveCurrentProcessId();
+
+    private static int ResolveCurrentProcessId()
+    {
+#if NETFRAMEWORK
+        using var proc = Process.GetCurrentProcess();
+        return proc.Id;
+#else
+        return Environment.ProcessId;
+#endif
+    }
+
+    public static long GetTickCount64()
+    {
+#if NETFRAMEWORK
+        return (Stopwatch.GetTimestamp() * 1000L) / Stopwatch.Frequency;
+#else
+        return Environment.TickCount64;
+#endif
+    }
+
+    public static int Clamp(int value, int min, int max)
+    {
+        if (value < min) return min;
+        if (value > max) return max;
+        return value;
+    }
+
+    public static double Clamp(double value, double min, double max)
+    {
+        if (value < min) return min;
+        if (value > max) return max;
+        return value;
+    }
+
+    public static bool IsFinite(double value) => !double.IsNaN(value) && !double.IsInfinity(value);
+
+    public static string Sha256Hex(byte[] data, int maxChars = 0)
+    {
+        using var sha = SHA256.Create();
+        var hash = sha.ComputeHash(data);
+        var hex = BitConverter.ToString(hash).Replace("-", string.Empty);
+        return maxChars > 0 && hex.Length > maxChars ? hex.Substring(0, maxChars) : hex;
+    }
+
+    public static string Sha256Hex(Stream stream, int maxChars = 0)
+    {
+        using var sha = SHA256.Create();
+        var hash = sha.ComputeHash(stream);
+        var hex = BitConverter.ToString(hash).Replace("-", string.Empty);
+        return maxChars > 0 && hex.Length > maxChars ? hex.Substring(0, maxChars) : hex;
+    }
+
+    public static Task WriteBytesAsync(Stream stream, byte[] bytes)
+    {
+        return stream.WriteAsync(bytes, 0, bytes.Length);
+    }
 
     public static string GetEffectiveBlockName(BlockReference br, Transaction tr, out string rawName)
     {
@@ -99,8 +156,8 @@ public static class CadHelpers
         if (string.IsNullOrWhiteSpace(qualifiedName)) return false;
         int idx = qualifiedName.LastIndexOf('|');
         if (idx <= 0 || idx >= qualifiedName.Length - 1) return false;
-        xrefChainDisplay = qualifiedName[..idx].Trim();
-        innerBlockName = qualifiedName[(idx + 1)..].Trim();
+        xrefChainDisplay = qualifiedName.Substring(0, idx).Trim();
+        innerBlockName = qualifiedName.Substring(idx + 1).Trim();
         return !string.IsNullOrEmpty(xrefChainDisplay) && !string.IsNullOrEmpty(innerBlockName);
     }
 
@@ -402,7 +459,7 @@ public static class CadHelpers
     public static string ComputeLibraryVersion(string path)
     {
         using var stream = File.OpenRead(path);
-        return Convert.ToHexString(SHA256.HashData(stream))[..12];
+        return Sha256Hex(stream, 12);
     }
 
     public static void SetLibraryVersion(BlockTableRecord block, Transaction tr, string path)

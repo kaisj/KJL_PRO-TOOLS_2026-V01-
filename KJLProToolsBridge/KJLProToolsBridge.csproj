@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFrameworks>net8.0-windows;net10.0-windows</TargetFrameworks>
+    <TargetFrameworks>net48;net8.0-windows;net10.0-windows</TargetFrameworks>
     <UseWPF>true</UseWPF>
     <PlatformTarget>x64</PlatformTarget>
     <LangVersion>latest</LangVersion>
@@ -8,12 +8,51 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>KJLProToolsBridge</AssemblyName>
     <RootNamespace>KJLProToolsBridge</RootNamespace>
-    <AutoCADDir Condition="'$(AutoCADDir)' == '' and '$(TargetFramework)' == 'net8.0-windows' and Exists('C:\Program Files\Autodesk\AutoCAD 2025\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD 2025</AutoCADDir>
-    <AutoCADDir Condition="'$(AutoCADDir)' == '' and '$(TargetFramework)' == 'net8.0-windows' and Exists('C:\Program Files\Autodesk\AutoCAD 2026\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD 2026</AutoCADDir>
-    <AutoCADDir Condition="'$(AutoCADDir)' == '' and '$(TargetFramework)' == 'net10.0-windows' and Exists('C:\Program Files\Autodesk\AutoCAD 2027\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD 2027</AutoCADDir>
     <AppendTargetFrameworkToOutputPath>true</AppendTargetFrameworkToOutputPath>
     <OutputPath>bin\$(Configuration)\</OutputPath>
   </PropertyGroup>
+
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net48'">
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net48' and '$(AcadVariant)' == '2015'">
+    <DefineConstants>$(DefineConstants);ACAD2015</DefineConstants>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(AcadOutputSubdir)' != ''">
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <OutputPath>bin\$(Configuration)\$(AcadOutputSubdir)\</OutputPath>
+    <IntermediateOutputPath>obj\$(Configuration)\$(AcadOutputSubdir)\</IntermediateOutputPath>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(AutoCADDir)' == '' and '$(TargetFramework)' == 'net48' and '$(AcadVariant)' == '2015'">
+    <AutoCADDir Condition="Exists('C:\Program Files\Autodesk\AutoCAD 2015\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD 2015</AutoCADDir>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(AutoCADDir)' == '' and '$(TargetFramework)' == 'net48' and '$(AcadVariant)' != '2015'">
+    <AutoCADDir Condition="'$(AutoCADDir)' == '' and Exists('C:\Program Files\Autodesk\AutoCAD 2023\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD 2023</AutoCADDir>
+    <AutoCADDir Condition="'$(AutoCADDir)' == '' and Exists('C:\Program Files\Autodesk\AutoCAD Civil 3D 2023\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD Civil 3D 2023</AutoCADDir>
+    <AutoCADDir Condition="'$(AutoCADDir)' == '' and Exists('C:\Program Files\Autodesk\Civil 3D 2023\accoremgd.dll')">C:\Program Files\Autodesk\Civil 3D 2023</AutoCADDir>
+    <AutoCADDir Condition="'$(AutoCADDir)' == '' and Exists('C:\Program Files\Autodesk\AutoCAD 2024\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD 2024</AutoCADDir>
+    <AutoCADDir Condition="'$(AutoCADDir)' == '' and Exists('C:\Program Files\Autodesk\AutoCAD 2022\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD 2022</AutoCADDir>
+    <AutoCADDir Condition="'$(AutoCADDir)' == '' and Exists('C:\Program Files\Autodesk\AutoCAD 2021\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD 2021</AutoCADDir>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(AutoCADDir)' == '' and '$(TargetFramework)' == 'net8.0-windows'">
+    <AutoCADDir Condition="'$(AutoCADDir)' == '' and Exists('C:\Program Files\Autodesk\AutoCAD 2025\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD 2025</AutoCADDir>
+    <AutoCADDir Condition="'$(AutoCADDir)' == '' and Exists('C:\Program Files\Autodesk\AutoCAD 2026\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD 2026</AutoCADDir>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(AutoCADDir)' == '' and '$(TargetFramework)' == 'net10.0-windows'">
+    <AutoCADDir Condition="Exists('C:\Program Files\Autodesk\AutoCAD 2027\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD 2027</AutoCADDir>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <PackageReference Include="System.Text.Json" Version="8.0.5" />
+    <Reference Include="System.Net.Http" />
+  </ItemGroup>
 
   <ItemGroup>
     <Reference Include="accoremgd">
