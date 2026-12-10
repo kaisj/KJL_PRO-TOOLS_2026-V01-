@@ -17,6 +17,8 @@ export interface DynamicProperty {
 
 export interface BlockInstance {
   handle: string;
+  instanceKey?: string;
+  layoutName?: string;
   x: number;
   y: number;
   z: number;
@@ -26,6 +28,17 @@ export interface BlockInstance {
   scaleZ: number;
   rotation: number;
   dynamicName?: string;
+  isXref?: boolean;
+  xrefName?: string;
+  xrefHandleChain?: string[];
+  bounds?: {
+    minX: number;
+    minY: number;
+    minZ?: number;
+    maxX: number;
+    maxY: number;
+    maxZ?: number;
+  };
   attributes?: BlockAttribute[];
   dynamicProperties?: DynamicProperty[];
 }

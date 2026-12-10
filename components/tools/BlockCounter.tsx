@@ -17,7 +17,8 @@ import {
   Eraser,
   Palette,
   X,
-  Tag
+  Tag,
+  Link2
 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, ResponsiveContainer, Cell } from 'recharts';
 import { CADService, CADHeartbeat } from '../../bridge';
@@ -37,9 +38,22 @@ type ScanSource = 'fresh' | 'cache' | 'none';
 
 interface BlockRow {
   name: string;
+  displayName?: string;
   count: number;
   type: 'Static' | 'Dynamic';
+  isXRef?: boolean;
+  isXrefContent?: boolean;
+  xrefName?: string;
 }
+
+const INCLUDE_XREFS_STORAGE_KEY = 'kjl.blockCounter.includeXrefs';
+const readIncludeXrefsPreference = (): boolean => {
+  try {
+    return localStorage.getItem(INCLUDE_XREFS_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+};
 
 interface HighlightInfo {
   names: string[];
@@ -88,9 +102,23 @@ function normalizeRows(value: unknown): BlockRow[] {
     const count = Number(row.count);
     if (!name || !Number.isFinite(count)) continue;
     const type = row.type === 'Dynamic' ? 'Dynamic' : 'Static';
+    const displayName = typeof row.displayName === 'string' && row.displayName.trim() ? row.displayName.trim() : undefined;
+    const isXRef = Boolean(row.isXRef ?? row.isXref);
+    const isXrefContent = Boolean(row.isXrefContent);
+    const xrefName = typeof row.xrefName === 'string' && row.xrefName.trim() ? row.xrefName.trim() : undefined;
     const existing = byName.get(name);
     if (existing) existing.count += count;
-    else byName.set(name, { name, count, type });
+    else {
+      byName.set(name, {
+        name,
+        displayName,
+        count,
+        type,
+        isXRef,
+        isXrefContent,
+        xrefName,
+      });
+    }
   }
   return [...byName.values()];
 }
@@ -126,13 +154,14 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
   const [transparency, setTransparency] = useState(65);
   const [fillHatch, setFillHatch] = useState(true);
   const [connected, setConnected] = useState(CADHeartbeat.getState().connected);
+  const [includeXrefs, setIncludeXrefs] = useState<boolean>(readIncludeXrefsPreference);
   const progressTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const scanStartedAt = useRef<number>(0);
   const [liveElapsedMs, setLiveElapsedMs] = useState<number>(0);
 
   const cacheKey = useMemo(
-    () => `kjl_opt_block_list_${activeFile || 'default'}`,
-    [activeFile]
+    () => `kjl_opt_block_list_${activeFile || 'default'}${includeXrefs ? '_xref' : ''}`,
+    [activeFile, includeXrefs]
   );
 
   const cachedCount = useMemo(
@@ -158,7 +187,8 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
     }
   };
 
-  const handleScan = async () => {
+  const handleScan = async (overrideIncludeXrefs?: boolean) => {
+    const activeIncludeXrefs = overrideIncludeXrefs ?? includeXrefs;
     if (!activeFile) {
       addToast('Aucun dessin AutoCAD actif à analyser.', 'info');
       return;
@@ -170,7 +200,11 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
     setScanProgress({ processed: 0, total: 0 });
     setLiveElapsedMs(0);
     scanStartedAt.current = performance.now();
-    setScanStep("Lecture des insertions réelles depuis AutoCAD...");
+    setScanStep(
+      activeIncludeXrefs
+        ? "Lecture des insertions (fichier mère + XRef) depuis AutoCAD..."
+        : "Lecture des insertions réelles depuis AutoCAD..."
+    );
     const start = performance.now();
 
     // /api/scan_status is served without COM access, so it stays responsive
@@ -189,7 +223,7 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
     }, 1000);
 
     try {
-      const result = await CADService.scanBlocks();
+      const result = await CADService.scanBlocks({ includeXrefs: activeIncludeXrefs });
       const rows = normalizeRows(result);
       if (!Array.isArray(result)) {
         throw new Error("réponse inattendue du serveur AutoCAD");
@@ -197,8 +231,11 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
       setData(rows);
       setSelectedBlockNames((current) => current.filter((name) => rows.some((item) => item.name === name)));
       setLastScanDocument(activeFile);
-      workspaceStore.updateSection('blockCounter', rows, activeFile);
-      const write = writeCachedJSON(cacheKey, rows);
+      if (!activeIncludeXrefs) {
+        workspaceStore.updateSection('blockCounter', rows, activeFile);
+      }
+      const targetCacheKey = `kjl_opt_block_list_${activeFile || 'default'}${activeIncludeXrefs ? '_xref' : ''}`;
+      const write = writeCachedJSON(targetCacheKey, rows);
       if (!write.ok) {
         addToast(`Scan terminé mais cache local non enregistré : ${write.error}`, "error");
       }
@@ -254,7 +291,7 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
 
     const wsState = workspaceStore.getState();
     const wsRows =
-      !activeFile || wsState.cadFileName === activeFile
+      !includeXrefs && (!activeFile || wsState.cadFileName === activeFile)
         ? workspaceStore.getSection('blockCounter')
         : undefined;
     const restored = normalizeRows(wsRows ?? readCachedBlocks(cacheKey));
@@ -265,7 +302,22 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
       setData([]);
       setLastScanType('none');
     }
-  }, [activeFile, cacheKey]);
+  }, [activeFile, cacheKey, includeXrefs]);
+
+  const handleToggleIncludeXrefs = () => {
+    const next = !includeXrefs;
+    setIncludeXrefs(next);
+    setHighlightInfo(null);
+    setSelectedBlockNames([]);
+    try {
+      localStorage.setItem(INCLUDE_XREFS_STORAGE_KEY, next ? '1' : '0');
+    } catch {
+      // Storage unavailable
+    }
+    if (connected && activeFile && !isScanning) {
+      void handleScan(next);
+    }
+  };
 
   // Listen to explicit workspace Open / New / Disk-load events
   useEffect(() => {
@@ -308,7 +360,10 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
   const filteredAndSortedData = useMemo(() => {
     let result = [...data];
     if (searchQuery.trim()) {
-      result = result.filter((item) => matchesWildcard(item.name, searchQuery.trim()));
+      const q = searchQuery.trim();
+      result = result.filter(
+        (item) => matchesWildcard(item.displayName || item.name, q) || matchesWildcard(item.name, q)
+      );
     }
     if (typeFilter !== 'All') {
       result = result.filter((item) => item.type === typeFilter);
@@ -388,11 +443,25 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
   const totalQty = filteredAndSortedData.reduce((acc, curr) => acc + curr.count, 0);
   const chartData = [...filteredAndSortedData]
     .sort((a, b) => b.count - a.count)
-    .slice(0, 8);
+    .slice(0, 8)
+    .map((item) => ({
+      ...item,
+      chartLabel: item.isXrefContent
+        ? `${item.displayName || item.name} [${item.xrefName || 'XRef'}]`
+        : item.name,
+    }));
 
   const filteredNames = filteredAndSortedData.map((item) => item.name);
   const allFilteredSelected =
     filteredNames.length > 0 && filteredNames.every((name) => selectedBlockNames.includes(name));
+  const writableSelectedBlockNames = useMemo(
+    () => selectedBlockNames.filter((name) => !data.find((item) => item.name === name)?.isXrefContent),
+    [selectedBlockNames, data]
+  );
+  const selectedSingleRow =
+    selectedBlockNames.length === 1
+      ? data.find((item) => item.name === selectedBlockNames[0]) || null
+      : null;
   const canHighlight =
     connected &&
     !isScanning &&
@@ -400,7 +469,7 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
     lastScanType === 'fresh' &&
     lastScanDocument === activeFile &&
     Boolean(activeFile);
-  const canColorize = canHighlight && selectedBlockNames.length > 0;
+  const canColorize = canHighlight && writableSelectedBlockNames.length > 0;
 
   const toggleFilteredSelection = (checked: boolean) => {
     const filteredNameSet = new Set(filteredNames);
@@ -577,7 +646,9 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
             </div>
 
             <button
-              onClick={handleScan}
+              onClick={() => {
+                void handleScan();
+              }}
               disabled={isScanning || !activeFile}
               className="bg-slate-100 dark:bg-slate-950 hover:bg-slate-200 dark:hover:bg-slate-900 text-slate-900 dark:text-white p-3.5 rounded-2xl hover:scale-105 active:scale-95 transition-all shadow-xl disabled:opacity-50 shrink-0"
               title="Relancer le scan réel dans AutoCAD"
@@ -597,15 +668,32 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
                 {connected ? 'AUTOCAD CONNECTÉ' : 'AUTOCAD DÉCONNECTÉ'}
               </span>
             </div>
-            <button
-              type="button"
-              onClick={handleLoadCache}
-              disabled={cachedCount === 0}
-              className="px-3 py-1.5 rounded-lg bg-slate-950/10 text-slate-950 text-[9px] font-black uppercase tracking-wider hover:bg-slate-950/20 disabled:opacity-40"
-              title="Restaurer explicitement le dernier scan enregistré localement"
-            >
-              Charger le cache ({cachedCount})
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleToggleIncludeXrefs}
+                aria-pressed={includeXrefs}
+                disabled={isScanning}
+                title="Activer ou désactiver le scan des références externes (XRef)"
+                className={`px-3 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-wider inline-flex items-center gap-1.5 transition-colors disabled:opacity-40 ${
+                  includeXrefs
+                    ? 'bg-slate-950 text-amber-300 shadow'
+                    : 'bg-slate-950/10 text-slate-950 hover:bg-slate-950/20'
+                }`}
+              >
+                <Link2 size={11} />
+                XRef : {includeXrefs ? 'Activé' : 'Désactivé'}
+              </button>
+              <button
+                type="button"
+                onClick={handleLoadCache}
+                disabled={cachedCount === 0}
+                className="px-3 py-1.5 rounded-lg bg-slate-950/10 text-slate-950 text-[9px] font-black uppercase tracking-wider hover:bg-slate-950/20 disabled:opacity-40"
+                title="Restaurer explicitement le dernier scan enregistré localement"
+              >
+                Charger le cache ({cachedCount})
+              </button>
+            </div>
           </div>
 
           <Activity className="absolute -bottom-6 -right-6 text-slate-950/[0.04] pointer-events-none" size={100} />
@@ -743,17 +831,25 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
             onClick={() => setIsColorizerOpen((open) => !open)}
             disabled={!canColorize}
             aria-expanded={isColorizerOpen}
-            title="Choisir une couleur pour les types de blocs cochés"
+            title={
+              selectedBlockNames.length > 0 && writableSelectedBlockNames.length === 0
+                ? "Les blocs internes d'une XRef sont en lecture seule"
+                : "Choisir une couleur pour les types de blocs cochés (hors XRef)"
+            }
             className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white dark:text-slate-950 text-[10px] font-black uppercase tracking-wider flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Palette size={14} />
-            Block Colorizer ({selectedBlockNames.length})
+            Block Colorizer ({writableSelectedBlockNames.length})
           </button>
           <button
             type="button"
             onClick={() => setLabelTargetName(selectedBlockNames[0])}
-            disabled={!connected || selectedBlockNames.length !== 1 || !activeFile}
-            title="Créer et synchroniser les libellés pour l’unique type de bloc coché"
+            disabled={!connected || selectedBlockNames.length !== 1 || !activeFile || Boolean(selectedSingleRow?.isXrefContent)}
+            title={
+              selectedSingleRow?.isXrefContent
+                ? "Les blocs internes d'une XRef sont en lecture seule"
+                : "Créer et synchroniser les libellés pour l’unique type de bloc coché"
+            }
             className="px-4 py-2.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-[10px] font-black uppercase tracking-wider flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <Tag size={14} /> Libellés auto
@@ -828,7 +924,7 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
           <ColorizerPanel
             activeFile={activeFile}
             isConnected={connected}
-            targetBlockNames={selectedBlockNames}
+            targetBlockNames={writableSelectedBlockNames}
           />
         </div>
       )}
@@ -884,13 +980,21 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
                       />
                     </td>
                     <td className="px-6 py-3.5">
-                      <div className="flex items-center gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
                         <div className="w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-1 shrink-0">
                           <BlockThumbnail blockName={item.name} docKey={activeFile} iconSize={16} className="w-full h-full" />
                         </div>
-                        <span className="text-sm font-bold text-slate-800 dark:text-slate-200 truncate">
-                          {item.name}
-                        </span>
+                        <div className="min-w-0">
+                          <span className="text-sm font-bold text-slate-800 dark:text-slate-200 truncate block" title={item.name}>
+                            {item.displayName || item.name}
+                          </span>
+                          {item.isXrefContent && (
+                            <span className="mt-0.5 inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-black uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                              <Link2 size={9} />
+                              XREF · {item.xrefName || 'Externe'}
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </td>
                     <td className="px-8 py-5 text-center">
@@ -931,9 +1035,9 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
                 <BarChart data={chartData} layout="vertical" margin={{ left: -20 }}>
                   <XAxis type="number" hide />
                   <YAxis
-                    dataKey="name"
+                    dataKey="chartLabel"
                     type="category"
-                    width={100}
+                    width={110}
                     tick={{ fill: '#64748b', fontSize: 9 }}
                     axisLine={false}
                     tickLine={false}

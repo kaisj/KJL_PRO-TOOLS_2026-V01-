@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Autodesk.AutoCAD.ApplicationServices;
 using Autodesk.AutoCAD.DatabaseServices;
+using Autodesk.AutoCAD.Geometry;
 using AcadApp = Autodesk.AutoCAD.ApplicationServices.Core.Application;
 
 namespace KJLProToolsBridge;
@@ -71,6 +72,309 @@ public static class CadHelpers
         if (!long.TryParse(handleStr.Trim(), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out long val))
             return false;
         return db.TryGetObjectId(new Handle(val), out objectId) && !objectId.IsNull && !objectId.IsErased;
+    }
+
+    public sealed record XrefPlacement(
+        string XrefChainDisplay,
+        string LeafXrefName,
+        string XrefPath,
+        string HostLayoutName,
+        bool IsHostModelSpace,
+        ObjectId HostLayoutId,
+        Database XrefDatabase,
+        Matrix3d WorldTransform,
+        string[] XrefHandleChain,
+        string[] XrefNameChain);
+
+    public static string MakeXrefBlockKey(string xrefChainDisplay, string innerBlockName)
+    {
+        if (string.IsNullOrWhiteSpace(xrefChainDisplay)) return innerBlockName;
+        return $"{xrefChainDisplay}|{innerBlockName}";
+    }
+
+    public static bool TrySplitXrefBlockKey(string qualifiedName, out string xrefChainDisplay, out string innerBlockName)
+    {
+        xrefChainDisplay = "";
+        innerBlockName = qualifiedName;
+        if (string.IsNullOrWhiteSpace(qualifiedName)) return false;
+        int idx = qualifiedName.LastIndexOf('|');
+        if (idx <= 0 || idx >= qualifiedName.Length - 1) return false;
+        xrefChainDisplay = qualifiedName[..idx].Trim();
+        innerBlockName = qualifiedName[(idx + 1)..].Trim();
+        return !string.IsNullOrEmpty(xrefChainDisplay) && !string.IsNullOrEmpty(innerBlockName);
+    }
+
+    public static (Point3d Min, Point3d Max) TransformBounds(Extents3d ext, Matrix3d xform)
+    {
+        var minSrc = ext.MinPoint;
+        var maxSrc = ext.MaxPoint;
+        double minX = double.PositiveInfinity, minY = double.PositiveInfinity, minZ = double.PositiveInfinity;
+        double maxX = double.NegativeInfinity, maxY = double.NegativeInfinity, maxZ = double.NegativeInfinity;
+
+        for (int ix = 0; ix < 2; ix++)
+        {
+            double x = ix == 0 ? minSrc.X : maxSrc.X;
+            for (int iy = 0; iy < 2; iy++)
+            {
+                double y = iy == 0 ? minSrc.Y : maxSrc.Y;
+                for (int iz = 0; iz < 2; iz++)
+                {
+                    double z = iz == 0 ? minSrc.Z : maxSrc.Z;
+                    var p = new Point3d(x, y, z).TransformBy(xform);
+                    if (p.X < minX) minX = p.X;
+                    if (p.Y < minY) minY = p.Y;
+                    if (p.Z < minZ) minZ = p.Z;
+                    if (p.X > maxX) maxX = p.X;
+                    if (p.Y > maxY) maxY = p.Y;
+                    if (p.Z > maxZ) maxZ = p.Z;
+                }
+            }
+        }
+
+        return (new Point3d(minX, minY, minZ), new Point3d(maxX, maxY, maxZ));
+    }
+
+    public static List<XrefPlacement> CollectXrefPlacements(
+        Database hostDb,
+        Transaction hostTr,
+        string spaceScope = "all",
+        int maxDepth = 6)
+    {
+        var placements = new List<XrefPlacement>();
+        var scope = string.IsNullOrWhiteSpace(spaceScope) ? "all" : spaceScope.Trim().ToLowerInvariant();
+
+        void TraverseXrefDb(
+            Database parentDb,
+            Transaction parentTr,
+            BlockTableRecord containerBtr,
+            Matrix3d parentTransform,
+            string hostLayoutName,
+            bool isHostModelSpace,
+            ObjectId hostLayoutId,
+            List<string> handleChain,
+            List<string> nameChain,
+            HashSet<string> activeDbKeys,
+            int depth)
+        {
+            if (depth > maxDepth) return;
+
+            foreach (ObjectId entId in containerBtr)
+            {
+                if (parentTr.GetObject(entId, OpenMode.ForRead) is not BlockReference br || br.IsErased)
+                    continue;
+                if (br.BlockTableRecord.IsNull)
+                    continue;
+                if (parentTr.GetObject(br.BlockTableRecord, OpenMode.ForRead) is not BlockTableRecord defBtr)
+                    continue;
+                if (!defBtr.IsFromExternalReference)
+                    continue;
+
+                Database? childDb = null;
+                try
+                {
+                    childDb = defBtr.GetXrefDatabase(false);
+                }
+                catch
+                {
+                    childDb = null;
+                }
+
+                if (childDb == null)
+                    continue;
+
+                string xrefName = !string.IsNullOrWhiteSpace(defBtr.Name) ? defBtr.Name : (br.Name ?? "XREF");
+                string xrefPath = "";
+                try
+                {
+                    xrefPath = !string.IsNullOrWhiteSpace(defBtr.PathName) ? defBtr.PathName : (childDb.Filename ?? "");
+                }
+                catch
+                {
+                    xrefPath = defBtr.PathName ?? "";
+                }
+
+                string cycleKey = !string.IsNullOrEmpty(xrefPath)
+                    ? NormalizePathKey(xrefPath)
+                    : $"name:{xrefName.ToLowerInvariant()}";
+                if (!activeDbKeys.Add(cycleKey))
+                    continue;
+
+                var nextHandles = new List<string>(handleChain) { br.Handle.ToString() };
+                var nextNames = new List<string>(nameChain) { xrefName };
+                Matrix3d nextTransform = parentTransform * br.BlockTransform;
+                string chainDisplay = string.Join(" › ", nextNames);
+
+                placements.Add(new XrefPlacement(
+                    chainDisplay,
+                    xrefName,
+                    xrefPath,
+                    hostLayoutName,
+                    isHostModelSpace,
+                    hostLayoutId,
+                    childDb,
+                    nextTransform,
+                    nextHandles.ToArray(),
+                    nextNames.ToArray()));
+
+                try
+                {
+                    using var childTr = childDb.TransactionManager.StartTransaction();
+                    if (childTr.GetObject(childDb.BlockTableId, OpenMode.ForRead) is BlockTable childBt
+                        && childBt.Has(BlockTableRecord.ModelSpace)
+                        && childTr.GetObject(childBt[BlockTableRecord.ModelSpace], OpenMode.ForRead) is BlockTableRecord childMs)
+                    {
+                        TraverseXrefDb(
+                            childDb,
+                            childTr,
+                            childMs,
+                            nextTransform,
+                            hostLayoutName,
+                            isHostModelSpace,
+                            hostLayoutId,
+                            nextHandles,
+                            nextNames,
+                            activeDbKeys,
+                            depth + 1);
+                    }
+                    childTr.Commit();
+                }
+                catch
+                {
+                    // Skip unreadable nested XRef without aborting scan
+                }
+                finally
+                {
+                    activeDbKeys.Remove(cycleKey);
+                }
+            }
+        }
+
+        string hostKey = !string.IsNullOrWhiteSpace(hostDb.Filename) ? NormalizePathKey(hostDb.Filename) : "__host__";
+
+        foreach (var layoutBtrId in GetAllLayoutBlockIds(hostDb, hostTr))
+        {
+            if (hostTr.GetObject(layoutBtrId, OpenMode.ForRead) is not BlockTableRecord layoutBtr)
+                continue;
+
+            bool isModel = layoutBtr.Name.Equals(BlockTableRecord.ModelSpace, StringComparison.OrdinalIgnoreCase);
+            if (scope == "model" && !isModel) continue;
+            if (scope == "layouts" && isModel) continue;
+
+            string layoutName = isModel ? "Model" : layoutBtr.Name;
+            if (!layoutBtr.LayoutId.IsNull && hostTr.GetObject(layoutBtr.LayoutId, OpenMode.ForRead) is Layout layoutObj)
+            {
+                if (!string.IsNullOrWhiteSpace(layoutObj.LayoutName))
+                    layoutName = layoutObj.LayoutName;
+            }
+
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { hostKey };
+            TraverseXrefDb(
+                hostDb,
+                hostTr,
+                layoutBtr,
+                Matrix3d.Identity,
+                layoutName,
+                isModel,
+                layoutBtrId,
+                new List<string>(),
+                new List<string>(),
+                visited,
+                depth: 0);
+        }
+
+        return placements;
+    }
+
+    public static bool TryResolveXrefChain(
+        Database hostDb,
+        IReadOnlyList<string> xrefHandleChain,
+        out Database? leafDb,
+        out Matrix3d worldTransform,
+        out string? hostLayoutName,
+        out bool isHostModelSpace,
+        out string errorMessage)
+    {
+        leafDb = null;
+        worldTransform = Matrix3d.Identity;
+        hostLayoutName = null;
+        isHostModelSpace = true;
+        errorMessage = "";
+
+        if (xrefHandleChain == null || xrefHandleChain.Count == 0)
+        {
+            errorMessage = "Chaîne XRef manquante.";
+            return false;
+        }
+
+        Database currentDb = hostDb;
+        for (int i = 0; i < xrefHandleChain.Count; i++)
+        {
+            string linkHandle = (xrefHandleChain[i] ?? "").Trim();
+            if (string.IsNullOrEmpty(linkHandle))
+            {
+                errorMessage = "Handle de liaison XRef vide.";
+                return false;
+            }
+
+            using var tr = currentDb.TransactionManager.StartTransaction();
+            if (!TryResolveHandle(currentDb, linkHandle, out var brId))
+            {
+                errorMessage = $"L'insertion XRef #{linkHandle} est introuvable. Relancez le scan.";
+                return false;
+            }
+
+            if (tr.GetObject(brId, OpenMode.ForRead) is not BlockReference br)
+            {
+                errorMessage = $"L'entité #{linkHandle} n'est plus une référence XRef valide.";
+                return false;
+            }
+
+            if (i == 0 && !br.OwnerId.IsNull
+                && tr.GetObject(br.OwnerId, OpenMode.ForRead) is BlockTableRecord ownerBtr
+                && ownerBtr.IsLayout)
+            {
+                isHostModelSpace = ownerBtr.Name.Equals(BlockTableRecord.ModelSpace, StringComparison.OrdinalIgnoreCase);
+                hostLayoutName = isHostModelSpace ? "Model" : ownerBtr.Name;
+                if (!ownerBtr.LayoutId.IsNull && tr.GetObject(ownerBtr.LayoutId, OpenMode.ForRead) is Layout layoutObj)
+                {
+                    if (!string.IsNullOrWhiteSpace(layoutObj.LayoutName))
+                        hostLayoutName = layoutObj.LayoutName;
+                }
+            }
+
+            worldTransform = worldTransform * br.BlockTransform;
+
+            if (br.BlockTableRecord.IsNull
+                || tr.GetObject(br.BlockTableRecord, OpenMode.ForRead) is not BlockTableRecord btr
+                || !btr.IsFromExternalReference)
+            {
+                errorMessage = $"La définition liée à #{linkHandle} n'est plus une XRef active.";
+                return false;
+            }
+
+            Database? nextDb = null;
+            try
+            {
+                nextDb = btr.GetXrefDatabase(false);
+            }
+            catch
+            {
+                nextDb = null;
+            }
+
+            tr.Commit();
+
+            if (nextDb == null)
+            {
+                errorMessage = $"La XRef « {btr.Name} » est déchargée ou introuvable.";
+                return false;
+            }
+
+            currentDb = nextDb;
+        }
+
+        leafDb = currentDb;
+        return true;
     }
 
     public static void EnsureExpectedDocument(Document doc, string expectedDocument, bool required = false)

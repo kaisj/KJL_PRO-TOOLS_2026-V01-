@@ -2630,6 +2630,7 @@ public sealed class CadDocumentOps
 
         bool caseSensitive = CadHelpers.GetBool(body, "caseSensitive", false);
         bool exactMatch = CadHelpers.GetBool(body, "exactMatch", false);
+        bool includeXrefs = CadHelpers.GetBool(body, "includeXrefs", false);
         string spaceScope = CadHelpers.GetString(body, "spaceScope", "all").Trim().ToLowerInvariant();
         string layerFilter = CadHelpers.GetString(body, "layerFilter").Trim();
         int maxResults = Math.Clamp(CadHelpers.GetInt(body, "maxResults", 500), 10, 2000);
@@ -2663,12 +2664,11 @@ public sealed class CadDocumentOps
             bool truncated = false;
             int totalScanned = 0;
 
-            // Cache nested definition matches per BlockTableRecord ObjectId so repeated insertions stay fast.
-            var nestedCache = new Dictionary<ObjectId, List<(string text, string path, string entityKind)>>();
-
-            List<(string text, string path, string entityKind)> GetNestedMatches(
+            static List<(string text, string path, string entityKind)> GetNestedMatches(
                 ObjectId blockDefId,
                 Transaction tr,
+                Dictionary<ObjectId, List<(string text, string path, string entityKind)>> nestedCache,
+                Func<string?, bool> isMatch,
                 int depth,
                 HashSet<ObjectId> ancestors)
             {
@@ -2693,31 +2693,31 @@ public sealed class CadDocumentOps
 
                     if (childEnt is DBText subTxt)
                     {
-                        if (IsMatch(subTxt.TextString))
+                        if (isMatch(subTxt.TextString))
                             list.Add((subTxt.TextString, btr.Name, "Texte imbriqué"));
                     }
                     else if (childEnt is MText subMtxt)
                     {
                         var mtText = !string.IsNullOrWhiteSpace(subMtxt.Text) ? subMtxt.Text : subMtxt.Contents;
-                        if (IsMatch(mtText))
+                        if (isMatch(mtText))
                             list.Add((mtText.Replace('\r', ' ').Replace('\n', ' ').Trim(), btr.Name, "MText imbriqué"));
                     }
                     else if (childEnt is BlockReference subBr)
                     {
                         var subName = CadHelpers.GetEffectiveBlockName(subBr, tr, out _);
-                        if (IsMatch(subName))
+                        if (isMatch(subName))
                             list.Add((subName, btr.Name, "Sous-bloc"));
 
                         foreach (ObjectId attId in subBr.AttributeCollection)
                         {
                             if (tr.GetObject(attId, OpenMode.ForRead) is AttributeReference subAtt && !subAtt.IsErased)
                             {
-                                if (IsMatch(subAtt.TextString) || IsMatch(subAtt.Tag))
+                                if (isMatch(subAtt.TextString) || isMatch(subAtt.Tag))
                                     list.Add(($"{subAtt.Tag}: {subAtt.TextString}", $"{btr.Name} › {subName}", "Attribut imbriqué"));
                             }
                         }
 
-                        var deeper = GetNestedMatches(subBr.BlockTableRecord, tr, depth + 1, ancestors);
+                        var deeper = GetNestedMatches(subBr.BlockTableRecord, tr, nestedCache, isMatch, depth + 1, ancestors);
                         foreach (var item in deeper)
                         {
                             list.Add((item.text, $"{btr.Name} › {item.path}", item.entityKind));
@@ -2742,8 +2742,13 @@ public sealed class CadDocumentOps
                 string layer,
                 string layoutName,
                 bool isModelSpace,
-                Point3d center,
-                string blockName = "")
+                Point3d worldCenter,
+                (Point3d Min, Point3d Max)? worldBounds,
+                string blockName = "",
+                bool isXref = false,
+                string xrefName = "",
+                string[]? xrefHandleChain = null,
+                string? blockPreviewKey = null)
             {
                 if (results.Count >= maxResults)
                 {
@@ -2751,9 +2756,10 @@ public sealed class CadDocumentOps
                     return;
                 }
                 categoryCounts[category] = categoryCounts.GetValueOrDefault(category) + 1;
+                string chainKey = xrefHandleChain is { Length: > 0 } ? string.Join(">", xrefHandleChain) : "host";
                 results.Add(new
                 {
-                    id = $"{handle}:{category}:{results.Count}",
+                    id = $"{(isXref ? "xref" : "host")}:{chainKey}:{handle}:{category}:{results.Count}",
                     handle,
                     category,
                     categoryLabel,
@@ -2763,11 +2769,270 @@ public sealed class CadDocumentOps
                     layer,
                     layoutName,
                     isModelSpace,
-                    x = Math.Round(center.X, 3),
-                    y = Math.Round(center.Y, 3),
-                    z = Math.Round(center.Z, 3),
+                    x = Math.Round(worldCenter.X, 3),
+                    y = Math.Round(worldCenter.Y, 3),
+                    z = Math.Round(worldCenter.Z, 3),
                     blockName = string.IsNullOrEmpty(blockName) ? null : blockName,
+                    blockPreviewKey = string.IsNullOrEmpty(blockPreviewKey) ? null : blockPreviewKey,
+                    isXref,
+                    xrefName = string.IsNullOrEmpty(xrefName) ? null : xrefName,
+                    xrefHandleChain = xrefHandleChain is { Length: > 0 } ? xrefHandleChain : null,
+                    bounds = worldBounds.HasValue
+                        ? new
+                        {
+                            minX = Math.Round(worldBounds.Value.Min.X, 4),
+                            minY = Math.Round(worldBounds.Value.Min.Y, 4),
+                            minZ = Math.Round(worldBounds.Value.Min.Z, 4),
+                            maxX = Math.Round(worldBounds.Value.Max.X, 4),
+                            maxY = Math.Round(worldBounds.Value.Max.Y, 4),
+                            maxZ = Math.Round(worldBounds.Value.Max.Z, 4),
+                        }
+                        : null,
                 });
+            }
+
+            void ScanContainer(
+                BlockTableRecord containerBtr,
+                Transaction containerTr,
+                Matrix3d worldTransform,
+                string layoutName,
+                bool isModel,
+                bool isXref,
+                string xrefChainDisplay,
+                string leafXrefName,
+                string[]? xrefHandleChain)
+            {
+                var nestedCache = new Dictionary<ObjectId, List<(string text, string path, string entityKind)>>();
+
+                (Point3d worldCenter, (Point3d Min, Point3d Max)? worldBounds) ComputeWorldGeometry(Entity targetEnt, Point3d localFallback)
+                {
+                    var localCenter = GetSearchEntityCenter(targetEnt, localFallback);
+                    var worldCenter = isXref ? localCenter.TransformBy(worldTransform) : localCenter;
+                    (Point3d Min, Point3d Max)? worldBounds = null;
+                    if (TryGetSearchEntityExtents(targetEnt, out var localExt))
+                    {
+                        worldBounds = isXref
+                            ? CadHelpers.TransformBounds(localExt, worldTransform)
+                            : (localExt.MinPoint, localExt.MaxPoint);
+                        worldCenter = new Point3d(
+                            (worldBounds.Value.Min.X + worldBounds.Value.Max.X) * 0.5,
+                            (worldBounds.Value.Min.Y + worldBounds.Value.Max.Y) * 0.5,
+                            (worldBounds.Value.Min.Z + worldBounds.Value.Max.Z) * 0.5);
+                    }
+                    return (worldCenter, worldBounds);
+                }
+
+                foreach (ObjectId entId in containerBtr)
+                {
+                    if (truncated) break;
+                    if (containerTr.GetObject(entId, OpenMode.ForRead) is not Entity ent || ent.IsErased)
+                        continue;
+
+                    totalScanned++;
+                    string rawLayer = string.IsNullOrWhiteSpace(ent.Layer) ? "0" : ent.Layer;
+                    string displayLayer = isXref ? $"{leafXrefName}|{rawLayer}" : rawLayer;
+                    availableLayers.Add(displayLayer);
+
+                    if (!string.IsNullOrEmpty(layerFilter))
+                    {
+                        bool matchesLayer = CadHelpers.MatchesWildcard(displayLayer, layerFilter)
+                            || (isXref && CadHelpers.MatchesWildcard(rawLayer, layerFilter));
+                        if (!matchesLayer) continue;
+                    }
+
+                    string handle = ent.Handle.ToString();
+                    string xrefPrefix = isXref ? $"[XRef {xrefChainDisplay}] " : "";
+
+                    if (ent is DBText dbText)
+                    {
+                        if (HasCategory("text") && IsMatch(dbText.TextString))
+                        {
+                            var (center, bounds) = ComputeWorldGeometry(ent, dbText.Position);
+                            AddResult(handle, "text", "Texte", dbText.TextString.Trim(), $"{xrefPrefix}Texte simple (DBText)", "DBText", displayLayer, layoutName, isModel, center, bounds, "", isXref, xrefChainDisplay, xrefHandleChain);
+                        }
+                    }
+                    else if (ent is MText mtext)
+                    {
+                        if (HasCategory("mtext"))
+                        {
+                            var rawText = !string.IsNullOrWhiteSpace(mtext.Text) ? mtext.Text : mtext.Contents;
+                            if (IsMatch(rawText))
+                            {
+                                var (center, bounds) = ComputeWorldGeometry(ent, mtext.Location);
+                                AddResult(handle, "mtext", "MText", rawText.Replace('\r', ' ').Replace('\n', ' ').Trim(), $"{xrefPrefix}Texte multiligne (MText)", "MText", displayLayer, layoutName, isModel, center, bounds, "", isXref, xrefChainDisplay, xrefHandleChain);
+                            }
+                        }
+                    }
+                    else if (ent is Table table)
+                    {
+                        if (HasCategory("table"))
+                        {
+                            try
+                            {
+                                int rows = table.Rows.Count;
+                                int cols = table.Columns.Count;
+                                for (int r = 0; r < rows && !truncated; r++)
+                                {
+                                    for (int c = 0; c < cols && !truncated; c++)
+                                    {
+                                        string cellText = table.Cells[r, c].TextString ?? "";
+                                        if (IsMatch(cellText))
+                                        {
+                                            var (center, bounds) = ComputeWorldGeometry(ent, table.Position);
+                                            AddResult(
+                                                handle,
+                                                "table",
+                                                "Tableau",
+                                                cellText.Replace('\r', ' ').Replace('\n', ' ').Trim(),
+                                                $"{xrefPrefix}Cellule L{r + 1}:C{c + 1}",
+                                                "Table",
+                                                displayLayer,
+                                                layoutName,
+                                                isModel,
+                                                center,
+                                                bounds,
+                                                "",
+                                                isXref,
+                                                xrefChainDisplay,
+                                                xrefHandleChain);
+                                        }
+                                    }
+                                }
+                            }
+                            catch
+                            {
+                                // Ignore unreadable merged/corrupt table cells
+                            }
+                        }
+                    }
+                    else if (ent is BlockReference br)
+                    {
+                        string blockName = CadHelpers.GetEffectiveBlockName(br, containerTr, out string rawBlockName);
+                        bool brIsXrefAttachment = false;
+                        if (!br.BlockTableRecord.IsNull
+                            && containerTr.GetObject(br.BlockTableRecord, OpenMode.ForRead) is BlockTableRecord defBtr)
+                        {
+                            brIsXrefAttachment = defBtr.IsFromExternalReference;
+                        }
+
+                        var (center, bounds) = ComputeWorldGeometry(ent, br.Position);
+                        string? previewKey = isXref && !brIsXrefAttachment && !string.IsNullOrEmpty(blockName)
+                            ? CadHelpers.MakeXrefBlockKey(xrefChainDisplay, blockName)
+                            : null;
+
+                        if (HasCategory("block") && (IsMatch(blockName) || (!string.IsNullOrEmpty(rawBlockName) && IsMatch(rawBlockName))))
+                        {
+                            string ctx = brIsXrefAttachment
+                                ? $"{xrefPrefix}Référence externe (XRef)"
+                                : !string.Equals(blockName, rawBlockName, StringComparison.Ordinal) && !string.IsNullOrEmpty(rawBlockName)
+                                    ? $"{xrefPrefix}Bloc dynamique ({rawBlockName})"
+                                    : $"{xrefPrefix}Insertion de bloc";
+                            AddResult(handle, "block", "Bloc", blockName, ctx, "BlockReference", displayLayer, layoutName, isModel, center, bounds, blockName, isXref, xrefChainDisplay, xrefHandleChain, previewKey);
+                        }
+
+                        if (!brIsXrefAttachment && HasCategory("attribute"))
+                        {
+                            foreach (ObjectId attId in br.AttributeCollection)
+                            {
+                                if (truncated) break;
+                                if (containerTr.GetObject(attId, OpenMode.ForRead) is not AttributeReference attRef || attRef.IsErased)
+                                    continue;
+
+                                if (IsMatch(attRef.TextString) || IsMatch(attRef.Tag))
+                                {
+                                    var (attCenter, attBounds) = ComputeWorldGeometry(attRef, attRef.Position);
+                                    var rawAttLayer = string.IsNullOrWhiteSpace(attRef.Layer) ? rawLayer : attRef.Layer;
+                                    var attLayer = isXref ? $"{leafXrefName}|{rawAttLayer}" : rawAttLayer;
+                                    AddResult(
+                                        attRef.Handle.ToString(),
+                                        "attribute",
+                                        "Attribut",
+                                        string.IsNullOrEmpty(attRef.TextString) ? attRef.Tag : attRef.TextString,
+                                        $"{xrefPrefix}Bloc {blockName} · Tag [{attRef.Tag}]",
+                                        "AttributeReference",
+                                        attLayer,
+                                        layoutName,
+                                        isModel,
+                                        attCenter,
+                                        attBounds,
+                                        blockName,
+                                        isXref,
+                                        xrefChainDisplay,
+                                        xrefHandleChain,
+                                        previewKey);
+                                }
+                            }
+                        }
+
+                        if (!brIsXrefAttachment && HasCategory("nested") && !truncated)
+                        {
+                            var nestedMatches = GetNestedMatches(br.BlockTableRecord, containerTr, nestedCache, IsMatch, 0, new HashSet<ObjectId>());
+                            foreach (var nested in nestedMatches)
+                            {
+                                if (truncated) break;
+                                AddResult(
+                                    handle,
+                                    "nested",
+                                    "Dans bloc",
+                                    nested.text,
+                                    $"{xrefPrefix}{nested.entityKind} · {nested.path}",
+                                    "BlockReference",
+                                    displayLayer,
+                                    layoutName,
+                                    isModel,
+                                    center,
+                                    bounds,
+                                    blockName,
+                                    isXref,
+                                    xrefChainDisplay,
+                                    xrefHandleChain,
+                                    previewKey);
+                            }
+                        }
+                    }
+                    else if (ent is MLeader ml)
+                    {
+                        if (HasCategory("mleader"))
+                        {
+                            string? mlText = null;
+                            Point3d fallback = Point3d.Origin;
+                            if (ml.ContentType == ContentType.MTextContent && ml.MText != null)
+                            {
+                                mlText = !string.IsNullOrWhiteSpace(ml.MText.Text) ? ml.MText.Text : ml.MText.Contents;
+                                fallback = ml.MText.Location;
+                            }
+                            else if (ml.ContentType == ContentType.BlockContent && !ml.BlockContentId.IsNull)
+                            {
+                                if (containerTr.GetObject(ml.BlockContentId, OpenMode.ForRead) is BlockTableRecord mlBtr)
+                                    mlText = mlBtr.Name;
+                                fallback = ml.BlockPosition;
+                            }
+
+                            if (IsMatch(mlText))
+                            {
+                                var (center, bounds) = ComputeWorldGeometry(ent, fallback);
+                                AddResult(handle, "mleader", "Repère", mlText!.Replace('\r', ' ').Replace('\n', ' ').Trim(), $"{xrefPrefix}Ligne de repère (MLeader)", "MLeader", displayLayer, layoutName, isModel, center, bounds, "", isXref, xrefChainDisplay, xrefHandleChain);
+                            }
+                        }
+                    }
+                    else if (ent is Dimension dim)
+                    {
+                        if (HasCategory("dimension"))
+                        {
+                            string measured = Math.Round(dim.Measurement, 3).ToString(CultureInfo.InvariantCulture);
+                            string rawDim = dim.DimensionText ?? "";
+                            string displayDim = string.IsNullOrWhiteSpace(rawDim)
+                                ? measured
+                                : rawDim.Replace("<>", measured);
+
+                            if (IsMatch(displayDim) || IsMatch(rawDim))
+                            {
+                                var (center, bounds) = ComputeWorldGeometry(ent, dim.TextPosition);
+                                AddResult(handle, "dimension", "Cotation", displayDim, $"{xrefPrefix}Cotation ({ent.GetType().Name})", ent.GetType().Name, displayLayer, layoutName, isModel, center, bounds, "", isXref, xrefChainDisplay, xrefHandleChain);
+                            }
+                        }
+                    }
+                }
             }
 
             using var tr = db.TransactionManager.StartTransaction();
@@ -2790,183 +3055,53 @@ public sealed class CadDocumentOps
                         layoutName = layoutObj.LayoutName;
                 }
 
-                foreach (ObjectId entId in layoutBtr)
+                ScanContainer(
+                    layoutBtr,
+                    tr,
+                    Matrix3d.Identity,
+                    layoutName,
+                    isModel,
+                    isXref: false,
+                    xrefChainDisplay: "",
+                    leafXrefName: "",
+                    xrefHandleChain: null);
+            }
+
+            int xrefsScanned = 0;
+            if (includeXrefs && !truncated)
+            {
+                var xrefPlacements = CadHelpers.CollectXrefPlacements(db, tr, spaceScope);
+                var distinctXrefs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var placement in xrefPlacements)
                 {
                     if (truncated) break;
-                    if (tr.GetObject(entId, OpenMode.ForRead) is not Entity ent || ent.IsErased)
-                        continue;
-
-                    totalScanned++;
-                    string layer = string.IsNullOrWhiteSpace(ent.Layer) ? "0" : ent.Layer;
-                    availableLayers.Add(layer);
-
-                    if (!string.IsNullOrEmpty(layerFilter) && !CadHelpers.MatchesWildcard(layer, layerFilter))
-                        continue;
-
-                    string handle = ent.Handle.ToString();
-
-                    if (ent is DBText dbText)
+                    distinctXrefs.Add(placement.XrefChainDisplay);
+                    try
                     {
-                        if (HasCategory("text") && IsMatch(dbText.TextString))
+                        using var xTr = placement.XrefDatabase.TransactionManager.StartTransaction();
+                        if (xTr.GetObject(placement.XrefDatabase.BlockTableId, OpenMode.ForRead) is BlockTable xBt
+                            && xBt.Has(BlockTableRecord.ModelSpace)
+                            && xTr.GetObject(xBt[BlockTableRecord.ModelSpace], OpenMode.ForRead) is BlockTableRecord xMs)
                         {
-                            var center = GetSearchEntityCenter(ent, dbText.Position);
-                            AddResult(handle, "text", "Texte", dbText.TextString.Trim(), "Texte simple (DBText)", "DBText", layer, layoutName, isModel, center);
+                            ScanContainer(
+                                xMs,
+                                xTr,
+                                placement.WorldTransform,
+                                placement.HostLayoutName,
+                                placement.IsHostModelSpace,
+                                isXref: true,
+                                xrefChainDisplay: placement.XrefChainDisplay,
+                                leafXrefName: placement.LeafXrefName,
+                                xrefHandleChain: placement.XrefHandleChain);
                         }
+                        xTr.Commit();
                     }
-                    else if (ent is MText mtext)
+                    catch
                     {
-                        if (HasCategory("mtext"))
-                        {
-                            var rawText = !string.IsNullOrWhiteSpace(mtext.Text) ? mtext.Text : mtext.Contents;
-                            if (IsMatch(rawText))
-                            {
-                                var center = GetSearchEntityCenter(ent, mtext.Location);
-                                AddResult(handle, "mtext", "MText", rawText.Replace('\r', ' ').Replace('\n', ' ').Trim(), "Texte multiligne (MText)", "MText", layer, layoutName, isModel, center);
-                            }
-                        }
-                    }
-                    else if (ent is Table table)
-                    {
-                        if (HasCategory("table"))
-                        {
-                            try
-                            {
-                                int rows = table.Rows.Count;
-                                int cols = table.Columns.Count;
-                                for (int r = 0; r < rows && !truncated; r++)
-                                {
-                                    for (int c = 0; c < cols && !truncated; c++)
-                                    {
-                                        string cellText = table.Cells[r, c].TextString ?? "";
-                                        if (IsMatch(cellText))
-                                        {
-                                            var center = GetSearchEntityCenter(ent, table.Position);
-                                            AddResult(
-                                                handle,
-                                                "table",
-                                                "Tableau",
-                                                cellText.Replace('\r', ' ').Replace('\n', ' ').Trim(),
-                                                $"Cellule L{r + 1}:C{c + 1}",
-                                                "Table",
-                                                layer,
-                                                layoutName,
-                                                isModel,
-                                                center);
-                                        }
-                                    }
-                                }
-                            }
-                            catch
-                            {
-                                // Ignore unreadable merged/corrupt table cells
-                            }
-                        }
-                    }
-                    else if (ent is BlockReference br)
-                    {
-                        string blockName = CadHelpers.GetEffectiveBlockName(br, tr, out string rawBlockName);
-                        var center = GetSearchEntityCenter(ent, br.Position);
-
-                        if (HasCategory("block") && (IsMatch(blockName) || (!string.IsNullOrEmpty(rawBlockName) && IsMatch(rawBlockName))))
-                        {
-                            string ctx = !string.Equals(blockName, rawBlockName, StringComparison.Ordinal) && !string.IsNullOrEmpty(rawBlockName)
-                                ? $"Bloc dynamique ({rawBlockName})"
-                                : "Insertion de bloc";
-                            AddResult(handle, "block", "Bloc", blockName, ctx, "BlockReference", layer, layoutName, isModel, center, blockName);
-                        }
-
-                        if (HasCategory("attribute"))
-                        {
-                            foreach (ObjectId attId in br.AttributeCollection)
-                            {
-                                if (truncated) break;
-                                if (tr.GetObject(attId, OpenMode.ForRead) is not AttributeReference attRef || attRef.IsErased)
-                                    continue;
-
-                                if (IsMatch(attRef.TextString) || IsMatch(attRef.Tag))
-                                {
-                                    var attCenter = GetSearchEntityCenter(attRef, attRef.Position);
-                                    var attLayer = string.IsNullOrWhiteSpace(attRef.Layer) ? layer : attRef.Layer;
-                                    AddResult(
-                                        attRef.Handle.ToString(),
-                                        "attribute",
-                                        "Attribut",
-                                        string.IsNullOrEmpty(attRef.TextString) ? attRef.Tag : attRef.TextString,
-                                        $"Bloc {blockName} · Tag [{attRef.Tag}]",
-                                        "AttributeReference",
-                                        attLayer,
-                                        layoutName,
-                                        isModel,
-                                        attCenter,
-                                        blockName);
-                                }
-                            }
-                        }
-
-                        if (HasCategory("nested") && !truncated)
-                        {
-                            var nestedMatches = GetNestedMatches(br.BlockTableRecord, tr, 0, new HashSet<ObjectId>());
-                            foreach (var nested in nestedMatches)
-                            {
-                                if (truncated) break;
-                                AddResult(
-                                    handle,
-                                    "nested",
-                                    "Dans bloc",
-                                    nested.text,
-                                    $"{nested.entityKind} · {nested.path}",
-                                    "BlockReference",
-                                    layer,
-                                    layoutName,
-                                    isModel,
-                                    center,
-                                    blockName);
-                            }
-                        }
-                    }
-                    else if (ent is MLeader ml)
-                    {
-                        if (HasCategory("mleader"))
-                        {
-                            string? mlText = null;
-                            Point3d fallback = Point3d.Origin;
-                            if (ml.ContentType == ContentType.MTextContent && ml.MText != null)
-                            {
-                                mlText = !string.IsNullOrWhiteSpace(ml.MText.Text) ? ml.MText.Text : ml.MText.Contents;
-                                fallback = ml.MText.Location;
-                            }
-                            else if (ml.ContentType == ContentType.BlockContent && !ml.BlockContentId.IsNull)
-                            {
-                                if (tr.GetObject(ml.BlockContentId, OpenMode.ForRead) is BlockTableRecord mlBtr)
-                                    mlText = mlBtr.Name;
-                                fallback = ml.BlockPosition;
-                            }
-
-                            if (IsMatch(mlText))
-                            {
-                                var center = GetSearchEntityCenter(ent, fallback);
-                                AddResult(handle, "mleader", "Repère", mlText!.Replace('\r', ' ').Replace('\n', ' ').Trim(), "Ligne de repère (MLeader)", "MLeader", layer, layoutName, isModel, center);
-                            }
-                        }
-                    }
-                    else if (ent is Dimension dim)
-                    {
-                        if (HasCategory("dimension"))
-                        {
-                            string measured = Math.Round(dim.Measurement, 3).ToString(CultureInfo.InvariantCulture);
-                            string rawDim = dim.DimensionText ?? "";
-                            string displayDim = string.IsNullOrWhiteSpace(rawDim)
-                                ? measured
-                                : rawDim.Replace("<>", measured);
-
-                            if (IsMatch(displayDim) || IsMatch(rawDim))
-                            {
-                                var center = GetSearchEntityCenter(ent, dim.TextPosition);
-                                AddResult(handle, "dimension", "Cotation", displayDim, $"Cotation ({ent.GetType().Name})", ent.GetType().Name, layer, layoutName, isModel, center);
-                            }
-                        }
+                        // Ignore unreadable/unloaded XRef without aborting host results
                     }
                 }
+                xrefsScanned = distinctXrefs.Count;
             }
 
             tr.Commit();
@@ -2976,6 +3111,8 @@ public sealed class CadDocumentOps
                 success = true,
                 query,
                 document = Path.GetFileName(doc.Name),
+                includeXrefs,
+                xrefsScanned,
                 totalScanned,
                 totalMatches = results.Count,
                 truncated,
@@ -2991,6 +3128,21 @@ public sealed class CadDocumentOps
         var handle = CadHelpers.GetString(body, "handle").Trim();
         var expectedDocument = CadHelpers.GetString(body, "expectedDocument").Trim();
         bool bringToFront = CadHelpers.GetBool(body, "bringToFront", true);
+        bool isXref = CadHelpers.GetBool(body, "isXref", false);
+        string requestedLayout = CadHelpers.GetString(body, "layoutName").Trim();
+
+        var xrefHandleChain = new List<string>();
+        if (body.ValueKind == JsonValueKind.Object
+            && body.TryGetProperty("xrefHandleChain", out var chainEl)
+            && chainEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in chainEl.EnumerateArray())
+            {
+                var h = item.GetString()?.Trim();
+                if (!string.IsNullOrEmpty(h))
+                    xrefHandleChain.Add(h);
+            }
+        }
 
         if (string.IsNullOrEmpty(handle))
             throw new ApiException(400, "Handle de l'entité manquant.");
@@ -3001,17 +3153,74 @@ public sealed class CadDocumentOps
                 CadHelpers.EnsureExpectedDocument(doc, expectedDocument, required: false);
 
             var db = doc.Database;
-            ObjectId entId;
             ObjectId selectId = ObjectId.Null;
-            string? targetLayoutName = null;
+            string? targetLayoutName = string.IsNullOrWhiteSpace(requestedLayout) ? null : requestedLayout;
             bool isTargetModelSpace = true;
-            Extents3d? extents = null;
+            (Point3d Min, Point3d Max)? resolvedBounds = null;
             Point3d fallbackCenter = Point3d.Origin;
             string entityType = "";
 
-            using (var tr = db.TransactionManager.StartTransaction())
+            if (isXref || xrefHandleChain.Count > 0)
             {
-                if (!CadHelpers.TryResolveHandle(db, handle, out entId))
+                if (xrefHandleChain.Count > 0)
+                {
+                    if (!CadHelpers.TryResolveXrefChain(
+                        db,
+                        xrefHandleChain,
+                        out var leafDb,
+                        out var worldTransform,
+                        out var resolvedLayoutName,
+                        out var resolvedIsModel,
+                        out var chainError) || leafDb == null)
+                    {
+                        throw new ApiException(404, string.IsNullOrEmpty(chainError) ? "XRef introuvable." : chainError);
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(resolvedLayoutName))
+                    {
+                        targetLayoutName = resolvedLayoutName;
+                        isTargetModelSpace = resolvedIsModel;
+                    }
+
+                    using var xTr = leafDb.TransactionManager.StartTransaction();
+                    if (!CadHelpers.TryResolveHandle(leafDb, handle, out var xEntId))
+                        throw new ApiException(404, "Cet élément n'existe plus dans l'XRef. Relancez l'analyse.");
+                    if (xTr.GetObject(xEntId, OpenMode.ForRead) is not Entity xEnt)
+                        throw new ApiException(409, "L'objet XRef ciblé n'est pas une entité graphique.");
+
+                    entityType = xEnt.GetType().Name;
+                    fallbackCenter = GetSearchFallbackPoint(xEnt).TransformBy(worldTransform);
+                    if (TryGetSearchEntityExtents(xEnt, out var localExt))
+                    {
+                        resolvedBounds = CadHelpers.TransformBounds(localExt, worldTransform);
+                    }
+                    xTr.Commit();
+                }
+
+                // Fallback to payload bounds if XRef bounds were unavailable or chain omitted
+                if (!resolvedBounds.HasValue
+                    && body.ValueKind == JsonValueKind.Object
+                    && body.TryGetProperty("bounds", out var bEl)
+                    && bEl.ValueKind == JsonValueKind.Object)
+                {
+                    double minX = CadHelpers.GetDouble(bEl, "minX", double.NaN);
+                    double minY = CadHelpers.GetDouble(bEl, "minY", double.NaN);
+                    double minZ = CadHelpers.GetDouble(bEl, "minZ", 0.0);
+                    double maxX = CadHelpers.GetDouble(bEl, "maxX", double.NaN);
+                    double maxY = CadHelpers.GetDouble(bEl, "maxY", double.NaN);
+                    double maxZ = CadHelpers.GetDouble(bEl, "maxZ", 0.0);
+                    if (double.IsFinite(minX) && double.IsFinite(minY) && double.IsFinite(maxX) && double.IsFinite(maxY))
+                    {
+                        resolvedBounds = (
+                            new Point3d(Math.Min(minX, maxX), Math.Min(minY, maxY), Math.Min(minZ, maxZ)),
+                            new Point3d(Math.Max(minX, maxX), Math.Max(minY, maxY), Math.Max(minZ, maxZ)));
+                    }
+                }
+            }
+            else
+            {
+                using var tr = db.TransactionManager.StartTransaction();
+                if (!CadHelpers.TryResolveHandle(db, handle, out var entId))
                     throw new ApiException(404, "Cet élément n'existe plus dans le dessin actif. Relancez la recherche.");
 
                 if (tr.GetObject(entId, OpenMode.ForRead) is not Entity ent)
@@ -3039,13 +3248,9 @@ public sealed class CadDocumentOps
                 }
 
                 fallbackCenter = GetSearchFallbackPoint(ent);
-                try
+                if (TryGetSearchEntityExtents(ent, out var ext))
                 {
-                    extents = ent.GeometricExtents;
-                }
-                catch
-                {
-                    // Fallback to position point when GeometricExtents is unavailable
+                    resolvedBounds = (ext.MinPoint, ext.MaxPoint);
                 }
 
                 tr.Commit();
@@ -3070,15 +3275,15 @@ public sealed class CadDocumentOps
                 }
             }
 
-            var center = extents.HasValue
+            var center = resolvedBounds.HasValue
                 ? new Point3d(
-                    (extents.Value.MinPoint.X + extents.Value.MaxPoint.X) * 0.5,
-                    (extents.Value.MinPoint.Y + extents.Value.MaxPoint.Y) * 0.5,
-                    (extents.Value.MinPoint.Z + extents.Value.MaxPoint.Z) * 0.5)
+                    (resolvedBounds.Value.Min.X + resolvedBounds.Value.Max.X) * 0.5,
+                    (resolvedBounds.Value.Min.Y + resolvedBounds.Value.Max.Y) * 0.5,
+                    (resolvedBounds.Value.Min.Z + resolvedBounds.Value.Max.Z) * 0.5)
                 : fallbackCenter;
 
-            double entityW = extents.HasValue ? Math.Abs(extents.Value.MaxPoint.X - extents.Value.MinPoint.X) : 0.0;
-            double entityH = extents.HasValue ? Math.Abs(extents.Value.MaxPoint.Y - extents.Value.MinPoint.Y) : 0.0;
+            double entityW = resolvedBounds.HasValue ? Math.Abs(resolvedBounds.Value.Max.X - resolvedBounds.Value.Min.X) : 0.0;
+            double entityH = resolvedBounds.HasValue ? Math.Abs(resolvedBounds.Value.Max.Y - resolvedBounds.Value.Min.Y) : 0.0;
 
             using (var view = doc.Editor.GetCurrentView())
             {
@@ -3096,8 +3301,8 @@ public sealed class CadDocumentOps
 
             try
             {
-                if (!selectId.IsNull)
-                    doc.Editor.SetImpliedSelection(new[] { selectId });
+                // Never pass an ObjectId belonging to an XRef database to SetImpliedSelection (throws eWrongDatabase).
+                doc.Editor.SetImpliedSelection(!selectId.IsNull ? new[] { selectId } : Array.Empty<ObjectId>());
             }
             catch
             {
@@ -3112,10 +3317,28 @@ public sealed class CadDocumentOps
             {
                 success = true,
                 handle,
+                isXref = isXref || xrefHandleChain.Count > 0,
                 entityType,
                 layoutName = targetLayoutName ?? LayoutManager.Current.CurrentLayout,
             };
         });
+    }
+
+    private static bool TryGetSearchEntityExtents(Entity ent, out Extents3d extents)
+    {
+        try
+        {
+            extents = ent.GeometricExtents;
+            return double.IsFinite(extents.MinPoint.X)
+                && double.IsFinite(extents.MinPoint.Y)
+                && double.IsFinite(extents.MaxPoint.X)
+                && double.IsFinite(extents.MaxPoint.Y);
+        }
+        catch
+        {
+            extents = default;
+            return false;
+        }
     }
 
     private static Point3d GetSearchFallbackPoint(Entity ent) => ent switch

@@ -57,6 +57,8 @@ interface BatchImportResult {
 interface BlockDetails {
   success: boolean;
   name: string;
+  displayName?: string;
+  xrefName?: string;
   type: string;
   isXRef: boolean;
   instanceCount: number;
@@ -370,10 +372,24 @@ const BlockInstanceEditor: React.FC<BlockInstanceEditorProps> = ({
   }, [details?.isXRef, drafts, dirtyHandles]);
 
   const zoomToInstance = async (instance: BlockInstance) => {
-    setSelectedHandle(instance.handle);
-    setZoomingHandle(instance.handle);
+    const zoomKey = instance.instanceKey || instance.handle;
+    setSelectedHandle(zoomKey);
+    setZoomingHandle(zoomKey);
     try {
-      const result = await CADService.zoomBlockInstance(blockName, instance.handle, activeFile);
+      const result = await CADService.zoomBlockInstance(
+        blockName,
+        instance.handle,
+        activeFile,
+        instance.isXref || details?.isXRef
+          ? {
+              isXref: instance.isXref ?? details?.isXRef,
+              xrefName: instance.xrefName ?? details?.xrefName,
+              xrefHandleChain: instance.xrefHandleChain,
+              layoutName: instance.layoutName,
+              bounds: instance.bounds,
+            }
+          : undefined
+      );
       if (!result?.success) throw new Error(result?.error || 'AutoCAD n’a pas confirmé le zoom.');
     } catch (error) {
       addToast(`Zoom sur l’occurrence impossible : ${error instanceof Error ? error.message : String(error)}`, 'error');
@@ -1089,7 +1105,8 @@ const BlockInstanceEditor: React.FC<BlockInstanceEditorProps> = ({
             </div>
             <div className="min-w-0">
               <h2 id="block-instance-editor-title" className="truncate text-base font-black text-slate-900 dark:text-white">
-                Occurrences · {blockName}
+                Occurrences · {details?.displayName || blockName}
+                {details?.xrefName ? ` (${details.xrefName})` : ''}
               </h2>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                 {details ? `${details.instanceCount} occurrence(s) · ${details.type} · ${activeFile}` : activeFile}
@@ -1367,17 +1384,18 @@ const BlockInstanceEditor: React.FC<BlockInstanceEditorProps> = ({
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {visibleInstances.map((instance) => {
+                      const rowKey = instance.instanceKey || instance.handle;
                       const draft = drafts[instance.handle] || toDraft(instance);
                       const isSaving = !!savingHandles[instance.handle];
                       const isDirty = !!dirtyHandles[instance.handle];
                       return (
                         <tr
-                          key={instance.handle}
+                          key={rowKey}
                           onClick={() => {
                             void zoomToInstance(instance);
                           }}
                           className={`cursor-pointer transition-colors hover:bg-cyan-500/[0.05] ${
-                            selectedHandle === instance.handle ? 'bg-cyan-500/[0.08]' : ''
+                            selectedHandle === rowKey ? 'bg-cyan-500/[0.08]' : ''
                           }`}
                           title="Cliquer pour sélectionner et zoomer sur cette occurrence dans AutoCAD"
                         >
@@ -1466,7 +1484,7 @@ const BlockInstanceEditor: React.FC<BlockInstanceEditorProps> = ({
                               }}
                               className="ml-2 inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1.5 text-[9px] font-bold text-slate-600 hover:border-cyan-500 hover:text-cyan-600 dark:border-slate-700 dark:text-slate-300"
                             >
-                              {zoomingHandle === instance.handle ? (
+                              {zoomingHandle === (instance.instanceKey || instance.handle) ? (
                                 <Loader2 size={11} className="animate-spin" />
                               ) : (
                                 <Crosshair size={11} />
@@ -1739,7 +1757,7 @@ const BlockInstanceEditor: React.FC<BlockInstanceEditorProps> = ({
                       </thead>
                       <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                         {renumberPreview.rows.slice(0, 200).map((row, idx) => (
-                          <tr key={row.instance.handle} className="hover:bg-cyan-500/[0.04]">
+                          <tr key={row.instance.instanceKey || row.instance.handle || idx} className="hover:bg-cyan-500/[0.04]">
                             <td className="px-3 py-1.5 font-mono text-[11px] text-slate-400">{idx + 1}</td>
                             <td className="px-3 py-1.5 font-mono text-[11px] font-semibold text-slate-700 dark:text-slate-200">
                               {row.instance.handle}
@@ -2027,7 +2045,7 @@ const BlockInstanceEditor: React.FC<BlockInstanceEditorProps> = ({
                         const isSaving = !!dynRowSaving[instance.handle];
 
                         return (
-                          <tr key={instance.handle} className="hover:bg-cyan-500/[0.04]">
+                          <tr key={instance.instanceKey || instance.handle} className="hover:bg-cyan-500/[0.04]">
                             <td className="px-2 py-2 text-center">
                               <input
                                 type="checkbox"

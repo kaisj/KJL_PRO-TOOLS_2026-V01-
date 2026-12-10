@@ -3,7 +3,7 @@ import {
   Package, Download, Edit3, Trash2, FolderSync, Box, Search, Filter, RefreshCw, Loader2, 
   X, CheckCircle2, AlertTriangle, FileDown, ChevronRight, Info, Layers, Settings2, 
   CheckSquare, Square, Copy, Zap, LayoutGrid, List, ArrowUpDown, ChevronUp, ChevronDown, 
-  ExternalLink, MousePointer2, Paintbrush, FileText, Crosshair, Sliders, FolderOpen, Database, Tag, ArrowLeftRight
+  ExternalLink, MousePointer2, Paintbrush, FileText, Crosshair, Sliders, FolderOpen, Database, Tag, ArrowLeftRight, Link2
 } from 'lucide-react';
 import { CADService, CADHeartbeat } from '../../bridge';
 import { aciHex } from '../../utils/blockHighlightColors';
@@ -20,12 +20,24 @@ import { matchesWildcard } from '../../utils/wildcardMatch';
 
 interface BlockDefinition {
   name: string;
+  displayName?: string;
   type: 'Static' | 'Dynamic';
   count: number;
   isUsed: boolean;
   isXRef: boolean;
+  isXrefContent?: boolean;
+  xrefName?: string;
   path: string;
 }
+
+const INCLUDE_XREFS_STORAGE_KEY = 'kjl.blockManager.includeXrefs';
+const readIncludeXrefsPreference = (): boolean => {
+  try {
+    return localStorage.getItem(INCLUDE_XREFS_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+};
 
 type BlockSortKey = 'name' | 'type' | 'count' | 'isUsed' | 'insertionPoint' | 'path';
 type BlockSortDirection = 'asc' | 'desc';
@@ -69,6 +81,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     typeof value === 'number' && Number.isFinite(value) ? value.toFixed(2) : '—';
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
   const [singleClickZoom, setSingleClickZoom] = useState<boolean>(readSingleClickZoomPreference);
+  const [includeXrefs, setIncludeXrefs] = useState<boolean>(readIncludeXrefsPreference);
   const [currentPage, setCurrentPage] = useState(0);
   const [searchQuery, setSearchQuery] = useState('');
   const [sortConfig, setSortConfig] = useState<{ key: BlockSortKey; direction: BlockSortDirection }>({
@@ -120,8 +133,14 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     });
   };
 
-  const cacheKeyDefs = useMemo(() => `kjl_opt_block_defs_${activeFile || 'default'}`, [activeFile]);
-  const cacheKeyInsertions = useMemo(() => `kjl_opt_block_insertions_${activeFile || 'default'}`, [activeFile]);
+  const cacheKeyDefs = useMemo(
+    () => `kjl_opt_block_defs_${activeFile || 'default'}${includeXrefs ? '_xref' : ''}`,
+    [activeFile, includeXrefs]
+  );
+  const cacheKeyInsertions = useMemo(
+    () => `kjl_opt_block_insertions_${activeFile || 'default'}${includeXrefs ? '_xref' : ''}`,
+    [activeFile, includeXrefs]
+  );
 
   const stopDefsProgressPolling = () => {
     if (defsTimer.current) {
@@ -130,7 +149,9 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     }
   };
 
-  const fetchBlocks = async (forceFresh = false) => {
+  const fetchBlocks = async (forceFresh = false, overrideIncludeXrefs?: boolean) => {
+    const activeIncludeXrefs = overrideIncludeXrefs ?? includeXrefs;
+    const targetCacheKeyDefs = `kjl_opt_block_defs_${activeFile || 'default'}${activeIncludeXrefs ? '_xref' : ''}`;
     stopDefsProgressPolling();
     setDefinitionsReady(false);
     setDefinitionsFile('');
@@ -146,7 +167,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     }
     setLoading(true);
     if (!forceFresh) {
-      const cached = readCachedJSON<BlockDefinition[]>(cacheKeyDefs);
+      const cached = readCachedJSON<BlockDefinition[]>(targetCacheKeyDefs);
       if (Array.isArray(cached) && cached.length > 0) {
         setBlocks(cached);
         setDefinitionsFile(activeFile);
@@ -180,17 +201,22 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     }, 1000);
 
     try {
-      const data = await CADService.scanBlockDefinitions();
+      const data = await CADService.scanBlockDefinitions({ includeXrefs: activeIncludeXrefs });
       if (Array.isArray(data)) {
         setBlocks(data);
         setDefinitionsFile(activeFile);
         setDefinitionsReady(true);
-        workspaceStore.updateSection('blockDefinitions', data, activeFile);
-        const write = writeCachedJSON(cacheKeyDefs, data);
+        if (!activeIncludeXrefs) {
+          workspaceStore.updateSection('blockDefinitions', data, activeFile);
+        }
+        const write = writeCachedJSON(targetCacheKeyDefs, data);
         if (!write.ok) {
           addToast(`Cache des définitions non enregistré : ${write.error}`, "error");
         }
-        addToast(`[${activeFile || 'Dessin'}] ${data.length} définitions réelles lues depuis AutoCAD.`, "success");
+        addToast(
+          `[${activeFile || 'Dessin'}] ${data.length} définitions réelles lues depuis AutoCAD${activeIncludeXrefs ? ' (XRef incluses)' : ''}.`,
+          "success"
+        );
       } else {
         addToast(`Échec de la récupération des définitions : ${(data as any)?.error || 'réponse inattendue'}`, "error");
       }
@@ -205,6 +231,21 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
       stopDefsProgressPolling();
       setDefsProgress(prev => ({ ...prev, running: false }));
       setLoading(false);
+    }
+  };
+
+  const handleToggleIncludeXrefs = () => {
+    const next = !includeXrefs;
+    setIncludeXrefs(next);
+    setSelectedBlockNames([]);
+    setHighlightInfo(null);
+    try {
+      localStorage.setItem(INCLUDE_XREFS_STORAGE_KEY, next ? '1' : '0');
+    } catch {
+      // Storage unavailable
+    }
+    if (activeFile && isConnected) {
+      void fetchBlocks(true, next);
     }
   };
 
@@ -235,7 +276,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
 
     const wsState = workspaceStore.getState();
     const wsDefs =
-      !activeFile || wsState.cadFileName === activeFile
+      !includeXrefs && (!activeFile || wsState.cadFileName === activeFile)
         ? workspaceStore.getSection('blockDefinitions')
         : undefined;
     const restoredDefs = Array.isArray(wsDefs)
@@ -252,7 +293,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     } else {
       invalidateDefinitions();
     }
-  }, [activeFile, cacheKeyDefs]);
+  }, [activeFile, cacheKeyDefs, includeXrefs]);
 
   // Listen to explicit workspace Open / New / Disk-load events
   useEffect(() => {
@@ -325,7 +366,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
       return () => { alive = false; };
     }
 
-    CADService.getBlockInsertionPoints()
+    CADService.getBlockInsertionPoints({ includeXrefs })
       .then((points: any) => {
         if (!alive || !points || points.error || typeof points !== 'object') return;
         setInsertionPoints({ ...points, ...savedOverrides });
@@ -338,7 +379,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
       });
 
     return () => { alive = false; };
-  }, [activeFile, cacheKeyInsertions, definitionsFile, definitionsReady, isConnected]);
+  }, [activeFile, cacheKeyInsertions, definitionsFile, definitionsReady, includeXrefs, isConnected]);
 
   useEffect(() => {
     const firstBlock = blocks[0]?.name;
@@ -389,12 +430,16 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
   }, [activeFile, activeBlockName, blocks, definitionsFile, definitionsReady, insertionPointsReady, isConnected]);
 
   const filteredBlocks = useMemo(() => {
-    const result = (blocks || []).filter((b) => matchesWildcard(b.name, searchQuery));
+    const result = (blocks || []).filter(
+      (b) => matchesWildcard(b.displayName || b.name, searchQuery) || matchesWildcard(b.name, searchQuery)
+    );
     result.sort((left, right) => {
+      const leftLabel = left.displayName || left.name;
+      const rightLabel = right.displayName || right.name;
       let comparison = 0;
       switch (sortConfig.key) {
         case 'name':
-          comparison = left.name.localeCompare(right.name, undefined, { numeric: true, sensitivity: 'base' });
+          comparison = leftLabel.localeCompare(rightLabel, undefined, { numeric: true, sensitivity: 'base' });
           break;
         case 'type':
           comparison = left.type.localeCompare(right.type);
@@ -478,20 +523,6 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     setSelectedBlockNames([]);
   };
 
-  const allFilteredSelected = filteredBlocks.length > 0 && filteredBlocks.every((b) => selectedBlockNameSet.has(b.name));
-  const someFilteredSelected = filteredBlocks.some((b) => selectedBlockNameSet.has(b.name));
-
-  const handleToggleSelectAllFiltered = () => {
-    if (allFilteredSelected) {
-      const filteredSet = new Set(filteredBlocks.map((b) => b.name));
-      setSelectedBlockNames((prev) => prev.filter((name) => !filteredSet.has(name)));
-    } else {
-      const merged = new Set(selectedBlockNames);
-      filteredBlocks.forEach((b) => merged.add(b.name));
-      setSelectedBlockNames(Array.from(merged));
-    }
-  };
-
   const handleSelectDynamicOnly = () => {
     setSelectedBlockNames(blocks.filter(b => b.type === 'Dynamic').map(b => b.name));
   };
@@ -511,11 +542,32 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     }
   };
 
+  const writableSelectedBlockNames = useMemo(
+    () => selectedBlockNames.filter((name) => {
+      const def = blocks.find((b) => b.name === name);
+      return def && !def.isXrefContent && !def.isXRef;
+    }),
+    [selectedBlockNames, blocks]
+  );
+
+  const activeBlockDef = useMemo(
+    () => blocks.find((b) => b.name === activeBlockName) || null,
+    [blocks, activeBlockName]
+  );
+
+  const activeIsReadOnlyXref = Boolean(
+    activeBlockDef?.isXrefContent || activeBlockDef?.isXRef || blockDetails?.isXRef
+  );
+
   const handleExportBlocks = async () => {
     if (selectedBlockNames.length === 0) return;
+    if (writableSelectedBlockNames.length === 0) {
+      addToast("Les définitions XRef sont en lecture seule et ne peuvent pas être exportées via WBLOCK.", "error");
+      return;
+    }
     setLoading(true);
     try {
-      const res = await CADService.batchExportWBlocks(selectedBlockNames, exportPath, {});
+      const res = await CADService.batchExportWBlocks(writableSelectedBlockNames, exportPath, {});
       if (res && res.success) {
         addToast(`${res.exported?.length || 0} blocs exportés vers ${res.exportDir || exportPath}`, "success");
       } else {
@@ -693,18 +745,25 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
   const zoomToFirstBlockInstance = async (name: string) => {
     if (!activeFile || !isConnected) return;
     try {
-      let handle: string | undefined;
-      if (blockDetails?.name === name) {
-        handle = blockDetails.instances?.[0]?.handle;
+      const blockDef = blocks.find((b) => b.name === name);
+      let firstInst: any;
+      let detailsObj: any = blockDetails?.name === name ? blockDetails : null;
+      if (detailsObj) {
+        firstInst = detailsObj.instances?.[0];
       } else {
-        const details = await CADService.getBlockDetails(name, 1, activeFile);
-        handle = details?.success ? details.instances?.[0]?.handle : undefined;
+        detailsObj = await CADService.getBlockDetails(name, 1, activeFile);
+        firstInst = detailsObj?.success ? detailsObj.instances?.[0] : undefined;
       }
-      if (!handle) return;
+      if (!firstInst?.handle) return;
       const res = await CADService.zoomEntity({
-        handle,
+        handle: firstInst.handle,
         expectedDocument: activeFile,
         bringToFront: true,
+        isXref: Boolean(firstInst.isXref || detailsObj?.isXRef || blockDef?.isXrefContent),
+        xrefName: firstInst.xrefName || detailsObj?.xrefName || blockDef?.xrefName,
+        xrefHandleChain: firstInst.xrefHandleChain,
+        layoutName: firstInst.layoutName,
+        bounds: firstInst.bounds,
       });
       if (res?.success !== true) {
         throw new Error(res?.error || 'Zoom AutoCAD refusé.');
@@ -780,7 +839,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     return next;
   };
 
-  const renameItems = () => selectedBlockNames
+  const renameItems = () => writableSelectedBlockNames
     .map(oldName => ({ oldName, newName: computeRenamed(oldName) }))
     .filter(item => item.newName && item.newName !== item.oldName);
 
@@ -945,14 +1004,25 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                   <div className="min-w-0">
                     <span className="text-[8px] font-black text-slate-400 uppercase tracking-widest block mb-0.5">ACTIVE BLOCK DEFINITION</span>
                     <h4 className="text-sm font-black text-slate-800 dark:text-slate-100 uppercase truncate" title={activeBlockName}>
-                      {activeBlockName}
+                      {activeBlockDef?.displayName || activeBlockName}
                     </h4>
+                    {activeBlockDef?.isXrefContent && (
+                      <span className="mt-1 inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[8px] font-black uppercase tracking-wider text-amber-700 dark:text-amber-300">
+                        <Link2 size={9} />
+                        XREF · {activeBlockDef.xrefName || 'Externe'} (lecture seule)
+                      </span>
+                    )}
                   </div>
                   <button
                     type="button"
+                    disabled={Boolean(activeBlockDef?.isXrefContent)}
                     onClick={() => setSidebarTab('replace')}
-                    title="Remplacer ce bloc par un autre"
-                    className="shrink-0 px-2.5 py-1.5 rounded-xl bg-indigo-500/10 hover:bg-indigo-500 hover:text-white text-indigo-600 dark:text-indigo-400 border border-indigo-500/30 text-[9px] font-black uppercase tracking-wider transition-all flex items-center gap-1"
+                    title={
+                      activeBlockDef?.isXrefContent
+                        ? "Les blocs internes d'une XRef ne peuvent pas être remplacés depuis le fichier mère"
+                        : "Remplacer ce bloc par un autre"
+                    }
+                    className="shrink-0 px-2.5 py-1.5 rounded-xl bg-indigo-500/10 hover:bg-indigo-500 hover:text-white text-indigo-600 dark:text-indigo-400 border border-indigo-500/30 text-[9px] font-black uppercase tracking-wider transition-all flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <ArrowLeftRight size={12} /> Remplacer
                   </button>
@@ -1055,16 +1125,24 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
 
                 {/* Insertion Point coordinate inputs */}
                 <div className="space-y-3">
-                  <span className="text-[9px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-widest block pl-1">Coordinates (Local units)</span>
+                  <div className="flex items-center justify-between pl-1">
+                    <span className="text-[9px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-widest">Coordinates (Local units)</span>
+                    {activeIsReadOnlyXref && (
+                      <span className="text-[8px] font-bold uppercase text-amber-600 dark:text-amber-400">
+                        Lecture seule (XRef)
+                      </span>
+                    )}
+                  </div>
                   <div className="grid grid-cols-3 gap-2">
                     <div>
                       <label className="text-[8px] font-black text-slate-500 uppercase block text-center mb-1">X Coord</label>
                       <input 
                         type="number" 
                         step={stepSize}
+                        disabled={activeIsReadOnlyXref}
                         value={(insertionPoints[activeBlockName]?.x || 0)} 
                         onChange={(e) => handleCoordChange('x', parseFloat(e.target.value))} 
-                        className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2 text-center text-xs font-mono font-bold text-slate-800 dark:text-slate-200 outline-none focus:ring-1 focus:ring-cyan-500/50" 
+                        className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2 text-center text-xs font-mono font-bold text-slate-800 dark:text-slate-200 outline-none focus:ring-1 focus:ring-cyan-500/50 disabled:opacity-50" 
                       />
                     </div>
                     <div>
@@ -1072,9 +1150,10 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                       <input 
                         type="number" 
                         step={stepSize}
+                        disabled={activeIsReadOnlyXref}
                         value={(insertionPoints[activeBlockName]?.y || 0)} 
                         onChange={(e) => handleCoordChange('y', parseFloat(e.target.value))} 
-                        className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2 text-center text-xs font-mono font-bold text-slate-800 dark:text-slate-200 outline-none focus:ring-1 focus:ring-cyan-500/50" 
+                        className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2 text-center text-xs font-mono font-bold text-slate-800 dark:text-slate-200 outline-none focus:ring-1 focus:ring-cyan-500/50 disabled:opacity-50" 
                       />
                     </div>
                     <div>
@@ -1082,9 +1161,10 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                       <input 
                         type="number" 
                         step={stepSize}
+                        disabled={activeIsReadOnlyXref}
                         value={(insertionPoints[activeBlockName]?.z || 0)} 
                         onChange={(e) => handleCoordChange('z', parseFloat(e.target.value))} 
-                        className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2 text-center text-xs font-mono font-bold text-slate-800 dark:text-slate-200 outline-none focus:ring-1 focus:ring-cyan-500/50" 
+                        className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2 text-center text-xs font-mono font-bold text-slate-800 dark:text-slate-200 outline-none focus:ring-1 focus:ring-cyan-500/50 disabled:opacity-50" 
                       />
                     </div>
                   </div>
@@ -1110,41 +1190,46 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                   {/* Micro DPAD Controller */}
                   <div className="relative w-18 h-18 bg-slate-100 dark:bg-slate-950 rounded-full border border-slate-200 dark:border-slate-800 p-0.5 flex items-center justify-center shrink-0 shadow-md">
                     <button 
+                      disabled={activeIsReadOnlyXref}
                       onClick={() => handleStepCoord('y', 'inc')}
-                      className="absolute top-1 text-slate-400 hover:text-cyan-500 active:scale-95 transition-all p-0.5"
+                      className="absolute top-1 text-slate-400 hover:text-cyan-500 active:scale-95 transition-all p-0.5 disabled:opacity-40 disabled:cursor-not-allowed"
                       title="Nudge Up (+Y)"
                     >
                       <ChevronUp size={14} />
                     </button>
                     <button 
+                      disabled={activeIsReadOnlyXref}
                       onClick={() => handleStepCoord('x', 'dec')}
-                      className="absolute left-1 text-slate-400 hover:text-cyan-500 active:scale-95 transition-all p-0.5"
+                      className="absolute left-1 text-slate-400 hover:text-cyan-500 active:scale-95 transition-all p-0.5 disabled:opacity-40 disabled:cursor-not-allowed"
                       title="Nudge Left (-X)"
                     >
                       <ChevronRight size={14} className="rotate-180" />
                     </button>
                     <Tooltip content="Reset pivot offset back to origin (0,0)" position="top" className="col-start-2 row-start-2 justify-self-center z-10">
                       <button 
+                        disabled={activeIsReadOnlyXref}
                         onClick={() => {
                           if (activeBlockName) {
                             updateInsertionPoint(activeBlockName, { x: 0, y: 0, z: 0 });
                           }
                         }}
-                        className="w-5.5 h-5.5 bg-white dark:bg-slate-850 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-full flex items-center justify-center text-slate-500 hover:text-cyan-500 transition-all text-[7px] font-black border border-slate-200 dark:border-slate-700 shadow"
+                        className="w-5.5 h-5.5 bg-white dark:bg-slate-850 hover:bg-slate-50 dark:hover:bg-slate-800 rounded-full flex items-center justify-center text-slate-500 hover:text-cyan-500 transition-all text-[7px] font-black border border-slate-200 dark:border-slate-700 shadow disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         0,0
                       </button>
                     </Tooltip>
                     <button 
+                      disabled={activeIsReadOnlyXref}
                       onClick={() => handleStepCoord('x', 'inc')}
-                      className="absolute right-1 text-slate-400 hover:text-cyan-500 active:scale-95 transition-all p-0.5"
+                      className="absolute right-1 text-slate-400 hover:text-cyan-500 active:scale-95 transition-all p-0.5 disabled:opacity-40 disabled:cursor-not-allowed"
                       title="Nudge Right (+X)"
                     >
                       <ChevronRight size={14} />
                     </button>
                     <button 
+                      disabled={activeIsReadOnlyXref}
                       onClick={() => handleStepCoord('y', 'dec')}
-                      className="absolute bottom-1 text-slate-400 hover:text-cyan-500 active:scale-95 transition-all p-0.5"
+                      className="absolute bottom-1 text-slate-400 hover:text-cyan-500 active:scale-95 transition-all p-0.5 disabled:opacity-40 disabled:cursor-not-allowed"
                       title="Nudge Down (-Y)"
                     >
                       <ChevronDown size={14} />
@@ -1164,8 +1249,9 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                     ].map(pr => (
                       <button
                         key={pr.k}
+                        disabled={activeIsReadOnlyXref}
                         onClick={() => handlePresetCoord(pr.k as any)}
-                        className="py-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-250 dark:border-slate-850 hover:border-cyan-500 hover:text-cyan-500 rounded-lg transition-all"
+                        className="py-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-250 dark:border-slate-850 hover:border-cyan-500 hover:text-cyan-500 rounded-lg transition-all disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         {pr.l}
                       </button>
@@ -1218,11 +1304,11 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
               <div className="bg-slate-50 dark:bg-slate-950 p-4 rounded-2xl border border-slate-200 dark:border-slate-850 space-y-1.5">
                  <span className="text-[8px] font-black text-slate-400 dark:text-slate-500 uppercase block tracking-widest">ACTIVATED TARGETS</span>
                  <p className="text-[11px] text-slate-700 dark:text-slate-300 font-bold uppercase">
-                   RENAME <span className="text-amber-500 font-black">{selectedBlockNames.length}</span> SELECTED DEFINITIONS
+                   RENAME <span className="text-amber-500 font-black">{writableSelectedBlockNames.length}</span> SELECTED DEFINITIONS
                  </p>
-                 {selectedBlockNames.length === 0 ? (
+                 {writableSelectedBlockNames.length === 0 ? (
                    <div className="border border-amber-500/30 bg-amber-500/5 p-2 rounded-xl text-[9px] text-amber-600 dark:text-amber-400 leading-tight">
-                     * Select blocks in the directory by checking their checkbox square anchors first.
+                     * Select blocks in the directory (non-XRef) by checking their checkbox square anchors first.
                    </div>
                  ) : (
                    <p className="text-[9px] text-slate-450 leading-tight italic">
@@ -1296,7 +1382,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
 
                 <button
                   onClick={handlePreviewRename}
-                  disabled={selectedBlockNames.length === 0 || loading}
+                  disabled={writableSelectedBlockNames.length === 0 || loading}
                   className="w-full py-2.5 bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-900 border border-amber-500/20 text-amber-600 dark:text-amber-400 rounded-xl font-black text-[10px] uppercase tracking-widest transition-all disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                 >
                   <Info size={13} /> APERÇU DES RENOMMAGES
@@ -1321,7 +1407,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
 
                 <button 
                   onClick={handleBatchRename}
-                  disabled={selectedBlockNames.length === 0 || loading}
+                  disabled={writableSelectedBlockNames.length === 0 || loading}
                   className="w-full py-3.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white dark:text-slate-950 rounded-2xl font-black text-xs uppercase tracking-widest shadow-lg transition-all disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2"
                 >
                   <Paintbrush size={14} /> EXECUTE BULK RENAME
@@ -1512,21 +1598,22 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                 </label>
               </Tooltip>
 
-              {/* Select all filtered blocks */}
-              <Tooltip content={allFilteredSelected ? 'Tout décocher (résultats filtrés)' : 'Tout sélectionner (résultats filtrés)'} position="bottom">
-                <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={allFilteredSelected}
-                    ref={(el) => { if (el) el.indeterminate = !allFilteredSelected && someFilteredSelected; }}
-                    onChange={handleToggleSelectAllFiltered}
-                    disabled={filteredBlocks.length === 0}
-                    className="accent-emerald-500"
-                  />
-                  <span className="text-[9px] font-black uppercase tracking-wider text-slate-600 dark:text-slate-300">
-                    Tout sélectionner
-                  </span>
-                </label>
+              {/* Include XRefs toggle */}
+              <Tooltip content="Activer ou désactiver la lecture des définitions internes des références externes (XRef)" position="bottom">
+                <button
+                  type="button"
+                  onClick={handleToggleIncludeXrefs}
+                  aria-pressed={includeXrefs}
+                  disabled={loading}
+                  className={`inline-flex items-center gap-2 px-3 py-2 rounded-xl border text-[9px] font-black uppercase tracking-wider transition-colors disabled:opacity-40 ${
+                    includeXrefs
+                      ? 'border-amber-500 bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-300 hover:text-amber-600'
+                  }`}
+                >
+                  <Link2 size={13} />
+                  XRef : {includeXrefs ? 'Activé' : 'Désactivé'}
+                </button>
               </Tooltip>
 
               {/* Layout Mode selectors */}
@@ -1586,11 +1673,23 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                   <ArrowLeftRight size={14} />
                 </button>
               </Tooltip>
-              <Tooltip content="Créer les libellés pour l’unique type de bloc coché" position="bottom">
+              <Tooltip
+                content={
+                  selectedBlockNames.length === 1 && blocks.find((b) => b.name === selectedBlockNames[0])?.isXrefContent
+                    ? "Les blocs internes d'une XRef sont en lecture seule"
+                    : "Créer les libellés pour l’unique type de bloc coché"
+                }
+                position="bottom"
+              >
                 <button
                   type="button"
                   onClick={() => setLabelTargetName(selectedBlockNames[0])}
-                  disabled={loading || selectedBlockNames.length !== 1 || !activeFile}
+                  disabled={
+                    loading ||
+                    selectedBlockNames.length !== 1 ||
+                    !activeFile ||
+                    Boolean(blocks.find((b) => b.name === selectedBlockNames[0])?.isXrefContent)
+                  }
                   aria-label="Ouvrir les libellés automatiques"
                   className="p-3 rounded-xl border border-violet-500/30 bg-violet-500/10 text-violet-600 hover:bg-violet-500/20 disabled:opacity-40 dark:text-violet-400"
                 >
@@ -1702,12 +1801,22 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                         <div className={`w-16 h-16 bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-850 flex items-center justify-center text-slate-500 dark:text-slate-300 p-1.5 ${isActive ? 'border-cyan-500/35 bg-cyan-500/5' : ''} transition-all`}>
                           <BlockThumbnail blockName={block.name} docKey={activeFile} iconSize={26} className="w-full h-full" />
                         </div>
-                        <div className={`px-2.5 py-0.5 rounded-full text-[8px] font-black uppercase tracking-wider ${block.type === 'Dynamic' ? 'bg-amber-500/10 text-amber-500' : 'bg-blue-500/10 text-blue-500'}`}>
-                          {block.type}
+                        <div className="flex flex-col items-end gap-1">
+                          <div className={`px-2.5 py-0.5 rounded-full text-[8px] font-black uppercase tracking-wider ${block.type === 'Dynamic' ? 'bg-amber-500/10 text-amber-500' : 'bg-blue-500/10 text-blue-500'}`}>
+                            {block.type}
+                          </div>
+                          {(block.isXrefContent || block.isXRef) && (
+                            <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[8px] font-black uppercase tracking-wider bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                              <Link2 size={9} />
+                              {block.isXrefContent ? (block.xrefName || 'XREF') : 'XREF'}
+                            </div>
+                          )}
                         </div>
                       </div>
                       <div className="pl-8">
-                         <h5 className="text-sm font-black text-slate-800 dark:text-slate-100 mb-1 truncate uppercase tracking-tight">{block.name}</h5>
+                         <h5 className="text-sm font-black text-slate-800 dark:text-slate-100 mb-1 truncate uppercase tracking-tight" title={block.name}>
+                           {block.displayName || block.name}
+                         </h5>
                          <div className="flex items-center justify-between text-[10px] font-bold">
                            <span className="text-emerald-600 dark:text-emerald-400">{block.count} instances</span>
                            <span className="text-slate-400 font-mono text-[9px]">IP: {blockIP ? `(${formatCoord(blockIP.x)}, ${formatCoord(blockIP.y)})` : '—'}</span>
@@ -1723,18 +1832,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                <table className="w-full text-left border-collapse">
                  <thead>
                    <tr className="bg-slate-50 dark:bg-slate-950/20 text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-widest">
-                     <th scope="col" className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 w-12 text-center">
-                       <input
-                         type="checkbox"
-                         checked={allFilteredSelected}
-                         ref={(el) => { if (el) el.indeterminate = !allFilteredSelected && someFilteredSelected; }}
-                         onChange={handleToggleSelectAllFiltered}
-                         disabled={filteredBlocks.length === 0}
-                         aria-label="Tout sélectionner les blocs filtrés"
-                         title="Tout sélectionner / décocher"
-                         className="accent-emerald-500 cursor-pointer"
-                       />
-                     </th>
+                     <th scope="col" className="px-6 py-4 border-b border-slate-100 dark:border-slate-800 w-12 text-center">Sel</th>
                      {renderSortHeader('name', 'Block Name')}
                      {renderSortHeader('type', 'Type')}
                      {renderSortHeader('count', 'Instances Count', 'text-center')}
@@ -1770,11 +1868,19 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                            onDoubleClick={() => handleBlockCardDoubleClick(block.name)}
                            title={singleClickZoom ? 'Clic : zoomer sur la première occurrence — double-clic : occurrences éditables' : 'Double-cliquer pour modifier les occurrences de ce type'}
                          >
-                           <div className="flex items-center gap-3">
+                           <div className="flex items-center gap-3 min-w-0">
                              <div className="w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-1 shrink-0">
                                <BlockThumbnail blockName={block.name} docKey={activeFile} iconSize={16} className="w-full h-full" />
                              </div>
-                             <span className="truncate">{block.name}</span>
+                             <div className="min-w-0">
+                               <span className="truncate block" title={block.name}>{block.displayName || block.name}</span>
+                               {(block.isXrefContent || block.isXRef) && (
+                                 <span className="mt-0.5 inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[8px] font-black uppercase text-amber-700 dark:text-amber-300">
+                                   <Link2 size={8} />
+                                   {block.isXrefContent ? `XREF · ${block.xrefName || 'Externe'}` : 'XREF'}
+                                 </span>
+                               )}
+                             </div>
                            </div>
                          </td>
                          <td className="px-6 py-3 font-semibold">

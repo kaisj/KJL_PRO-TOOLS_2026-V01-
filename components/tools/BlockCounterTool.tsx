@@ -5,7 +5,7 @@ import {
   FileSpreadsheet, Layout, X, 
   Loader2, RefreshCw, Filter, ChevronUp, 
   ChevronDown, ArrowUpDown, CheckCircle2,
-  ListFilter, Database, Download
+  ListFilter, Database, Download, Link2
 } from 'lucide-react';
 import { CADService, CADHeartbeat } from '../../bridge';
 import { useToast } from '../ToastContext';
@@ -13,9 +13,21 @@ import { matchesWildcard } from '../../utils/wildcardMatch';
 
 interface BlockCount {
   name: string;
+  displayName?: string;
   count: number;
   type: string;
+  isXrefContent?: boolean;
+  xrefName?: string;
 }
+
+const INCLUDE_XREFS_STORAGE_KEY = 'kjl.blockCounterTool.includeXrefs';
+const readIncludeXrefsPreference = (): boolean => {
+  try {
+    return localStorage.getItem(INCLUDE_XREFS_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+};
 
 interface CounterSettings {
   title: string;
@@ -35,6 +47,7 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const [isExporting, setIsExporting] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [includeXrefs, setIncludeXrefs] = useState<boolean>(readIncludeXrefsPreference);
 
   const [settings, setSettings] = useState<CounterSettings>({
     title: "Rapport de Comptage de Blocs",
@@ -59,10 +72,11 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     }
   };
 
-  const handleCountAll = async () => {
+  const handleCountAll = async (overrideIncludeXrefs?: boolean) => {
+    const activeIncludeXrefs = overrideIncludeXrefs ?? includeXrefs;
     setLoading(true);
     try {
-      const results = await CADService.scanBlocks();
+      const results = await CADService.scanBlocks({ includeXrefs: activeIncludeXrefs });
       setData(results);
       addToast(`Indexation et synchronisation globale terminées : ${results.length} blocs répertoriés !`, "success");
     } catch (e) {
@@ -70,6 +84,16 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       addToast("Échec de l'indexation globale.", "error");
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleToggleIncludeXrefs = () => {
+    const next = !includeXrefs;
+    setIncludeXrefs(next);
+    try {
+      localStorage.setItem(INCLUDE_XREFS_STORAGE_KEY, next ? '1' : '0');
+    } catch {
+      // Storage unavailable
     }
   };
 
@@ -130,7 +154,9 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   };
 
   const filteredData = useMemo(() => {
-    let result = data.filter((b) => matchesWildcard(b.name, searchQuery));
+    let result = data.filter(
+      (b) => matchesWildcard(b.displayName || b.name, searchQuery) || matchesWildcard(b.name, searchQuery)
+    );
     
     result.sort((a, b) => {
       const valA = settings.sortBy === 'name' ? a.name : a.count;
@@ -182,7 +208,7 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                 <Play size={14} className="text-amber-500" />
                 <h4 className="text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest">ACTIONS</h4>
              </div>
-             <div className="grid grid-cols-3 gap-3">
+             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <button 
                   onClick={handleSelection}
                   disabled={loading}
@@ -191,11 +217,28 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                   SÉLECTIONNER
                 </button>
                 <button 
-                  onClick={handleCountAll}
+                  onClick={() => {
+                    void handleCountAll();
+                  }}
                   disabled={loading}
                   className="py-4 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-100 rounded-2xl font-black text-[10px] uppercase tracking-widest transition-all shadow-lg active:scale-95 disabled:opacity-50"
                 >
                   COMPTER TOUT
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleIncludeXrefs}
+                  aria-pressed={includeXrefs}
+                  disabled={loading}
+                  title="Inclure les blocs contenus dans les XRef lors du comptage global"
+                  className={`py-4 rounded-2xl font-black text-[10px] uppercase tracking-widest transition-all shadow-lg active:scale-95 inline-flex items-center justify-center gap-1.5 border disabled:opacity-50 ${
+                    includeXrefs
+                      ? 'bg-amber-500/15 border-amber-500 text-amber-700 dark:text-amber-300'
+                      : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 hover:text-amber-600'
+                  }`}
+                >
+                  <Link2 size={13} />
+                  XRef : {includeXrefs ? 'OUI' : 'NON'}
                 </button>
                 <button 
                   onClick={() => setShowSettings(true)}
@@ -245,8 +288,18 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                   </thead>
                   <tbody className="divide-y divide-slate-200 dark:divide-slate-800/30">
                     {filteredData.length > 0 ? filteredData.map((item, i) => (
-                      <tr key={i} className="group hover:bg-amber-500/[0.02] transition-colors">
-                        <td className="px-6 py-4 text-sm font-bold text-slate-700 dark:text-slate-200 group-hover:text-amber-600 dark:group-hover:text-amber-400">{item.name}</td>
+                      <tr key={item.name || i} className="group hover:bg-amber-500/[0.02] transition-colors">
+                        <td className="px-6 py-4 text-sm font-bold text-slate-700 dark:text-slate-200 group-hover:text-amber-600 dark:group-hover:text-amber-400">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span title={item.name}>{item.displayName || item.name}</span>
+                            {item.isXrefContent && (
+                              <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-black uppercase text-amber-700 dark:text-amber-300">
+                                <Link2 size={9} />
+                                XREF · {item.xrefName || 'Externe'}
+                              </span>
+                            )}
+                          </div>
+                        </td>
                         <td className="px-6 py-4 text-center text-xs font-black text-amber-600 dark:text-amber-400 mono">{item.count}</td>
                         <td className="px-6 py-4 text-[10px] font-bold text-slate-500 uppercase">{item.type}</td>
                       </tr>

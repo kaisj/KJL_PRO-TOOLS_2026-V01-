@@ -2196,7 +2196,8 @@ def api_scan_status():
 
 @app.route('/api/scan_blocks', methods=['GET', 'POST'])
 def api_scan_blocks():
-    blocks = cad_proxy("cad/scan_blocks", {}, timeout=120.0, error_prefix="Comptage des blocs impossible")
+    req_data = request.get_json(silent=True) or {}
+    blocks = cad_proxy("cad/scan_blocks", req_data, timeout=120.0, error_prefix="Comptage des blocs impossible")
     with STATE_LOCK:
         WATCHDOG_STATE["last_scanned_blocks"] = list(blocks)
         doc_path = str(WATCHDOG_STATE.get("document_path") or "")
@@ -2476,9 +2477,10 @@ def api_scan_definitions_result():
 @app.route('/api/scan_block_definitions', methods=['GET', 'POST'])
 def api_scan_block_definitions():
     """Runs the in-memory .NET block-definition scan directly (completes in milliseconds)."""
+    req_data = request.get_json(silent=True) or {}
     blocks = cad_proxy(
         "cad/scan_block_definitions",
-        {},
+        req_data,
         timeout=120.0,
         error_prefix="Analyse des dÃ©finitions de blocs impossible",
     )
@@ -2883,7 +2885,8 @@ def api_get_asset_previews():
 
 @app.route('/api/get_block_insertion_points', methods=['GET', 'POST'])
 def api_get_block_insertion_points():
-    return jsonify(cad_proxy("cad/get_block_insertion_points", {}, error_prefix="Lecture des points d'insertion impossible"))
+    req_data = request.get_json(silent=True) or {}
+    return jsonify(cad_proxy("cad/get_block_insertion_points", req_data, error_prefix="Lecture des points d'insertion impossible"))
 
 
 @app.route('/api/get_open_documents', methods=['GET', 'POST'])

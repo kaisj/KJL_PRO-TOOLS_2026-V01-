@@ -126,8 +126,87 @@ public sealed class CadPreviewOps
                     lookup.TryAdd(rec.Name, btrId);
             }
 
+            List<CadHelpers.XrefPlacement>? cachedPlacements = null;
+
             foreach (var (name, knownSig) in requests)
             {
+                if (CadHelpers.TrySplitXrefBlockKey(name, out var xrefChainKey, out var innerName))
+                {
+                    cachedPlacements ??= CadHelpers.CollectXrefPlacements(db, tr);
+                    var placement = cachedPlacements.FirstOrDefault(p =>
+                        string.Equals(p.XrefChainDisplay, xrefChainKey, StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(p.LeafXrefName, xrefChainKey, StringComparison.OrdinalIgnoreCase));
+
+                    if (placement != null)
+                    {
+                        try
+                        {
+                            using var xTr = placement.XrefDatabase.TransactionManager.StartTransaction();
+                            var xBt = (BlockTable)xTr.GetObject(placement.XrefDatabase.BlockTableId, OpenMode.ForRead);
+                            ObjectId xBtrId = ObjectId.Null;
+                            if (xBt.Has(innerName))
+                            {
+                                xBtrId = xBt[innerName];
+                            }
+                            else
+                            {
+                                foreach (ObjectId candId in xBt)
+                                {
+                                    if (xTr.GetObject(candId, OpenMode.ForRead) is BlockTableRecord cand
+                                        && string.Equals(cand.Name, innerName, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        xBtrId = candId;
+                                        break;
+                                    }
+                                }
+                            }
+
+                            if (!xBtrId.IsNull && xTr.GetObject(xBtrId, OpenMode.ForRead) is BlockTableRecord xBtr)
+                            {
+                                var sig = ComputeBlockSignature(xBtr, xTr);
+                                if (!string.IsNullOrEmpty(knownSig) && string.Equals(knownSig, sig, StringComparison.Ordinal))
+                                {
+                                    results.Add(new
+                                    {
+                                        name,
+                                        found = true,
+                                        unchanged = true,
+                                        sig,
+                                        svg = "",
+                                        entityCount = 0,
+                                        truncated = false
+                                    });
+                                    xTr.Commit();
+                                    continue;
+                                }
+
+                                var xLayerColors = LoadLayerColorMap(placement.XrefDatabase, xTr);
+                                var renderedXref = RenderBlockToSvg(xBtr, xTr, xLayerColors, maxPrimitives, timeoutMs: 18);
+                                results.Add(new
+                                {
+                                    name,
+                                    found = true,
+                                    unchanged = false,
+                                    sig,
+                                    svg = renderedXref.Svg,
+                                    entityCount = renderedXref.EntityCount,
+                                    primitiveCount = renderedXref.PrimitiveCount,
+                                    truncated = renderedXref.Truncated,
+                                    originX = renderedXref.OriginX,
+                                    originY = renderedXref.OriginY
+                                });
+                                xTr.Commit();
+                                continue;
+                            }
+                            xTr.Commit();
+                        }
+                        catch
+                        {
+                            // Fall through to host lookup / not found
+                        }
+                    }
+                }
+
                 ObjectId btrId = ObjectId.Null;
                 if (bt.Has(name))
                     btrId = bt[name];
@@ -149,15 +228,15 @@ public sealed class CadPreviewOps
                     continue;
                 }
 
-                var sig = ComputeBlockSignature(btr, tr);
-                if (!string.IsNullOrEmpty(knownSig) && string.Equals(knownSig, sig, StringComparison.Ordinal))
+                var hostSig = ComputeBlockSignature(btr, tr);
+                if (!string.IsNullOrEmpty(knownSig) && string.Equals(knownSig, hostSig, StringComparison.Ordinal))
                 {
                     results.Add(new
                     {
                         name,
                         found = true,
                         unchanged = true,
-                        sig,
+                        sig = hostSig,
                         svg = "",
                         entityCount = 0,
                         truncated = false
@@ -171,7 +250,7 @@ public sealed class CadPreviewOps
                     name,
                     found = true,
                     unchanged = false,
-                    sig,
+                    sig = hostSig,
                     svg = rendered.Svg,
                     entityCount = rendered.EntityCount,
                     primitiveCount = rendered.PrimitiveCount,

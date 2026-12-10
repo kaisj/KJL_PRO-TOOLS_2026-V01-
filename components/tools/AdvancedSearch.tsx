@@ -8,6 +8,7 @@ import {
   Download,
   FileText,
   Layers,
+  Link2,
   Loader2,
   MapPin,
   Monitor,
@@ -33,6 +34,15 @@ export type SearchCategory =
   | 'table'
   | 'nested';
 
+export interface DrawingEntityBounds {
+  minX: number;
+  minY: number;
+  minZ?: number;
+  maxX: number;
+  maxY: number;
+  maxZ?: number;
+}
+
 export interface DrawingSearchResultItem {
   id: string;
   handle: string;
@@ -48,6 +58,11 @@ export interface DrawingSearchResultItem {
   y: number;
   z: number;
   blockName?: string | null;
+  blockPreviewKey?: string | null;
+  isXref?: boolean;
+  xrefName?: string | null;
+  xrefHandleChain?: string[] | null;
+  bounds?: DrawingEntityBounds;
 }
 
 interface SearchResponse {
@@ -57,6 +72,8 @@ interface SearchResponse {
   totalScanned: number;
   totalMatches: number;
   truncated: boolean;
+  includeXrefs?: boolean;
+  xrefsScanned?: number;
   categoryCounts: Record<string, number>;
   layers: string[];
   results: DrawingSearchResultItem[];
@@ -119,18 +136,29 @@ function renderHighlightedText(text: string, query: string, caseSensitive: boole
   return parts;
 }
 
+const INCLUDE_XREFS_STORAGE_KEY = 'kjl.advancedSearch.includeXrefs';
+const readIncludeXrefsPreference = (): boolean => {
+  try {
+    return localStorage.getItem(INCLUDE_XREFS_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+};
+
 const AdvancedSearch: React.FC<AdvancedSearchProps> = ({ activeFile, isConnected }) => {
   const [query, setQuery] = useState('');
   const [lastQuery, setLastQuery] = useState('');
   const [caseSensitive, setCaseSensitive] = useState(false);
   const [exactMatch, setExactMatch] = useState(false);
   const [includeNested, setIncludeNested] = useState(true);
+  const [includeXrefs, setIncludeXrefs] = useState<boolean>(readIncludeXrefsPreference);
   const [spaceScope, setSpaceScope] = useState<'all' | 'model' | 'layouts'>('all');
   const [layerFilter, setLayerFilter] = useState('');
   const [bringToFront, setBringToFront] = useState(true);
 
   const [activeCategory, setActiveCategory] = useState<'all' | SearchCategory>('all');
   const [activeLayerChip, setActiveLayerChip] = useState<string>('all');
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'host' | 'xref'>('all');
   const [response, setResponse] = useState<SearchResponse | null>(null);
   const [isSearching, setIsSearching] = useState(false);
   const [zoomingId, setZoomingId] = useState<string | null>(null);
@@ -139,8 +167,9 @@ const AdvancedSearch: React.FC<AdvancedSearchProps> = ({ activeFile, isConnected
 
   const { addToast } = useToast();
 
-  const runSearch = async (overrideQuery?: string) => {
+  const runSearch = async (overrideQuery?: string, overrideIncludeXrefs?: boolean) => {
     const term = (overrideQuery ?? query).trim();
+    const effectiveIncludeXrefs = overrideIncludeXrefs ?? includeXrefs;
     if (!term) {
       addToast('Saisissez un texte, un nom de bloc ou une valeur d’attribut à rechercher.', 'error');
       return;
@@ -154,6 +183,7 @@ const AdvancedSearch: React.FC<AdvancedSearchProps> = ({ activeFile, isConnected
     setSelectedResultId(null);
     setActiveCategory('all');
     setActiveLayerChip('all');
+    setSourceFilter('all');
 
     const categoriesToScan: SearchCategory[] = includeNested
       ? ['text', 'mtext', 'block', 'attribute', 'mleader', 'dimension', 'table', 'nested']
@@ -164,6 +194,7 @@ const AdvancedSearch: React.FC<AdvancedSearchProps> = ({ activeFile, isConnected
         query: term,
         caseSensitive,
         exactMatch,
+        includeXrefs: effectiveIncludeXrefs,
         spaceScope,
         layerFilter: layerFilter.trim() || undefined,
         categories: categoriesToScan,
@@ -181,7 +212,14 @@ const AdvancedSearch: React.FC<AdvancedSearchProps> = ({ activeFile, isConnected
       if (res.results.length === 0) {
         addToast(`Aucune occurrence trouvée pour « ${term} ».`, 'info');
       } else {
-        addToast(`${res.results.length} occurrence(s) trouvée(s) dans ${res.document || 'le dessin'}.`, 'success');
+        const xrefSuffix =
+          res.includeXrefs && (res.xrefsScanned ?? 0) > 0
+            ? ` (${res.xrefsScanned} XRef analysée${(res.xrefsScanned ?? 0) > 1 ? 's' : ''})`
+            : '';
+        addToast(
+          `${res.results.length} occurrence(s) trouvée(s) dans ${res.document || 'le dessin'}${xrefSuffix}.`,
+          'success'
+        );
       }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
@@ -191,14 +229,34 @@ const AdvancedSearch: React.FC<AdvancedSearchProps> = ({ activeFile, isConnected
     }
   };
 
+  const handleToggleIncludeXrefs = () => {
+    const next = !includeXrefs;
+    setIncludeXrefs(next);
+    try {
+      localStorage.setItem(INCLUDE_XREFS_STORAGE_KEY, next ? '1' : '0');
+    } catch {
+      // Storage unavailable
+    }
+    if (lastQuery && isConnected) {
+      void runSearch(lastQuery, next);
+    }
+  };
+
   const filteredResults = useMemo(() => {
     if (!response?.results) return [];
     return response.results.filter((item) => {
       if (activeCategory !== 'all' && item.category !== activeCategory) return false;
       if (activeLayerChip !== 'all' && item.layer !== activeLayerChip) return false;
+      if (sourceFilter === 'host' && item.isXref) return false;
+      if (sourceFilter === 'xref' && !item.isXref) return false;
       return true;
     });
-  }, [response, activeCategory, activeLayerChip]);
+  }, [response, activeCategory, activeLayerChip, sourceFilter]);
+
+  const hasXrefResults = useMemo(
+    () => Boolean(response?.results?.some((item) => item.isXref)),
+    [response]
+  );
 
   const resultLayers = useMemo(() => {
     if (!response?.results) return [];
@@ -217,6 +275,11 @@ const AdvancedSearch: React.FC<AdvancedSearchProps> = ({ activeFile, isConnected
         handle: item.handle,
         expectedDocument: response?.document || activeFile || undefined,
         bringToFront,
+        isXref: item.isXref,
+        xrefName: item.xrefName,
+        xrefHandleChain: item.xrefHandleChain,
+        layoutName: item.layoutName,
+        bounds: item.bounds,
       });
       if (res?.success !== true) {
         throw new Error(res?.error || 'Zoom AutoCAD refusé.');
@@ -251,12 +314,13 @@ const AdvancedSearch: React.FC<AdvancedSearchProps> = ({ activeFile, isConnected
   const handleExportCsv = () => {
     if (filteredResults.length === 0) return;
     const escapeCsv = (value: string | number) => `"${String(value ?? '').replace(/"/g, '""')}"`;
-    const headers = ['Catégorie', 'Texte trouvé', 'Contexte', 'Calque', 'Espace', 'Handle', 'X', 'Y', 'Z'];
+    const headers = ['Catégorie', 'Source', 'Texte trouvé', 'Contexte', 'Calque', 'Espace', 'Handle', 'X', 'Y', 'Z'];
     const lines = [
       headers.join(';'),
       ...filteredResults.map((item) =>
         [
           item.categoryLabel,
+          item.isXref ? `XRef : ${item.xrefName || 'Externe'}` : 'Fichier mère',
           item.matchedText,
           item.context,
           item.layer,
@@ -360,6 +424,21 @@ const AdvancedSearch: React.FC<AdvancedSearchProps> = ({ activeFile, isConnected
               }`}
             >
               Blocs imbriqués
+            </button>
+
+            <button
+              type="button"
+              onClick={handleToggleIncludeXrefs}
+              aria-pressed={includeXrefs}
+              title="Activer ou désactiver l'analyse des références externes (XRef) sans modifier le fichier mère"
+              className={`inline-flex whitespace-nowrap shrink-0 items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
+                includeXrefs
+                  ? 'border-amber-500 bg-amber-500/15 text-amber-800 dark:text-amber-200'
+                  : 'border-slate-200 bg-slate-50 text-slate-600 hover:text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              <Link2 size={13} />
+              Inclure XRef : {includeXrefs ? 'Activé' : 'Désactivé'}
             </button>
 
             <div className="flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-700 dark:bg-slate-950">
@@ -487,6 +566,15 @@ const AdvancedSearch: React.FC<AdvancedSearchProps> = ({ activeFile, isConnected
                 <span className="truncate font-medium text-emerald-700 dark:text-emerald-400">
                   {response.document}
                 </span>
+                {response.includeXrefs && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 font-semibold text-amber-700 dark:text-amber-300">
+                      <Link2 size={11} />
+                      {response.xrefsScanned ?? 0} XRef
+                    </span>
+                  </>
+                )}
               </div>
 
               <div className="flex items-center gap-2">
@@ -560,21 +648,36 @@ const AdvancedSearch: React.FC<AdvancedSearchProps> = ({ activeFile, isConnected
                 })}
               </div>
 
-              {resultLayers.length > 1 && (
-                <select
-                  value={activeLayerChip}
-                  onChange={(e) => setActiveLayerChip(e.target.value)}
-                  aria-label="Filtrer les résultats par calque"
-                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
-                >
-                  <option value="all">Tous les calques ({resultLayers.length})</option>
-                  {resultLayers.map(([layerName, count]) => (
-                    <option key={layerName} value={layerName}>
-                      {layerName} ({count})
-                    </option>
-                  ))}
-                </select>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {hasXrefResults && (
+                  <select
+                    value={sourceFilter}
+                    onChange={(e) => setSourceFilter(e.target.value as 'all' | 'host' | 'xref')}
+                    aria-label="Filtrer par origine (Fichier mère ou XRef)"
+                    className="rounded-lg border border-amber-300/70 bg-white px-2.5 py-1 text-xs font-medium text-amber-800 outline-none focus:border-amber-500 dark:border-amber-500/30 dark:bg-slate-900 dark:text-amber-200"
+                  >
+                    <option value="all">Toutes sources</option>
+                    <option value="host">Fichier mère uniquement</option>
+                    <option value="xref">XRef uniquement</option>
+                  </select>
+                )}
+
+                {resultLayers.length > 1 && (
+                  <select
+                    value={activeLayerChip}
+                    onChange={(e) => setActiveLayerChip(e.target.value)}
+                    aria-label="Filtrer les résultats par calque"
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                  >
+                    <option value="all">Tous les calques ({resultLayers.length})</option>
+                    {resultLayers.map(([layerName, count]) => (
+                      <option key={layerName} value={layerName}>
+                        {layerName} ({count})
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
             </div>
 
             {/* Liste des occurrences cliquables */}
@@ -615,7 +718,7 @@ const AdvancedSearch: React.FC<AdvancedSearchProps> = ({ activeFile, isConnected
                             <Loader2 size={15} className="animate-spin" />
                           ) : item.blockName ? (
                             <BlockThumbnail
-                              blockName={item.blockName}
+                              blockName={item.blockPreviewKey || item.blockName}
                               docKey={activeFile}
                               iconSize={15}
                               fallback={getCategoryIcon(item.category)}
@@ -627,10 +730,16 @@ const AdvancedSearch: React.FC<AdvancedSearchProps> = ({ activeFile, isConnected
                         </span>
 
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-baseline gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
                             <span className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
                               {renderHighlightedText(item.matchedText, lastQuery, caseSensitive)}
                             </span>
+                            {item.isXref && (
+                              <span className="inline-flex shrink-0 items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-800 dark:text-amber-300">
+                                <Link2 size={10} />
+                                XREF · {item.xrefName || 'Externe'}
+                              </span>
+                            )}
                           </div>
                           <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
                             <span className="font-medium text-slate-700 dark:text-slate-300">{item.categoryLabel}</span>

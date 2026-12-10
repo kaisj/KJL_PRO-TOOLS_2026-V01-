@@ -135,12 +135,12 @@ async function requestFileAPI(
   }
 }
 
-let blockDefinitionScanPromise: Promise<any[]> | null = null;
-let blockInsertionPointsPromise: Promise<any> | null = null;
+const blockDefinitionScanPromises = new Map<string, Promise<any[]>>();
+const blockInsertionPointsPromises = new Map<string, Promise<any>>();
 const blockDetailsPromises = new Map<string, Promise<any>>();
 
-async function waitForBlockDefinitionScan(): Promise<any[]> {
-  const started = await requestAPI("scan_block_definitions", {}, 30000);
+async function waitForBlockDefinitionScan(includeXrefs = false): Promise<any[]> {
+  const started = await requestAPI("scan_block_definitions", { includeXrefs }, 30000);
   if (Array.isArray(started)) return started;
   if (!started?.running) {
     throw new Error(started?.error || "Le scan des définitions n'a pas démarré.");
@@ -740,9 +740,9 @@ export const CADService = {
   },
 
   // Block Counting
-  async scanBlocks() {
+  async scanBlocks(options?: { includeXrefs?: boolean }) {
     // A full AutoCAD scan can take several minutes on dense drawings.
-    return requestAPI("scan_blocks", {}, 300000);
+    return requestAPI("scan_blocks", { includeXrefs: Boolean(options?.includeXrefs) }, 300000);
   },
   async getScanStatus() {
     return requestAPI("scan_status", {}, 5000);
@@ -798,33 +798,39 @@ export const CADService = {
   },
 
   // Block Management
-  async scanBlockDefinitions() {
+  async scanBlockDefinitions(options?: { includeXrefs?: boolean }) {
     // Definition scans execute in-memory inside AutoCAD.
-    if (!blockDefinitionScanPromise) {
-      blockDefinitionScanPromise = waitForBlockDefinitionScan();
+    const includeXrefs = Boolean(options?.includeXrefs);
+    const key = includeXrefs ? 'xref' : 'host';
+    let pending = blockDefinitionScanPromises.get(key);
+    if (!pending) {
+      pending = waitForBlockDefinitionScan(includeXrefs);
+      blockDefinitionScanPromises.set(key, pending);
     }
-    const pending = blockDefinitionScanPromise;
     try {
       return await pending;
     } finally {
-      if (blockDefinitionScanPromise === pending) {
-        blockDefinitionScanPromise = null;
+      if (blockDefinitionScanPromises.get(key) === pending) {
+        blockDefinitionScanPromises.delete(key);
       }
     }
   },
   async getDefinitionScanStatus() {
     return requestAPI("scan_definitions_status", {}, 5000);
   },
-  async getBlockInsertionPoints() {
-    if (!blockInsertionPointsPromise) {
-      blockInsertionPointsPromise = requestAPI("get_block_insertion_points", {});
+  async getBlockInsertionPoints(options?: { includeXrefs?: boolean }) {
+    const includeXrefs = Boolean(options?.includeXrefs);
+    const key = includeXrefs ? 'xref' : 'host';
+    let pending = blockInsertionPointsPromises.get(key);
+    if (!pending) {
+      pending = requestAPI("get_block_insertion_points", { includeXrefs });
+      blockInsertionPointsPromises.set(key, pending);
     }
-    const pending = blockInsertionPointsPromise;
     try {
       return await pending;
     } finally {
-      if (blockInsertionPointsPromise === pending) {
-        blockInsertionPointsPromise = null;
+      if (blockInsertionPointsPromises.get(key) === pending) {
+        blockInsertionPointsPromises.delete(key);
       }
     }
   },
@@ -843,8 +849,30 @@ export const CADService = {
       }
     }
   },
-  async zoomBlockInstance(name: string, handle: string, expectedDocument: string) {
-    return requestAPI("zoom_block_instance", { name, handle, expectedDocument }, 30000);
+  async zoomBlockInstance(
+    name: string,
+    handle: string,
+    expectedDocument: string,
+    xrefOptions?: {
+      isXref?: boolean;
+      xrefName?: string | null;
+      xrefHandleChain?: string[] | null;
+      layoutName?: string;
+      bounds?: {
+        minX: number;
+        minY: number;
+        minZ?: number;
+        maxX: number;
+        maxY: number;
+        maxZ?: number;
+      };
+    }
+  ) {
+    return requestAPI(
+      "zoom_block_instance",
+      { name, handle, expectedDocument, ...(xrefOptions || {}) },
+      30000
+    );
   },
   async updateBlockInstance(instance: {
     name: string;
@@ -1215,6 +1243,7 @@ export const CADService = {
     query: string;
     caseSensitive?: boolean;
     exactMatch?: boolean;
+    includeXrefs?: boolean;
     spaceScope?: "all" | "model" | "layouts";
     layerFilter?: string;
     categories?: string[];
@@ -1226,6 +1255,18 @@ export const CADService = {
     handle: string;
     expectedDocument?: string;
     bringToFront?: boolean;
+    isXref?: boolean;
+    xrefName?: string | null;
+    xrefHandleChain?: string[] | null;
+    layoutName?: string;
+    bounds?: {
+      minX: number;
+      minY: number;
+      minZ?: number;
+      maxX: number;
+      maxY: number;
+      maxZ?: number;
+    };
   }) {
     return requestAPI("zoom_entity", payload, 30000);
   },

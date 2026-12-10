@@ -53,14 +53,19 @@ public sealed class CadBlockOps
         }
     }
 
-    public async Task<object> ScanBlocksAsync()
+    public async Task<object> ScanBlocksAsync(JsonElement body)
     {
+        bool includeXrefs = CadHelpers.GetBool(body, "includeXrefs", false);
+
         return await _runtime.InvokeOnCadThreadAsync<object>(doc =>
         {
             var db = doc.Database;
             var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+            var displayNames = new Dictionary<string, string>(StringComparer.Ordinal);
             var isDynamic = new Dictionary<string, bool>(StringComparer.Ordinal);
             var isXrefMap = new Dictionary<string, bool>(StringComparer.Ordinal);
+            var isXrefContentMap = new Dictionary<string, bool>(StringComparer.Ordinal);
+            var xrefNameMap = new Dictionary<string, string>(StringComparer.Ordinal);
 
             _scanRunning = true;
             _scanProcessed = 0;
@@ -79,6 +84,7 @@ public sealed class CadBlockOps
                         if (string.IsNullOrEmpty(effName) || effName.StartsWith('*')) continue;
 
                         counts[effName] = counts.GetValueOrDefault(effName) + 1;
+                        displayNames.TryAdd(effName, effName);
                         bool dyn = rawName.StartsWith("*U", StringComparison.Ordinal) || br.IsDynamicBlock;
                         if (dyn || !isDynamic.ContainsKey(effName))
                             isDynamic[effName] = dyn;
@@ -91,10 +97,61 @@ public sealed class CadBlockOps
                                 xref = defBtr.IsFromExternalReference || defBtr.IsFromOverlayReference;
                             }
                             isXrefMap[effName] = xref;
+                            isXrefContentMap[effName] = false;
+                            if (xref)
+                                xrefNameMap[effName] = effName;
                         }
                         _scanProcessed++;
                     }
                 }
+
+                if (includeXrefs)
+                {
+                    var placements = CadHelpers.CollectXrefPlacements(db, tr);
+                    foreach (var placement in placements)
+                    {
+                        try
+                        {
+                            using var xTr = placement.XrefDatabase.TransactionManager.StartTransaction();
+                            if (xTr.GetObject(placement.XrefDatabase.BlockTableId, OpenMode.ForRead) is BlockTable xBt
+                                && xBt.Has(BlockTableRecord.ModelSpace)
+                                && xTr.GetObject(xBt[BlockTableRecord.ModelSpace], OpenMode.ForRead) is BlockTableRecord xMs)
+                            {
+                                foreach (ObjectId xEntId in xMs)
+                                {
+                                    if (xTr.GetObject(xEntId, OpenMode.ForRead) is not BlockReference xBr || xBr.IsErased)
+                                        continue;
+                                    if (!xBr.BlockTableRecord.IsNull
+                                        && xTr.GetObject(xBr.BlockTableRecord, OpenMode.ForRead) is BlockTableRecord xDefBtr
+                                        && xDefBtr.IsFromExternalReference)
+                                    {
+                                        continue;
+                                    }
+
+                                    var effName = CadHelpers.GetEffectiveBlockName(xBr, xTr, out var rawName);
+                                    if (string.IsNullOrEmpty(effName) || effName.StartsWith('*')) continue;
+
+                                    string key = CadHelpers.MakeXrefBlockKey(placement.XrefChainDisplay, effName);
+                                    counts[key] = counts.GetValueOrDefault(key) + 1;
+                                    displayNames.TryAdd(key, effName);
+                                    bool dyn = rawName.StartsWith("*U", StringComparison.Ordinal) || xBr.IsDynamicBlock;
+                                    if (dyn || !isDynamic.ContainsKey(key))
+                                        isDynamic[key] = dyn;
+                                    isXrefMap[key] = true;
+                                    isXrefContentMap[key] = true;
+                                    xrefNameMap[key] = placement.XrefChainDisplay;
+                                    _scanProcessed++;
+                                }
+                            }
+                            xTr.Commit();
+                        }
+                        catch
+                        {
+                            // Skip unloaded/unreadable XRef
+                        }
+                    }
+                }
+
                 _scanTotal = _scanProcessed;
                 tr.Commit();
             }
@@ -107,16 +164,21 @@ public sealed class CadBlockOps
                 .Select(kv => new
                 {
                     name = kv.Key,
+                    displayName = displayNames.GetValueOrDefault(kv.Key, kv.Key),
                     count = kv.Value,
                     type = isDynamic.GetValueOrDefault(kv.Key) ? "Dynamic" : "Static",
-                    isXref = isXrefMap.GetValueOrDefault(kv.Key)
+                    isXref = isXrefMap.GetValueOrDefault(kv.Key),
+                    isXrefContent = isXrefContentMap.GetValueOrDefault(kv.Key),
+                    xrefName = xrefNameMap.GetValueOrDefault(kv.Key)
                 })
                 .ToList();
         });
     }
 
-    public async Task<object> ScanBlockDefinitionsAsync()
+    public async Task<object> ScanBlockDefinitionsAsync(JsonElement body)
     {
+        bool includeXrefs = CadHelpers.GetBool(body, "includeXrefs", false);
+
         var result = await _runtime.InvokeOnCadThreadAsync<List<object>>(doc =>
         {
             var db = doc.Database;
@@ -147,21 +209,104 @@ public sealed class CadBlockOps
                 {
                     if (tr.GetObject(btrId, OpenMode.ForRead) is not BlockTableRecord btr) continue;
                     var name = btr.Name ?? "";
-                    if (name.StartsWith('*')) continue;
+                    if (name.StartsWith('*') || btr.IsDependent) continue;
 
                     int cnt = refCounts.GetValueOrDefault(name);
                     bool xref = btr.IsFromExternalReference;
                     blocks.Add(new
                     {
                         name,
+                        displayName = name,
                         type = btr.IsDynamicBlock ? "Dynamic" : "Static",
                         count = cnt,
                         isUsed = cnt > 0,
                         isXRef = xref,
+                        isXrefContent = false,
+                        xrefName = xref ? name : (string?)null,
                         path = xref ? (btr.PathName ?? "") : "Internal"
                     });
                     _scanProcessed++;
                 }
+
+                if (includeXrefs)
+                {
+                    var placements = CadHelpers.CollectXrefPlacements(db, tr);
+                    var xrefCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+                    var xrefDefs = new Dictionary<string, (string displayName, string type, string xrefName, string path)>(StringComparer.Ordinal);
+
+                    foreach (var placement in placements)
+                    {
+                        try
+                        {
+                            using var xTr = placement.XrefDatabase.TransactionManager.StartTransaction();
+                            var xBt = (BlockTable)xTr.GetObject(placement.XrefDatabase.BlockTableId, OpenMode.ForRead);
+                            if (xBt.Has(BlockTableRecord.ModelSpace)
+                                && xTr.GetObject(xBt[BlockTableRecord.ModelSpace], OpenMode.ForRead) is BlockTableRecord xMs)
+                            {
+                                foreach (ObjectId xEntId in xMs)
+                                {
+                                    if (xTr.GetObject(xEntId, OpenMode.ForRead) is not BlockReference xBr || xBr.IsErased)
+                                        continue;
+                                    if (!xBr.BlockTableRecord.IsNull
+                                        && xTr.GetObject(xBr.BlockTableRecord, OpenMode.ForRead) is BlockTableRecord xDefBtr
+                                        && xDefBtr.IsFromExternalReference)
+                                    {
+                                        continue;
+                                    }
+
+                                    var effName = CadHelpers.GetEffectiveBlockName(xBr, xTr, out _);
+                                    if (string.IsNullOrEmpty(effName) || effName.StartsWith('*')) continue;
+
+                                    string key = CadHelpers.MakeXrefBlockKey(placement.XrefChainDisplay, effName);
+                                    xrefCounts[key] = xrefCounts.GetValueOrDefault(key) + 1;
+                                }
+                            }
+
+                            foreach (ObjectId xBtrId in xBt)
+                            {
+                                if (xTr.GetObject(xBtrId, OpenMode.ForRead) is not BlockTableRecord xBtr) continue;
+                                var innerName = xBtr.Name ?? "";
+                                if (xBtr.IsLayout || innerName.StartsWith('*') || xBtr.IsDependent || xBtr.IsFromExternalReference)
+                                    continue;
+
+                                string key = CadHelpers.MakeXrefBlockKey(placement.XrefChainDisplay, innerName);
+                                if (!xrefDefs.ContainsKey(key))
+                                {
+                                    xrefDefs[key] = (
+                                        innerName,
+                                        xBtr.IsDynamicBlock ? "Dynamic" : "Static",
+                                        placement.XrefChainDisplay,
+                                        string.IsNullOrWhiteSpace(placement.XrefPath) ? $"XRef:{placement.XrefChainDisplay}" : placement.XrefPath);
+                                }
+                            }
+
+                            xTr.Commit();
+                        }
+                        catch
+                        {
+                            // Skip unreadable XRef database
+                        }
+                    }
+
+                    foreach (var kv in xrefDefs.OrderBy(item => item.Key, StringComparer.Ordinal))
+                    {
+                        int cnt = xrefCounts.GetValueOrDefault(kv.Key);
+                        blocks.Add(new
+                        {
+                            name = kv.Key,
+                            displayName = kv.Value.displayName,
+                            type = kv.Value.type,
+                            count = cnt,
+                            isUsed = cnt > 0,
+                            isXRef = true,
+                            isXrefContent = true,
+                            xrefName = kv.Value.xrefName,
+                            path = kv.Value.path
+                        });
+                        _scanProcessed++;
+                    }
+                }
+
                 _scanTotal = blocks.Count;
                 tr.Commit();
                 return blocks;
@@ -242,8 +387,10 @@ public sealed class CadBlockOps
         }, timeoutMs: 180000);
     }
 
-    public Task<object> GetBlockInsertionPointsAsync()
+    public Task<object> GetBlockInsertionPointsAsync(JsonElement body)
     {
+        bool includeXrefs = CadHelpers.GetBool(body, "includeXrefs", false);
+
         return _runtime.InvokeOnCadThreadAsync<object>(doc =>
         {
             var db = doc.Database;
@@ -267,6 +414,54 @@ public sealed class CadBlockOps
                     };
                 }
             }
+
+            if (includeXrefs)
+            {
+                var placements = CadHelpers.CollectXrefPlacements(db, tr);
+                foreach (var placement in placements)
+                {
+                    try
+                    {
+                        using var xTr = placement.XrefDatabase.TransactionManager.StartTransaction();
+                        if (xTr.GetObject(placement.XrefDatabase.BlockTableId, OpenMode.ForRead) is BlockTable xBt
+                            && xBt.Has(BlockTableRecord.ModelSpace)
+                            && xTr.GetObject(xBt[BlockTableRecord.ModelSpace], OpenMode.ForRead) is BlockTableRecord xMs)
+                        {
+                            foreach (ObjectId xEntId in xMs)
+                            {
+                                if (xTr.GetObject(xEntId, OpenMode.ForRead) is not BlockReference xBr || xBr.IsErased)
+                                    continue;
+                                if (!xBr.BlockTableRecord.IsNull
+                                    && xTr.GetObject(xBr.BlockTableRecord, OpenMode.ForRead) is BlockTableRecord xDefBtr
+                                    && xDefBtr.IsFromExternalReference)
+                                {
+                                    continue;
+                                }
+
+                                var innerName = CadHelpers.GetEffectiveBlockName(xBr, xTr, out _);
+                                if (string.IsNullOrEmpty(innerName)) continue;
+
+                                string key = CadHelpers.MakeXrefBlockKey(placement.XrefChainDisplay, innerName);
+                                if (points.ContainsKey(key)) continue;
+
+                                var worldPos = xBr.Position.TransformBy(placement.WorldTransform);
+                                points[key] = new
+                                {
+                                    x = worldPos.X,
+                                    y = worldPos.Y,
+                                    z = worldPos.Z
+                                };
+                            }
+                        }
+                        xTr.Commit();
+                    }
+                    catch
+                    {
+                        // Ignore unreadable XRef
+                    }
+                }
+            }
+
             tr.Commit();
             return points;
         });
@@ -287,9 +482,114 @@ public sealed class CadBlockOps
             using var tr = db.TransactionManager.StartTransaction();
             var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
 
-            BlockTableRecord? definition = null;
+            BlockTableRecord? hostDef = null;
             if (bt.Has(name))
-                definition = tr.GetObject(bt[name], OpenMode.ForRead) as BlockTableRecord;
+                hostDef = tr.GetObject(bt[name], OpenMode.ForRead) as BlockTableRecord;
+
+            // Resolve XRef-internal blocks cleanly when qualified as XrefChain|BlockName and absent as non-dependent host block.
+            bool isXrefInternalLookup = CadHelpers.TrySplitXrefBlockKey(name, out var xrefChainKey, out var innerBlockName)
+                && (hostDef == null || hostDef.IsDependent);
+
+            if (isXrefInternalLookup)
+            {
+                var placements = CadHelpers.CollectXrefPlacements(db, tr)
+                    .Where(p => string.Equals(p.XrefChainDisplay, xrefChainKey, StringComparison.OrdinalIgnoreCase)
+                             || string.Equals(p.LeafXrefName, xrefChainKey, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+
+                var xAttributes = new List<object>();
+                var xProperties = new List<object>();
+                var xInstances = new List<object>();
+                int xMatched = 0;
+                bool xFoundDef = false;
+                bool xIsDyn = false;
+                string xPath = placements.FirstOrDefault()?.XrefPath ?? "";
+                var xSeenProps = new Dictionary<string, Dictionary<string, object?>>(StringComparer.OrdinalIgnoreCase);
+                bool capturedAttributes = false;
+
+                foreach (var placement in placements)
+                {
+                    try
+                    {
+                        using var xTr = placement.XrefDatabase.TransactionManager.StartTransaction();
+                        var xBt = (BlockTable)xTr.GetObject(placement.XrefDatabase.BlockTableId, OpenMode.ForRead);
+                        if (xBt.Has(innerBlockName)
+                            && xTr.GetObject(xBt[innerBlockName], OpenMode.ForRead) is BlockTableRecord xDefBtr)
+                        {
+                            xFoundDef = true;
+                            if (xDefBtr.IsDynamicBlock) xIsDyn = true;
+                        }
+
+                        if (xBt.Has(BlockTableRecord.ModelSpace)
+                            && xTr.GetObject(xBt[BlockTableRecord.ModelSpace], OpenMode.ForRead) is BlockTableRecord xMs)
+                        {
+                            foreach (ObjectId xEntId in xMs)
+                            {
+                                if (xTr.GetObject(xEntId, OpenMode.ForRead) is not BlockReference xBr || xBr.IsErased)
+                                    continue;
+                                var eff = CadHelpers.GetEffectiveBlockName(xBr, xTr, out var raw);
+                                if (!string.Equals(innerBlockName, eff, StringComparison.Ordinal)
+                                    && !string.Equals(innerBlockName, raw, StringComparison.Ordinal))
+                                {
+                                    continue;
+                                }
+
+                                xMatched++;
+                                if (!capturedAttributes)
+                                {
+                                    xAttributes.AddRange(ReadBlockAttributes(xBr, xTr));
+                                    capturedAttributes = true;
+                                }
+                                if (xSeenProps.Count == 0)
+                                {
+                                    foreach (var prop in ReadDynamicProperties(xBr))
+                                    {
+                                        var pName = prop["name"]?.ToString() ?? "";
+                                        if (!string.IsNullOrEmpty(pName) && !xSeenProps.ContainsKey(pName))
+                                            xSeenProps[pName] = prop;
+                                    }
+                                    if (xSeenProps.Count > 0 || raw.StartsWith("*U", StringComparison.Ordinal))
+                                        xIsDyn = true;
+                                }
+                                if (xInstances.Count < maxInstances)
+                                    xInstances.Add(BuildXrefInstanceDto(xBr, xTr, raw, placement));
+                            }
+                        }
+                        xTr.Commit();
+                    }
+                    catch
+                    {
+                        // Ignore unreadable XRef
+                    }
+                }
+
+                if (!xFoundDef && xMatched == 0)
+                    throw new ApiException(404, $"Définition XRef introuvable : {name}");
+
+                foreach (var prop in xSeenProps.Values)
+                    xProperties.Add(prop);
+
+                tr.Commit();
+                return new
+                {
+                    success = true,
+                    name,
+                    displayName = innerBlockName,
+                    type = xIsDyn ? "Dynamic" : "Static",
+                    isXRef = true,
+                    isXrefContent = true,
+                    xrefName = xrefChainKey,
+                    readOnly = true,
+                    path = string.IsNullOrWhiteSpace(xPath) ? $"XRef:{xrefChainKey}" : xPath,
+                    instanceCount = xMatched,
+                    attributes = xAttributes,
+                    properties = xProperties,
+                    instances = xInstances,
+                    truncated = xMatched > xInstances.Count
+                };
+            }
+
+            BlockTableRecord? definition = hostDef;
 
             var attributes = new List<object>();
             var properties = new List<object>();
@@ -369,8 +669,12 @@ public sealed class CadBlockOps
             {
                 success = true,
                 name,
+                displayName = name,
                 type = isDyn ? "Dynamic" : "Static",
                 isXRef = isXref,
+                isXrefContent = false,
+                xrefName = isXref ? name : (string?)null,
+                readOnly = isXref,
                 path,
                 instanceCount = matched,
                 attributes,
@@ -386,6 +690,20 @@ public sealed class CadBlockOps
         var name = CadHelpers.GetString(body, "name").Trim();
         var handle = CadHelpers.GetString(body, "handle").Trim();
         var expectedDocument = CadHelpers.GetString(body, "expectedDocument").Trim();
+        bool isXref = CadHelpers.GetBool(body, "isXref", false);
+        var xrefHandleChain = new List<string>();
+        if (body.ValueKind == JsonValueKind.Object
+            && body.TryGetProperty("xrefHandleChain", out var chainEl)
+            && chainEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in chainEl.EnumerateArray())
+            {
+                var h = item.GetString()?.Trim();
+                if (!string.IsNullOrEmpty(h))
+                    xrefHandleChain.Add(h);
+            }
+        }
+
         if (string.IsNullOrEmpty(name) || string.IsNullOrEmpty(handle))
             throw new ApiException(400, "Le bloc et l'occurrence cible sont requis.");
 
@@ -393,6 +711,84 @@ public sealed class CadBlockOps
         {
             CadHelpers.EnsureExpectedDocument(doc, expectedDocument, required: true);
             var db = doc.Database;
+
+            if (isXref || xrefHandleChain.Count > 0)
+            {
+                if (xrefHandleChain.Count == 0)
+                    throw new ApiException(400, "Chaîne XRef manquante pour zoomer sur cette occurrence.");
+
+                if (!CadHelpers.TryResolveXrefChain(
+                    db,
+                    xrefHandleChain,
+                    out var leafDb,
+                    out var worldTransform,
+                    out var hostLayoutName,
+                    out _,
+                    out var chainError) || leafDb == null)
+                {
+                    throw new ApiException(404, string.IsNullOrEmpty(chainError) ? "XRef introuvable." : chainError);
+                }
+
+                string expectedInnerName = CadHelpers.TrySplitXrefBlockKey(name, out _, out var splitInner)
+                    ? splitInner
+                    : name;
+
+                Point3d worldPos;
+                (Point3d Min, Point3d Max)? worldBounds = null;
+                using (var xTr = leafDb.TransactionManager.StartTransaction())
+                {
+                    if (!CadHelpers.TryResolveHandle(leafDb, handle, out var xInstanceId))
+                        throw new ApiException(404, "Cette occurrence XRef n'existe plus. Actualisez la liste.");
+                    if (xTr.GetObject(xInstanceId, OpenMode.ForRead) is not BlockReference xBr)
+                        throw new ApiException(409, "L'entité ciblée dans l'XRef n'est plus une insertion de bloc.");
+
+                    var effectiveName = CadHelpers.GetEffectiveBlockName(xBr, xTr, out var rawName);
+                    if (!string.Equals(effectiveName, expectedInnerName, StringComparison.Ordinal)
+                        && !string.Equals(rawName, expectedInnerName, StringComparison.Ordinal))
+                        throw new ApiException(409, "Cette occurrence XRef ne correspond plus au type de bloc affiché.");
+
+                    worldPos = xBr.Position.TransformBy(worldTransform);
+                    try
+                    {
+                        var ext = xBr.GeometricExtents;
+                        worldBounds = CadHelpers.TransformBounds(ext, worldTransform);
+                    }
+                    catch (Autodesk.AutoCAD.Runtime.Exception)
+                    {
+                    }
+                    xTr.Commit();
+                }
+
+                if (!string.IsNullOrWhiteSpace(hostLayoutName))
+                {
+                    try
+                    {
+                        if (!string.Equals(LayoutManager.Current.CurrentLayout, hostLayoutName, StringComparison.OrdinalIgnoreCase))
+                            LayoutManager.Current.CurrentLayout = hostLayoutName;
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                var centerX = worldBounds.HasValue
+                    ? new Point3d(
+                        (worldBounds.Value.Min.X + worldBounds.Value.Max.X) / 2,
+                        (worldBounds.Value.Min.Y + worldBounds.Value.Max.Y) / 2,
+                        (worldBounds.Value.Min.Z + worldBounds.Value.Max.Z) / 2)
+                    : worldPos;
+                var widthX = worldBounds.HasValue ? Math.Abs(worldBounds.Value.Max.X - worldBounds.Value.Min.X) : 0;
+                var heightX = worldBounds.HasValue ? Math.Abs(worldBounds.Value.Max.Y - worldBounds.Value.Min.Y) : 0;
+                var halfSizeX = Math.Max(Math.Max(widthX, heightX) * 0.7, 1.0);
+                var minX = new Point3d(centerX.X - halfSizeX, centerX.Y - halfSizeX, centerX.Z);
+                var maxX = new Point3d(centerX.X + halfSizeX, centerX.Y + halfSizeX, centerX.Z);
+
+                doc.Editor.SetImpliedSelection(Array.Empty<ObjectId>());
+                doc.Editor.Command("_.ZOOM", "_W", minX, maxX);
+                doc.Editor.Regen();
+                return new { success = true, handle, isXref = true };
+            }
+
             ObjectId instanceId;
             Point3d position;
             Extents3d? extents = null;
@@ -1474,7 +1870,69 @@ public sealed class CadBlockOps
             scaleZ = br.ScaleFactors.Z,
             rotation = br.Rotation,
             dynamicName = raw.StartsWith("*U", StringComparison.Ordinal) ? raw : "",
+            isXref = false,
             attributes = ReadBlockAttributes(br, tr),
+            dynamicProperties = ReadDynamicProperties(br)
+        };
+    }
+
+    private static object BuildXrefInstanceDto(
+        BlockReference br,
+        Transaction xTr,
+        string? rawNameOverride,
+        CadHelpers.XrefPlacement placement)
+    {
+        string raw = rawNameOverride ?? "";
+        if (string.IsNullOrEmpty(raw))
+            CadHelpers.GetEffectiveBlockName(br, xTr, out raw);
+
+        var worldPos = br.Position.TransformBy(placement.WorldTransform);
+        var xUnit = Vector3d.XAxis.TransformBy(placement.WorldTransform);
+        var yUnit = Vector3d.YAxis.TransformBy(placement.WorldTransform);
+        var zUnit = Vector3d.ZAxis.TransformBy(placement.WorldTransform);
+        double parentRot = Math.Atan2(xUnit.Y, xUnit.X);
+        double worldRot = br.Rotation + parentRot;
+
+        object? worldBoundsObj = null;
+        try
+        {
+            var tb = CadHelpers.TransformBounds(br.GeometricExtents, placement.WorldTransform);
+            worldBoundsObj = new
+            {
+                minX = tb.Min.X,
+                minY = tb.Min.Y,
+                minZ = tb.Min.Z,
+                maxX = tb.Max.X,
+                maxY = tb.Max.Y,
+                maxZ = tb.Max.Z
+            };
+        }
+        catch
+        {
+        }
+
+        string handle = br.Handle.ToString();
+        string rawLayer = string.IsNullOrWhiteSpace(br.Layer) ? "0" : br.Layer;
+
+        return new
+        {
+            instanceKey = $"{string.Join(">", placement.XrefHandleChain)}:{handle}",
+            handle,
+            x = worldPos.X,
+            y = worldPos.Y,
+            z = worldPos.Z,
+            layer = $"{placement.LeafXrefName}|{rawLayer}",
+            layoutName = placement.HostLayoutName,
+            scaleX = br.ScaleFactors.X * xUnit.Length,
+            scaleY = br.ScaleFactors.Y * yUnit.Length,
+            scaleZ = br.ScaleFactors.Z * zUnit.Length,
+            rotation = worldRot,
+            dynamicName = raw.StartsWith("*U", StringComparison.Ordinal) ? raw : "",
+            isXref = true,
+            xrefName = placement.XrefChainDisplay,
+            xrefHandleChain = placement.XrefHandleChain,
+            bounds = worldBoundsObj,
+            attributes = ReadBlockAttributes(br, xTr),
             dynamicProperties = ReadDynamicProperties(br)
         };
     }
@@ -1801,7 +2259,7 @@ public sealed class CadBlockOps
             var layerId = EnsureHighlightLayer(db, tr);
             var cleanup = ClearHighlightFramesInTx(db, tr);
 
-            var matching = new List<(BlockReference br, string name, ObjectId layoutId)>();
+            var matching = new List<(string name, ObjectId layoutId, (double minX, double minY, double maxX, double maxY, bool usedFallback, string? fallbackReason) bounds)>();
             foreach (var layoutBtrId in CadHelpers.GetAllLayoutBlockIds(db, tr))
             {
                 var layoutBtr = (BlockTableRecord)tr.GetObject(layoutBtrId, OpenMode.ForRead);
@@ -1810,7 +2268,52 @@ public sealed class CadBlockOps
                     if (tr.GetObject(entId, OpenMode.ForRead) is not BlockReference br) continue;
                     var name = CadHelpers.GetEffectiveBlockName(br, tr, out _);
                     if (colors.ContainsKey(name))
-                        matching.Add((br, name, layoutBtrId));
+                        matching.Add((name, layoutBtrId, GetHighlightBounds(br)));
+                }
+            }
+
+            if (colors.Keys.Any(k => CadHelpers.TrySplitXrefBlockKey(k, out _, out _)))
+            {
+                var placements = CadHelpers.CollectXrefPlacements(db, tr);
+                foreach (var placement in placements)
+                {
+                    try
+                    {
+                        using var xTr = placement.XrefDatabase.TransactionManager.StartTransaction();
+                        if (xTr.GetObject(placement.XrefDatabase.BlockTableId, OpenMode.ForRead) is BlockTable xBt
+                            && xBt.Has(BlockTableRecord.ModelSpace)
+                            && xTr.GetObject(xBt[BlockTableRecord.ModelSpace], OpenMode.ForRead) is BlockTableRecord xMs)
+                        {
+                            foreach (ObjectId xEntId in xMs)
+                            {
+                                if (xTr.GetObject(xEntId, OpenMode.ForRead) is not BlockReference xBr || xBr.IsErased)
+                                    continue;
+                                var effName = CadHelpers.GetEffectiveBlockName(xBr, xTr, out _);
+                                if (string.IsNullOrEmpty(effName)) continue;
+
+                                string key = CadHelpers.MakeXrefBlockKey(placement.XrefChainDisplay, effName);
+                                if (!colors.ContainsKey(key)) continue;
+
+                                (double minX, double minY, double maxX, double maxY, bool usedFallback, string? fallbackReason) xBounds;
+                                try
+                                {
+                                    var tb = CadHelpers.TransformBounds(xBr.GeometricExtents, placement.WorldTransform);
+                                    xBounds = (tb.Min.X, tb.Min.Y, tb.Max.X, tb.Max.Y, false, null);
+                                }
+                                catch (Exception ex)
+                                {
+                                    var wp = xBr.Position.TransformBy(placement.WorldTransform);
+                                    xBounds = (wp.X, wp.Y, wp.X, wp.Y, true, ex.Message);
+                                }
+                                matching.Add((key, placement.HostLayoutId, xBounds));
+                            }
+                        }
+                        xTr.Commit();
+                    }
+                    catch
+                    {
+                        // Skip unreadable XRef
+                    }
                 }
             }
 
@@ -1820,7 +2323,7 @@ public sealed class CadBlockOps
             byte alpha = (byte)Math.Clamp((int)Math.Round((100 - transparency) * 2.55), 0, 255);
             int fallbackFrames = 0;
 
-            foreach (var (br, name, layoutId) in matching)
+            foreach (var (name, layoutId, bounds) in matching)
             {
                 if (framed >= maxFrames)
                 {
@@ -1832,7 +2335,6 @@ public sealed class CadBlockOps
                 BlockTableRecord? targetLayout = null;
                 try
                 {
-                    var bounds = GetHighlightBounds(br);
                     double minX = bounds.minX, minY = bounds.minY;
                     double maxX = bounds.maxX, maxY = bounds.maxY;
                     double width = maxX - minX;
@@ -2631,7 +3133,10 @@ public sealed class CadBlockOps
             if (bt.Has(newName) && !oldName.Equals(newName, StringComparison.Ordinal))
                 throw new ApiException(409, $"Nom de bloc déjà utilisé : {newName}");
 
-            var btr = (BlockTableRecord)tr.GetObject(bt[oldName], OpenMode.ForWrite);
+            var btr = (BlockTableRecord)tr.GetObject(bt[oldName], OpenMode.ForRead);
+            if (btr.IsFromExternalReference || btr.IsDependent)
+                throw new ApiException(409, "Les blocs provenant d'une référence externe (XRef) ne peuvent pas être renommés.");
+            btr.UpgradeOpen();
             btr.Name = newName;
             tr.Commit();
             return new { success = true };
@@ -2661,11 +3166,21 @@ public sealed class CadBlockOps
             var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
 
             var existing = new HashSet<string>(StringComparer.Ordinal);
+            var protectedXrefs = new HashSet<string>(StringComparer.Ordinal);
             foreach (ObjectId id in bt)
             {
                 if (tr.GetObject(id, OpenMode.ForRead) is BlockTableRecord btr)
+                {
                     existing.Add(btr.Name);
+                    if (btr.IsFromExternalReference || btr.IsDependent)
+                        protectedXrefs.Add(btr.Name);
+                }
             }
+
+            var xrefBlocked = pairs.Where(p => protectedXrefs.Contains(p.oldName) || CadHelpers.TrySplitXrefBlockKey(p.oldName, out _, out _))
+                .Select(p => p.oldName).Take(20).ToList();
+            if (xrefBlocked.Count > 0)
+                throw new ApiException(409, "Les blocs provenant d'une XRef ne peuvent pas être renommés : " + string.Join(", ", xrefBlocked));
 
             var sources = pairs.Where(p => p.oldName != p.newName).Select(p => p.oldName).ToHashSet(StringComparer.Ordinal);
             var missing = pairs.Where(p => !existing.Contains(p.oldName)).Select(p => p.oldName).Take(20).ToList();
@@ -3448,7 +3963,7 @@ public sealed class CadBlockOps
                             Color = oldBr.Color,
                             LinetypeId = oldBr.LinetypeId,
                             LinetypeScale = oldBr.LinetypeScale,
-                            Lineweight = oldBr.Lineweight,
+                            LineWeight = oldBr.LineWeight,
                             Transparency = oldBr.Transparency,
                             Visible = oldBr.Visible
                         };

@@ -28,10 +28,13 @@ import { matchesWildcard } from '../../utils/wildcardMatch';
 
 export interface BlockDefinitionSummary {
   name: string;
+  displayName?: string;
   type: 'Static' | 'Dynamic';
   count: number;
   isUsed: boolean;
   isXRef: boolean;
+  isXrefContent?: boolean;
+  xrefName?: string;
   path: string;
 }
 
@@ -57,9 +60,14 @@ const BlockReplacePanel: React.FC<BlockReplacePanelProps> = ({
   const { addToast } = useToast();
 
   const sourceBlockNames = useMemo(() => {
-    if (selectedBlockNames.length > 0) return selectedBlockNames;
-    return activeBlockName ? [activeBlockName] : [];
-  }, [selectedBlockNames, activeBlockName]);
+    const raw = selectedBlockNames.length > 0
+      ? selectedBlockNames
+      : (activeBlockName ? [activeBlockName] : []);
+    return raw.filter((name) => {
+      const def = blocks.find((b) => b.name === name);
+      return !def?.isXrefContent;
+    });
+  }, [selectedBlockNames, activeBlockName, blocks]);
 
   const sourceSet = useMemo(
     () => new Set(sourceBlockNames.map((n) => n.toUpperCase())),
