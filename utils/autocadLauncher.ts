@@ -1,0 +1,67 @@
+import { CADService } from '../bridge.ts';
+import type { InstalledAutoCADVersion } from '../bridge.ts';
+
+function getApiBase(): string {
+  if (typeof window === 'undefined') return '';
+  return window.location.port === '3000' ? '' : window.location.origin;
+}
+
+async function postJson<T>(endpoint: string, payload: Record<string, unknown>, timeoutMs = 15000): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${getApiBase()}/api/${endpoint}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    const text = await res.text();
+    let parsed: any = null;
+    try {
+      parsed = text ? JSON.parse(text) : {};
+    } catch {
+      parsed = null;
+    }
+    if (!res.ok) {
+      if (res.status === 404) {
+        throw new Error(
+          `Endpoint /api/${endpoint} introuvable (redémarrez « npm run dev » pour charger le backend Python mis à jour).`
+        );
+      }
+      throw new Error(parsed?.error || parsed?.message || `HTTP ${res.status}`);
+    }
+    return (parsed ?? {}) as T;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function fetchInstalledAutoCADVersions(): Promise<{
+  success: boolean;
+  platform: string;
+  versions: InstalledAutoCADVersion[];
+  error?: string;
+}> {
+  const maybeFn = (CADService as unknown as Record<string, unknown>)?.getInstalledAutoCADVersions;
+  if (typeof maybeFn === 'function') {
+    return (maybeFn as () => Promise<any>).call(CADService);
+  }
+  return postJson('autocad_versions', {});
+}
+
+export async function launchInstalledAutoCAD(versionId: string): Promise<{
+  success: boolean;
+  action: 'launched' | 'focused';
+  bridgeConnected?: boolean;
+  switchedInstance?: import('../bridge.ts').CADInstanceInfo;
+  pid?: number;
+  version: InstalledAutoCADVersion;
+  error?: string;
+}> {
+  const maybeFn = (CADService as unknown as Record<string, unknown>)?.launchAutoCAD;
+  if (typeof maybeFn === 'function') {
+    return (maybeFn as (id: string) => Promise<any>).call(CADService, versionId);
+  }
+  return postJson('launch_autocad', { versionId });
+}

@@ -1,0 +1,122 @@
+/* KJL Pro Tools - Global Styles */
+:root {
+  --bg-main: #f8fafc;
+  --bg-card: #ffffff;
+  --border-color: #e2e8f0;
+  --text-primary: #0f172a;
+  --text-secondary: #64748b;
+  --canvas-bg: #ffffff;
+  --canvas-grid-minor: #e8ecef;
+  --canvas-grid-major: #d5dde3;
+  color-scheme: light;
+}
+
+html.dark {
+  --bg-main: #020617;
+  --bg-card: #0f172a;
+  --border-color: #1e293b;
+  --text-primary: #f8fafc;
+  --text-secondary: #94a3b8;
+  --canvas-bg: #020202;
+  --canvas-grid-minor: #0a0a0a;
+  --canvas-grid-major: #141414;
+  color-scheme: dark;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg-main);
+  color: var(--text-primary);
+  font-family: 'Inter', sans-serif;
+  transition: background-color 0.3s ease, color 0.3s ease;
+}
+
+#root {
+  height: 100vh;
+}
+
+/* Scrollbars adaptatifs */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 10px;
+}
+
+html.dark ::-webkit-scrollbar-thumb {
+  background: #1e293b;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+html.dark ::-webkit-scrollbar-thumb:hover {
+  background: #334155;
+}
+
+/* Animated Neon & Glow utilities */
+@keyframes neon-pulse-red {
+  0%, 100% {
+    text-shadow: 0 0 3px rgba(239, 68, 68, 0.4), 0 0 10px rgba(239, 68, 68, 0.6);
+    opacity: 0.85;
+  }
+  50% {
+    text-shadow: 0 0 7px rgba(239, 68, 68, 0.8), 0 0 18px rgba(239, 68, 68, 1);
+    opacity: 1;
+  }
+}
+
+@keyframes border-pulse-red {
+  0%, 100% {
+    box-shadow: 0 0 3px rgba(239, 68, 68, 0.15);
+    border-color: rgba(239, 68, 68, 0.35);
+  }
+  50% {
+    box-shadow: 0 0 10px rgba(239, 68, 68, 0.5);
+    border-color: rgba(239, 68, 68, 0.8);
+  }
+}
+
+.animate-neon-pulse-red {
+  animation: neon-pulse-red 2s infinite ease-in-out;
+}
+
+.animate-border-pulse-red {
+  animation: border-pulse-red 2s infinite ease-in-out;
+}
+
+@keyframes neon-red-button {
+  0%, 100% {
+    background-color: #dc2626;
+    border-color: #ff4d6d;
+    box-shadow: 0 0 8px rgba(255, 23, 68, 0.75), 0 0 20px rgba(239, 68, 68, 0.55);
+    transform: scale(1);
+  }
+  50% {
+    background-color: #ff1744;
+    border-color: #ffe5ec;
+    box-shadow: 0 0 16px rgba(255, 23, 68, 1), 0 0 34px rgba(255, 23, 68, 0.9);
+    transform: scale(1.02);
+  }
+}
+
+.animate-neon-red-btn {
+  animation: neon-red-button 0.85s infinite ease-in-out;
+}
+
+.glow-neon-orange {
+  text-shadow: 0 0 5px rgba(249, 115, 22, 0.6), 0 0 12px rgba(249, 115, 22, 0.85);
+}
+
+.glow-neon-green {
+  text-shadow: 0 0 5px rgba(16, 185, 129, 0.6), 0 0 12px rgba(16, 185, 129, 0.85);
+}

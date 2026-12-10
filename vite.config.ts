@@ -1,0 +1,39 @@
+import path from 'path';
+import { defineConfig, loadEnv } from 'vite';
+import react from '@vitejs/plugin-react';
+
+export default defineConfig(({ mode }) => {
+    const env = loadEnv(mode, '.', '');
+    return {
+      server: {
+        port: 3000,
+        host: '0.0.0.0',
+        proxy: {
+          '/api': {
+            target: 'http://127.0.0.1:5000',
+            changeOrigin: true,
+            secure: false,
+            configure: (proxy) => {
+              proxy.on('error', (_err, _req, res) => {
+                if (res && 'writeHead' in res && !res.headersSent) {
+                  res.writeHead(502, { 'Content-Type': 'application/json' });
+                }
+                if (res && 'end' in res && !res.writableEnded) {
+                  res.end(JSON.stringify({
+                    success: false,
+                    error: "Backend Python/AutoCAD indisponible sur le port 5000."
+                  }));
+                }
+              });
+            }
+          }
+        },
+      },
+      plugins: [react()],
+      resolve: {
+        alias: {
+          '@': path.resolve(__dirname, '.'),
+        }
+      }
+    };
+});

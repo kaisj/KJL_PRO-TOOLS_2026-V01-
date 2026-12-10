@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ApplicationPackage SchemaVersion="1.0"
+                    AutodeskProduct="AutoCAD"
+                    ProductType="Application"
+                    Name="KJL Pro Tools 2026 Bridge"
+                    AppVersion="1.0.0"
+                    Author="KJL Pro"
+                    Description="Reliable in-process HTTP bridge for KJL Pro Tools 2026 (no AutoCAD COM)."
+                    ProductCode="{A4B2E1F0-8C3D-4E5A-9B1C-202600000001}"
+                    UpgradeCode="{A4B2E1F0-8C3D-4E5A-9B1C-202600000002}">
+  <CompanyDetails Name="KJL Pro" />
+  <Components Description="KJL Pro Tools 2026 In-Process Bridge (.NET 8)">
+    <RuntimeRequirements OS="Win64" Platform="AutoCAD*"     SeriesMin="R25.0" SeriesMax="R25.9" />
+    <ComponentEntry AppName="KJLProToolsBridge"
+                    Version="1.0.0"
+                    ModuleName="./Contents/KJLProToolsBridge.dll"
+                    AppDescription="Serveur HTTP local in-process pour KJL Pro Tools 2026"
+                    LoadOnAutoCADStartup="True" />
+  </Components>
+</ApplicationPackage>

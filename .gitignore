@@ -1,0 +1,43 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Python
+__pycache__/
+*.py[cod]
+flask.log
+bridge.log
+.pydeps_linux/
+
+# .NET build outputs
+acad_plugin/KJLProToolsBridge/bin/
+acad_plugin/KJLProToolsBridge/obj/
+
+# Local runtime library state
+.kjl_library_config.json
+library_source/.kjl_collections.json
+library_source/exports/
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# AI Studio artifacts
+.aistudio/
