@@ -107,7 +107,7 @@ public sealed class CadPreviewOps
         }
 
         if (requests.Count == 0)
-            return Task.FromResult<object>(new { success = true, document = "", previews = Array.Empty<object>() });
+            return Task.FromResult<object>(new { success = true, document = "", previews = CadHelpers.EmptyArray<object>() });
 
         return _runtime.InvokeOnCadThreadAsync<object>(doc =>
         {

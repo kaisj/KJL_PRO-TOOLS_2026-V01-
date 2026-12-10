@@ -77,6 +77,42 @@ public static class CadHelpers
         return stream.WriteAsync(bytes, 0, bytes.Length);
     }
 
+    private static readonly DateTime UnixEpochUtc = new(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+    public static long GetUnixTimeMilliseconds()
+    {
+#if NET45
+        return (long)(DateTime.UtcNow - UnixEpochUtc).TotalMilliseconds;
+#else
+        return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+#endif
+    }
+
+    public static TaskCompletionSource<T> CreateAsyncTcs<T>()
+    {
+#if NET45
+        return new TaskCompletionSource<T>();
+#else
+        return new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+#endif
+    }
+
+#if NET45
+    private static class EmptyArrayHolder<T>
+    {
+        internal static readonly T[] Value = new T[0];
+    }
+#endif
+
+    public static T[] EmptyArray<T>()
+    {
+#if NET45
+        return EmptyArrayHolder<T>.Value;
+#else
+        return Array.Empty<T>();
+#endif
+    }
+
     public static string GetEffectiveBlockName(BlockReference br, Transaction tr, out string rawName)
     {
         rawName = br.Name ?? "";

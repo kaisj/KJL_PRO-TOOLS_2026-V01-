@@ -3999,6 +3999,7 @@ def discover_autocad_installations():
         reg_roots = [
             r"SOFTWARE\Autodesk\AutoCAD",
             r"SOFTWARE\Autodesk\AutoCAD LT",
+            r"SOFTWARE\Autodesk\AutoCAD Structural Detailing",
         ]
         wow_flags = [
             winreg.KEY_READ | getattr(winreg, "KEY_WOW64_64KEY", 0),

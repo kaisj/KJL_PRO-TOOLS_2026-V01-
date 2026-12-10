@@ -329,7 +329,7 @@ public sealed class CadBlockOps
         return _runtime.ExecuteInCommandContextAsync<object>(doc =>
         {
             var ed = doc.Editor;
-            ObjectId[] selectedIds = Array.Empty<ObjectId>();
+            ObjectId[] selectedIds = CadHelpers.EmptyArray<ObjectId>();
 
             var implied = ed.SelectImplied();
             if (implied.Status == PromptStatus.OK && implied.Value != null && implied.Value.Count > 0)
@@ -783,7 +783,7 @@ public sealed class CadBlockOps
                 var minX = new Point3d(centerX.X - halfSizeX, centerX.Y - halfSizeX, centerX.Z);
                 var maxX = new Point3d(centerX.X + halfSizeX, centerX.Y + halfSizeX, centerX.Z);
 
-                doc.Editor.SetImpliedSelection(Array.Empty<ObjectId>());
+                doc.Editor.SetImpliedSelection(CadHelpers.EmptyArray<ObjectId>());
                 doc.Editor.Command("_.ZOOM", "_W", minX, maxX);
                 doc.Editor.Regen();
                 return new { success = true, handle, isXref = true };

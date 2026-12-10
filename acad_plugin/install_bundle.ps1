@@ -111,23 +111,70 @@ function Copy-DirectoryContentsLiteral {
     }
 }
 
+function Register-AcadDemandLoad {
+    param(
+        [string[]]$RegistrySeriesPrefixes,
+        [string]$LoaderDllPath,
+        [string]$Description
+    )
+
+    if (-not (Test-Path -LiteralPath $LoaderDllPath)) {
+        return 0
+    }
+
+    $registered = 0
+    foreach ($hkcuRoot in @("HKCU:\Software\Autodesk\AutoCAD", "HKCU:\Software\Autodesk\AutoCAD Structural Detailing")) {
+        if (-not (Test-Path -LiteralPath $hkcuRoot)) {
+            continue
+        }
+        foreach ($prefix in $RegistrySeriesPrefixes) {
+            $relKeys = Get-ChildItem -LiteralPath $hkcuRoot -ErrorAction SilentlyContinue |
+                Where-Object { $_.PSChildName -like "$prefix*" }
+            foreach ($relKey in $relKeys) {
+                $prodKeys = Get-ChildItem -LiteralPath $relKey.PSPath -ErrorAction SilentlyContinue |
+                    Where-Object { $_.PSChildName -like "ACAD-*" }
+                foreach ($prodKey in $prodKeys) {
+                    try {
+                        $appsPath = Join-Path $prodKey.PSPath "Applications"
+                        if (-not (Test-Path -LiteralPath $appsPath)) {
+                            New-Item -Path $appsPath -Force | Out-Null
+                        }
+                        $appKey = Join-Path $appsPath "KJLProToolsBridge"
+                        New-Item -Path $appKey -Force | Out-Null
+                        New-ItemProperty -Path $appKey -Name "DESCRIPTION" -Value $Description -PropertyType String -Force | Out-Null
+                        New-ItemProperty -Path $appKey -Name "LOADER" -Value $LoaderDllPath -PropertyType String -Force | Out-Null
+                        New-ItemProperty -Path $appKey -Name "MANAGED" -Value 1 -PropertyType DWord -Force | Out-Null
+                        New-ItemProperty -Path $appKey -Name "LOADCTRLS" -Value 2 -PropertyType DWord -Force | Out-Null
+
+                        $cmdsKey = Join-Path $appKey "Commands"
+                        New-Item -Path $cmdsKey -Force | Out-Null
+                        New-ItemProperty -Path $cmdsKey -Name "KJLBRIDGE" -Value "KJLBRIDGE" -PropertyType String -Force | Out-Null
+                        $registered++
+                    } catch {
+                    }
+                }
+            }
+        }
+    }
+    return $registered
+}
+
 $bundles = @(
-    # AutoCAD 2015 n'est pas supporté car il utilise .NET Framework 4.5
-    # et notre code nécessite .NET Framework 4.8 minimum
-    # @{
-    #     Name = "KJLProTools2015.bundle"
-    #     Framework = "net48"
-    #     AcadVariant = "2015"
-    #     OutputSubdir = "acad2015"
-    #     RequiredSdkMajor = 0
-    #     AllowedAcadMajors = @(20)
-    #     Description = "AutoCAD 2015 / Structural Detailing 2015 (.NET Framework 4.8)"
-    #     RegistryPrefixes = @("R20.0", "R20.", "J.21")
-    #     CandidateDirs = @(
-    #         (Join-Path $env:ProgramFiles "Autodesk\AutoCAD 2015"),
-    #         (Join-Path $env:ProgramFiles "Autodesk\AutoCAD Structural Detailing 2015")
-    #     )
-    # },
+    @{
+        Name = "KJLProTools2015.bundle"
+        Framework = "net45"
+        AcadVariant = "2015"
+        OutputSubdir = "acad2015"
+        RequiredSdkMajor = 6
+        AllowedAcadMajors = @(20)
+        RegisterDemandLoad = $true
+        Description = "AutoCAD / Structural Detailing 2015 (.NET Framework 4.5)"
+        RegistryPrefixes = @("R20.0", "R20.")
+        CandidateDirs = @(
+            (Join-Path $env:ProgramFiles "Autodesk\AutoCAD 2015"),
+            (Join-Path $env:ProgramFiles "Autodesk\AutoCAD Structural Detailing 2015")
+        )
+    },
     @{
         Name = "KJLProTools2023.bundle"
         Framework = "net48"
@@ -278,6 +325,18 @@ foreach ($bundle in $bundles) {
                 Remove-Item -Force -ErrorAction SilentlyContinue
         }
         Copy-DirectoryContentsLiteral -SourceDir $sourceBundle -DestinationDir $targetBundle
+        if (Get-Command Unblock-File -ErrorAction SilentlyContinue) {
+            Get-ChildItem -LiteralPath $targetContents -File -ErrorAction SilentlyContinue |
+                Where-Object { $_.Extension -in @(".dll", ".xml") } |
+                ForEach-Object { try { Unblock-File -LiteralPath $_.FullName -ErrorAction SilentlyContinue } catch {} }
+        }
+        if ($bundle.RegisterDemandLoad) {
+            $targetDll = Join-Path $targetContents "KJLProToolsBridge.dll"
+            $regCount = Register-AcadDemandLoad -RegistrySeriesPrefixes $bundle.RegistryPrefixes -LoaderDllPath $targetDll -Description $bundle.Description
+            if ($regCount -gt 0) {
+                Write-Host "[OK] Chargement automatique HKCU enregistre pour $regCount profil(s) $($bundle.Name)." -ForegroundColor DarkGreen
+            }
+        }
         Write-Host "[OK] $($bundle.Description) installe dans : $targetBundle" -ForegroundColor Green
         $installedCount++
     } catch [System.IO.IOException] {

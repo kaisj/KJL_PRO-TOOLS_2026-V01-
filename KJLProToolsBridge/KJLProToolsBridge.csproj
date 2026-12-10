@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFrameworks>net48;net8.0-windows;net10.0-windows</TargetFrameworks>
+    <TargetFrameworks>net45;net48;net8.0-windows;net10.0-windows</TargetFrameworks>
     <UseWPF>true</UseWPF>
     <PlatformTarget>x64</PlatformTarget>
     <LangVersion>latest</LangVersion>
@@ -12,11 +12,11 @@
     <OutputPath>bin\$(Configuration)\</OutputPath>
   </PropertyGroup>
 
-  <PropertyGroup Condition="'$(TargetFramework)' == 'net48'">
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net45' or '$(TargetFramework)' == 'net48'">
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
   </PropertyGroup>
 
-  <PropertyGroup Condition="'$(TargetFramework)' == 'net48' and '$(AcadVariant)' == '2015'">
+  <PropertyGroup Condition="('$(TargetFramework)' == 'net45' or '$(TargetFramework)' == 'net48') and '$(AcadVariant)' == '2015'">
     <DefineConstants>$(DefineConstants);ACAD2015</DefineConstants>
   </PropertyGroup>
 
@@ -26,8 +26,9 @@
     <IntermediateOutputPath>obj\$(Configuration)\$(AcadOutputSubdir)\</IntermediateOutputPath>
   </PropertyGroup>
 
-  <PropertyGroup Condition="'$(AutoCADDir)' == '' and '$(TargetFramework)' == 'net48' and '$(AcadVariant)' == '2015'">
-    <AutoCADDir Condition="Exists('C:\Program Files\Autodesk\AutoCAD 2015\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD 2015</AutoCADDir>
+  <PropertyGroup Condition="'$(AutoCADDir)' == '' and ('$(TargetFramework)' == 'net45' or ('$(TargetFramework)' == 'net48' and '$(AcadVariant)' == '2015'))">
+    <AutoCADDir Condition="'$(AutoCADDir)' == '' and Exists('C:\Program Files\Autodesk\AutoCAD 2015\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD 2015</AutoCADDir>
+    <AutoCADDir Condition="'$(AutoCADDir)' == '' and Exists('C:\Program Files\Autodesk\AutoCAD Structural Detailing 2015\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD Structural Detailing 2015</AutoCADDir>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(AutoCADDir)' == '' and '$(TargetFramework)' == 'net48' and '$(AcadVariant)' != '2015'">
@@ -47,6 +48,13 @@
   <PropertyGroup Condition="'$(AutoCADDir)' == '' and '$(TargetFramework)' == 'net10.0-windows'">
     <AutoCADDir Condition="Exists('C:\Program Files\Autodesk\AutoCAD 2027\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD 2027</AutoCADDir>
   </PropertyGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net45'">
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <PackageReference Include="System.ValueTuple" Version="4.5.0" />
+    <Reference Include="System.Net.Http" />
+  </ItemGroup>
 
   <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />

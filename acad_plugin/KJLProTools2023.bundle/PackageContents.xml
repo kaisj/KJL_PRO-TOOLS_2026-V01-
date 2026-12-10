@@ -9,12 +9,18 @@
                     ProductCode="{A4B2E1F0-8C3D-4E5A-9B1C-202300000001}"
                     UpgradeCode="{A4B2E1F0-8C3D-4E5A-9B1C-202300000002}">
   <CompanyDetails Name="KJL Pro" />
+  <RuntimeRequirements OS="Win64" Platform="AutoCAD*|Civil3D|ACA|MEP|Map|ACADM|ACADE|ADVS|Plant3D" SeriesMin="R24.0" SeriesMax="R24.9" />
   <Components Description="KJL Pro Tools Civil 3D 2023 / AutoCAD 2021-2024 In-Process Bridge (.NET Framework 4.8)">
-    <RuntimeRequirements OS="Win64" Platform="AutoCAD*" SeriesMin="R24.0" SeriesMax="R24.9" />
+    <RuntimeRequirements OS="Win64" Platform="AutoCAD*|Civil3D|ACA|MEP|Map|ACADM|ACADE|ADVS|Plant3D" SeriesMin="R24.0" SeriesMax="R24.9" />
     <ComponentEntry AppName="KJLProToolsBridge2023"
                     Version="1.0.0"
                     ModuleName="./Contents/KJLProToolsBridge.dll"
+                    AppType=".Net"
                     AppDescription="Serveur HTTP local in-process pour Civil 3D 2023 / AutoCAD 2021-2024"
-                    LoadOnAutoCADStartup="True" />
+                    LoadOnAutoCADStartup="True">
+      <Commands GroupName="KJLPROTOOLS">
+        <Command Local="KJLBRIDGE" Global="KJLBRIDGE" />
+      </Commands>
+    </ComponentEntry>
   </Components>
 </ApplicationPackage>

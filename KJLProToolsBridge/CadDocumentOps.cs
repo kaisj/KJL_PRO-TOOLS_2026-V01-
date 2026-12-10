@@ -288,8 +288,8 @@ public sealed class CadDocumentOps
             {
                 return new
                 {
-                    coords = Array.Empty<object>(),
-                    sampledPoints = Array.Empty<object>(),
+                    coords = CadHelpers.EmptyArray<object>(),
+                    sampledPoints = CadHelpers.EmptyArray<object>(),
                     isClosed = false,
                     error = "Aucune polyligne sélectionnée."
                 };
@@ -304,8 +304,8 @@ public sealed class CadDocumentOps
             {
                 return new
                 {
-                    coords = Array.Empty<object>(),
-                    sampledPoints = Array.Empty<object>(),
+                    coords = CadHelpers.EmptyArray<object>(),
+                    sampledPoints = CadHelpers.EmptyArray<object>(),
                     isClosed = false,
                     error = "L'entité sélectionnée ne contient aucun sommet exploitable."
                 };
@@ -3302,7 +3302,7 @@ public sealed class CadDocumentOps
             try
             {
                 // Never pass an ObjectId belonging to an XRef database to SetImpliedSelection (throws eWrongDatabase).
-                doc.Editor.SetImpliedSelection(!selectId.IsNull ? new[] { selectId } : Array.Empty<ObjectId>());
+                doc.Editor.SetImpliedSelection(!selectId.IsNull ? new[] { selectId } : CadHelpers.EmptyArray<ObjectId>());
             }
             catch
             {

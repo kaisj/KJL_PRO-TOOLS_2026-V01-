@@ -141,7 +141,7 @@ public sealed class BridgeRuntime
     /// </summary>
     public Task<T> InvokeOnCadThreadAsync<T>(Func<Document, T> work, bool requireDocument = true, int timeoutMs = 60000)
     {
-        var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tcs = CadHelpers.CreateAsyncTcs<T>();
         var deadline = CadHelpers.GetTickCount64() + timeoutMs;
 
         void TryExecute()
@@ -207,7 +207,7 @@ public sealed class BridgeRuntime
     /// </summary>
     public async Task<T> ExecuteInCommandContextAsync<T>(Func<Document, T> work, int timeoutMs = 120000, bool bringToFront = false)
     {
-        var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var tcs = CadHelpers.CreateAsyncTcs<T>();
         using var cts = new CancellationTokenSource(timeoutMs);
         using var reg = cts.Token.Register(() =>
             tcs.TrySetException(new ApiException(504, "Délai d'attente dépassé lors de la commande interactive AutoCAD.")));
@@ -264,7 +264,7 @@ public sealed class BridgeRuntime
                 {
                     tcs.TrySetException(ex);
                 }
-                return Task.CompletedTask;
+                return Task.FromResult(0);
             },
             null);
 
@@ -482,7 +482,7 @@ public sealed class BridgeRuntime
                 process_id: CadHelpers.CurrentProcessId,
                 port: _activePort,
                 exe_path: _exePath,
-                updated_at_ms: DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                updated_at_ms: CadHelpers.GetUnixTimeMilliseconds()
             );
         }
         catch
@@ -505,6 +505,6 @@ public sealed class BridgeRuntime
         process_id: CadHelpers.CurrentProcessId,
         port: port,
         exe_path: exePath,
-        updated_at_ms: DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+        updated_at_ms: CadHelpers.GetUnixTimeMilliseconds()
     );
 }
