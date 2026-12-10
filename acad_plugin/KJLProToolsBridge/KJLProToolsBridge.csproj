@@ -20,17 +20,22 @@
     <DefineConstants>$(DefineConstants);ACAD2015</DefineConstants>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net48' and '$(AcadVariant)' != '2015'">
+    <DefineConstants>$(DefineConstants);ACAD2023</DefineConstants>
+  </PropertyGroup>
+
   <PropertyGroup Condition="'$(AcadOutputSubdir)' != ''">
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <OutputPath>bin\$(Configuration)\$(AcadOutputSubdir)\</OutputPath>
     <IntermediateOutputPath>obj\$(Configuration)\$(AcadOutputSubdir)\</IntermediateOutputPath>
   </PropertyGroup>
 
-  <PropertyGroup Condition="'$(AutoCADDir)' == '' and '$(TargetFramework)' == 'net48' and '$(AcadVariant)' == '2015'">
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net48' and '$(AcadVariant)' == '2015'">
     <AutoCADDir Condition="Exists('C:\Program Files\Autodesk\AutoCAD 2015\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD 2015</AutoCADDir>
+    <AutoCADDir Condition="Exists('C:\Program Files\Autodesk\AutoCAD Structural Detailing 2015\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD Structural Detailing 2015</AutoCADDir>
   </PropertyGroup>
 
-  <PropertyGroup Condition="'$(AutoCADDir)' == '' and '$(TargetFramework)' == 'net48' and '$(AcadVariant)' != '2015'">
+  <PropertyGroup Condition="'$(TargetFramework)' == 'net48' and '$(AcadVariant)' != '2015'">
     <AutoCADDir Condition="'$(AutoCADDir)' == '' and Exists('C:\Program Files\Autodesk\AutoCAD 2023\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD 2023</AutoCADDir>
     <AutoCADDir Condition="'$(AutoCADDir)' == '' and Exists('C:\Program Files\Autodesk\AutoCAD Civil 3D 2023\accoremgd.dll')">C:\Program Files\Autodesk\AutoCAD Civil 3D 2023</AutoCADDir>
     <AutoCADDir Condition="'$(AutoCADDir)' == '' and Exists('C:\Program Files\Autodesk\Civil 3D 2023\accoremgd.dll')">C:\Program Files\Autodesk\Civil 3D 2023</AutoCADDir>

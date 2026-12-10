@@ -117,12 +117,13 @@ $bundles = @(
         Framework = "net48"
         AcadVariant = "2015"
         OutputSubdir = "acad2015"
-        RequiredSdkMajor = 6
+        RequiredSdkMajor = 0  # net48 utilise le SDK .NET Framework ou .NET Core
         AllowedAcadMajors = @(20)
-        Description = "AutoCAD 2015 (.NET Framework 4.8)"
-        RegistryPrefixes = @("R20.0", "R20.")
+        Description = "AutoCAD 2015 / Structural Detailing 2015 (.NET Framework 4.8)"
+        RegistryPrefixes = @("R20.0", "R20.", "J.21")
         CandidateDirs = @(
-            (Join-Path $env:ProgramFiles "Autodesk\AutoCAD 2015")
+            (Join-Path $env:ProgramFiles "Autodesk\AutoCAD 2015"),
+            (Join-Path $env:ProgramFiles "Autodesk\AutoCAD Structural Detailing 2015")
         )
     },
     @{
