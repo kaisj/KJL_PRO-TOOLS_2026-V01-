@@ -112,20 +112,22 @@ function Copy-DirectoryContentsLiteral {
 }
 
 $bundles = @(
-    @{
-        Name = "KJLProTools2015.bundle"
-        Framework = "net48"
-        AcadVariant = "2015"
-        OutputSubdir = "acad2015"
-        RequiredSdkMajor = 0  # net48 utilise le SDK .NET Framework ou .NET Core
-        AllowedAcadMajors = @(20)
-        Description = "AutoCAD 2015 / Structural Detailing 2015 (.NET Framework 4.8)"
-        RegistryPrefixes = @("R20.0", "R20.", "J.21")
-        CandidateDirs = @(
-            (Join-Path $env:ProgramFiles "Autodesk\AutoCAD 2015"),
-            (Join-Path $env:ProgramFiles "Autodesk\AutoCAD Structural Detailing 2015")
-        )
-    },
+    # AutoCAD 2015 n'est pas supporté car il utilise .NET Framework 4.5
+    # et notre code nécessite .NET Framework 4.8 minimum
+    # @{
+    #     Name = "KJLProTools2015.bundle"
+    #     Framework = "net48"
+    #     AcadVariant = "2015"
+    #     OutputSubdir = "acad2015"
+    #     RequiredSdkMajor = 0
+    #     AllowedAcadMajors = @(20)
+    #     Description = "AutoCAD 2015 / Structural Detailing 2015 (.NET Framework 4.8)"
+    #     RegistryPrefixes = @("R20.0", "R20.", "J.21")
+    #     CandidateDirs = @(
+    #         (Join-Path $env:ProgramFiles "Autodesk\AutoCAD 2015"),
+    #         (Join-Path $env:ProgramFiles "Autodesk\AutoCAD Structural Detailing 2015")
+    #     )
+    # },
     @{
         Name = "KJLProTools2023.bundle"
         Framework = "net48"
