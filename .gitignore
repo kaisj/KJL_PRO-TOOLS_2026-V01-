@@ -26,7 +26,17 @@ acad_plugin/KJLProToolsBridge/obj/
 # Local runtime library state
 .kjl_library_config.json
 library_source/.kjl_collections.json
+library_source/.kjl_trash/
 library_source/exports/
+workspaces/
+
+# AutoCAD plugin build artifacts (rebuilt locally)
+acad_plugin/KJLProToolsBridge/bin/
+acad_plugin/KJLProToolsBridge/obj/
+acad_plugin/KJLProTools2026.bundle/Contents/*.dll
+acad_plugin/KJLProTools2026.bundle/Contents/*.pdb
+acad_plugin/KJLProTools2027.bundle/Contents/*.dll
+acad_plugin/KJLProTools2027.bundle/Contents/*.pdb
 
 # Editor directories and files
 .vscode/*

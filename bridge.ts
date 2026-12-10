@@ -23,11 +23,11 @@ function describeNetworkError(err: unknown): string {
  * Issues an API request to the real Flask/AutoCAD bridge.
  * Never fabricates a response: a missing backend is an explicit error.
  */
-async function requestAPI(
+async function requestAPI<T = any>(
   endpoint: string,
-  payload: any = {},
+  payload: Record<string, unknown> = {},
   timeoutMs: number = 120000
-): Promise<any> {
+): Promise<T> {
   const url = `${FLASK_HOST}/api/${endpoint}`;
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
@@ -81,7 +81,7 @@ async function requestAPI(
 
 async function requestFileAPI(
   endpoint: string,
-  payload: any = {},
+  payload: Record<string, unknown> = {},
   timeoutMs: number = 120000
 ): Promise<Blob> {
   const url = `${FLASK_HOST}/api/${endpoint}`;
@@ -135,11 +135,11 @@ async function requestFileAPI(
   }
 }
 
-const blockDefinitionScanPromises = new Map<string, Promise<any[]>>();
+const blockDefinitionScanPromises = new Map<string, Promise<Record<string, unknown>[]>>();
 const blockInsertionPointsPromises = new Map<string, Promise<any>>();
 const blockDetailsPromises = new Map<string, Promise<any>>();
 
-async function waitForBlockDefinitionScan(includeXrefs = false): Promise<any[]> {
+async function waitForBlockDefinitionScan(includeXrefs = false): Promise<Record<string, unknown>[]> {
   const started = await requestAPI("scan_block_definitions", { includeXrefs }, 30000);
   if (Array.isArray(started)) return started;
   if (!started?.running) {
@@ -355,12 +355,12 @@ class CADHeartbeatClass {
     return this.checkPromise;
   }
 
-  private normalizeOpenDrawings(rawList: any): OpenDrawing[] {
+  private normalizeOpenDrawings(rawList: unknown): OpenDrawing[] {
     if (!Array.isArray(rawList)) return [];
     return rawList
-      .filter((item: any) => item && typeof item.name === 'string')
-      .map((item: any) => ({
-        name: item.name,
+      .filter((item): item is Record<string, unknown> => item !== null && typeof item === 'object' && typeof (item as Record<string, unknown>).name === 'string')
+      .map((item: Record<string, unknown>) => ({
+        name: item.name as string,
         path: typeof item.path === 'string' ? item.path : '',
         is_active: item.is_active === true
       }));
@@ -388,8 +388,8 @@ class CADHeartbeatClass {
       const openDocuments = this.normalizeOpenDrawings(data.open_documents);
       const cadInstances: CADInstanceInfo[] = Array.isArray(data.cad_instances)
         ? data.cad_instances
-          .filter((item: any) => item && typeof item.port === 'number')
-          .map((item: any) => ({
+          .filter((item: unknown): item is Record<string, unknown> => item !== null && typeof item === 'object' && typeof (item as Record<string, unknown>).port === 'number')
+          .map((item: Record<string, unknown>) => ({
             port: Number(item.port),
             url: typeof item.url === 'string' ? item.url : `http://127.0.0.1:${item.port}`,
             pid: Number(item.pid || 0),
@@ -424,7 +424,7 @@ class CADHeartbeatClass {
         lastSuccess: connected ? new Date() : this.state.lastSuccess,
         retryCount: connected ? 0 : Math.min(this.state.retryCount + 1, this.maxRetries)
       };
-    } catch (err: any) {
+    } catch (err: unknown) {
       this.handleFailure(new Error(describeNetworkError(err)));
     } finally {
       clearTimeout(timeoutId);
@@ -434,7 +434,7 @@ class CADHeartbeatClass {
     return this.state;
   }
 
-  private handleFailure(err: any) {
+  private handleFailure(err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err);
     const withinGracePeriod = this.state.connected
       && this.state.lastSuccess !== null
@@ -568,7 +568,7 @@ export const CADService = {
   async getAssetGeometry(assetId: string, filePath?: string) {
     return requestAPI("get_asset_geometry", { assetId, filePath });
   },
-  async analyzeAllDuplicates(_localItems?: any[]) {
+  async analyzeAllDuplicates(_localItems?: Record<string, unknown>[]) {
     return requestAPI("get_all_duplicates", { rootPath: "", algorithm: "sha256" });
   },
   async mergeAssets(masterId: string, slaveIds: string[]) {
@@ -655,12 +655,12 @@ export const CADService = {
   async reversePolyline(handle?: string) {
     return requestAPI("reverse_polyline", { handle }, 30000);
   },
-  async drawPolyline(payload: { coords: any[]; isClosed?: boolean; layer?: string }) {
+  async drawPolyline(payload: { coords: Array<{ x: number; y: number; z?: number }>; isClosed?: boolean; layer?: string }) {
     return requestAPI("draw_polyline", payload, 45000);
   },
   async createImplantationTable(payload: {
     polylineHandle?: string;
-    coords?: any[];
+    coords?: Array<{ x: number; y: number; z?: number }>;
     isClosed?: boolean;
     title?: string;
     prefix?: string;
@@ -674,7 +674,7 @@ export const CADService = {
   },
   async distributeBlocksOnPolyline(payload: {
     polylineHandle?: string;
-    coords?: any[];
+    coords?: Array<{ x: number; y: number; z?: number }>;
     isClosed?: boolean;
     mode: 'fixed_step' | 'equal_division' | 'segment_midpoints';
     step?: number;
@@ -732,10 +732,10 @@ export const CADService = {
   },
 
   // Polyline & Live Review Logic
-  async insertWithLiveLink(type: 'blocks' | 'texts' | 'mleaders' | 'dims', config: any) {
+  async insertWithLiveLink(type: 'blocks' | 'texts' | 'mleaders' | 'dims', config: Record<string, unknown>) {
     return requestAPI("insert_entities_with_handles", { type, config });
   },
-  async updateEntitiesLive(handles: string[], params: any) {
+  async updateEntitiesLive(handles: string[], params: Record<string, unknown>) {
     return requestAPI("update_entities_live", { handles, params });
   },
 
@@ -747,10 +747,10 @@ export const CADService = {
   async getScanStatus() {
     return requestAPI("scan_status", {}, 5000);
   },
-  async exportToExcel(data: any) {
+  async exportToExcel(data: Record<string, unknown>) {
     return requestAPI("export_to_excel", { data });
   },
-  async exportCounterXlsx(rows: any[], activeFile?: string) {
+  async exportCounterXlsx(rows: Record<string, unknown>[], activeFile?: string) {
     return requestFileAPI("export_counter_xlsx", { rows, activeFile }, 120000);
   },
   async runBlockCountSelection() {
@@ -773,10 +773,10 @@ export const CADService = {
   async getBlockHeatmap() {
     return requestAPI("get_block_heatmap", {}, 120000);
   },
-  async createCADTable(data: any, settings: any) {
+  async createCADTable(data: Record<string, unknown>, settings: Record<string, unknown>) {
     return requestAPI("create_cad_table", { data, settings });
   },
-  async exportCounterExcel(data: any, settings: any) {
+  async exportCounterExcel(data: Record<string, unknown>, settings: Record<string, unknown>) {
     return requestAPI("export_counter_excel", { data, settings });
   },
 
@@ -787,10 +787,10 @@ export const CADService = {
   async getLinetypes() {
     return requestAPI("get_linetypes", {});
   },
-  async applyLayers(layers: any) {
+  async applyLayers(layers: unknown[]) {
     return requestAPI("apply_layers", { layers });
   },
-  async exportLayersCSV(activeFile: string, layers: any) {
+  async exportLayersCSV(activeFile: string, layers: Record<string, unknown>[]) {
     return requestAPI("export_layers_csv", { activeFile, layers });
   },
   async importLayers() {
@@ -970,7 +970,7 @@ export const CADService = {
   async colorBlockInstance(name: string, handle: string, expectedDocument: string, color: { red: number; green: number; blue: number }) {
     return requestAPI("color_block_instance", { name, handle, expectedDocument, ...color }, 30000);
   },
-  async exportBlockInstancesXlsx(blockName: string, rows: any[], savePath: string, activeFile?: string) {
+  async exportBlockInstancesXlsx(blockName: string, rows: Record<string, unknown>[], savePath: string, activeFile?: string) {
     return requestAPI("export_block_instances_xlsx", { blockName, rows, savePath, activeFile }, 120000);
   },
   async highlightBlocks(
@@ -1054,13 +1054,13 @@ export const CADService = {
   async chooseSavePath(defaultName: string, title?: string) {
     return requestAPI("choose_save_path", { defaultName, title }, 300000);
   },
-  async exportBlocksXlsx(rows: any[], savePath: string, activeFile?: string) {
+  async exportBlocksXlsx(rows: Record<string, unknown>[], savePath: string, activeFile?: string) {
     return requestAPI("export_blocks_xlsx", { rows, savePath, activeFile }, 120000);
   },
-  async exportWBlock(blockName: string, path: string, options: any) {
+  async exportWBlock(blockName: string, path: string, options: Record<string, unknown>) {
     return requestAPI("export_wblock", { blockName, path, options });
   },
-  async batchExportWBlocks(names: string[], path: string, options: any) {
+  async batchExportWBlocks(names: string[], path: string, options: Record<string, unknown>) {
     return requestAPI("batch_export_wblocks", { names, path, options }, 300000);
   },
 
@@ -1167,8 +1167,8 @@ export const CADService = {
   }): Promise<{
     success: boolean;
     instance?: CADInstanceInfo;
-    activation?: any;
-    watchdog?: any;
+    activation?: Record<string, unknown>;
+    watchdog?: Record<string, unknown>;
     error?: string;
   }> {
     return requestAPI("switch_cad_instance", options, 20000);
@@ -1197,10 +1197,10 @@ export const CADService = {
   async fetchMLeaderStyles() {
     return requestAPI("fetch_mleader_styles", {});
   },
-  async startCoordinateLabeling(config: any) {
+  async startCoordinateLabeling(config: Record<string, unknown>) {
     return requestAPI("start_coordinate_labeling", { config });
   },
-  async updateLabelLive(handles: string[], params: any) {
+  async updateLabelLive(handles: string[], params: Record<string, unknown>) {
     return requestAPI("update_label_live", { handles, params });
   },
   async getBlockLabelSet(blockName: string, expectedDocument: string) {
@@ -1225,7 +1225,7 @@ export const CADService = {
   async loadWorkspace(query: { id?: string; cadFileName?: string; cadFilePath?: string; filePath?: string }) {
     return requestAPI("workspace_load", query, 30000);
   },
-  async saveWorkspace(payload: { id?: string; cadFileName?: string; cadFilePath?: string; snapshot: any; targetPath?: string }) {
+  async saveWorkspace(payload: { id?: string; cadFileName?: string; cadFilePath?: string; snapshot: Record<string, unknown>; targetPath?: string }) {
     return requestAPI("workspace_save", payload, 30000);
   },
   async deleteWorkspace(id: string) {

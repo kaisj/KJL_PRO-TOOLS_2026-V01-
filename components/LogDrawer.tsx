@@ -12,6 +12,10 @@ export interface LogEntry {
   message: string;
   type: 'info' | 'success' | 'error' | 'warning';
   source?: 'frontend' | 'backend' | 'system' | 'ui';
+  // Propriétés supplémentaires pour les logs backend CAD
+  layer?: string;
+  level?: string;
+  metadata?: Record<string, unknown>;
 }
 
 interface LogDrawerProps {
@@ -53,7 +57,7 @@ const LogDrawer: React.FC<LogDrawerProps> = ({ isOpen, onClose, logs, onClear, a
   const [isRunningTest, setIsRunningTest] = useState(false);
   const [testResult, setTestResult] = useState<any>(null);
   const [showComLogs, setShowComLogs] = useState(false);
-  const [comLogs, setComLogs] = useState<any[]>([]);
+  const [comLogs, setComLogs] = useState<LogEntry[]>([]);
   const [comLogsError, setComLogsError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -65,7 +69,7 @@ const LogDrawer: React.FC<LogDrawerProps> = ({ isOpen, onClose, logs, onClear, a
   const handleFetchCOMLogs = async () => {
     setComLogsError(null);
     try {
-      const res: any = await CADService.getCADLogs(150);
+      const res = await CADService.getCADLogs(150) as { success?: boolean; logs?: LogEntry[] };
       if (res && Array.isArray(res.logs)) {
         setComLogs(res.logs);
         setShowComLogs(true);
@@ -82,11 +86,11 @@ const LogDrawer: React.FC<LogDrawerProps> = ({ isOpen, onClose, logs, onClear, a
     setIsRunningTest(true);
     setTestResult(null);
     try {
-      const res: any = await CADService.runConnectionTest();
+      const res = await CADService.runConnectionTest() as { success: boolean; message?: string; steps?: Array<{ name: string; status: string; message?: string }> };
       setTestResult(res);
       handleFetchCOMLogs();
-    } catch (e: any) {
-      setTestResult({ success: false, message: e.message });
+    } catch (e: unknown) {
+      setTestResult({ success: false, message: e instanceof Error ? e.message : String(e) });
     } finally {
       setIsRunningTest(false);
     }
@@ -107,7 +111,7 @@ const LogDrawer: React.FC<LogDrawerProps> = ({ isOpen, onClose, logs, onClear, a
   const handleCopy = async () => {
     const text = showComLogs
       ? comLogs
-          .map((l: any) => `[${l.timestamp || ''}] [${l.layer || 'CAD'}] [${String(l.level || 'info').toUpperCase()}] ${l.message || ''}`)
+          .map((l: LogEntry) => `[${l.timestamp || ''}] [${l.layer || 'CAD'}] [${String(l.level || 'info').toUpperCase()}] ${l.message || ''}`)
           .join('\n')
       : logs
           .map((l) => `[${l.isoTimestamp || l.timestamp}] [${l.source || 'system'}] [${l.type.toUpperCase()}] ${l.message}`)
@@ -133,7 +137,7 @@ const LogDrawer: React.FC<LogDrawerProps> = ({ isOpen, onClose, logs, onClear, a
         return;
       }
       const text = comLogs
-        .map((l: any) => `[${l.timestamp || ''}] [${l.layer || 'CAD'}] [${String(l.level || 'info').toUpperCase()}] ${l.message || ''}${l.metadata && Object.keys(l.metadata).length > 0 ? ' | ' + JSON.stringify(l.metadata) : ''}`)
+        .map((l: LogEntry) => `[${l.timestamp || ''}] [${l.layer || 'CAD'}] [${String(l.level || 'info').toUpperCase()}] ${l.message || ''}${l.metadata && Object.keys(l.metadata).length > 0 ? ' | ' + JSON.stringify(l.metadata) : ''}`)
         .join('\n');
       triggerFileDownload(text, 'text/plain;charset=utf-8', `kjl-com-logs-${projectSlug}-${dateStamp}.txt`);
       addToast(`Journal COM exporté (${comLogs.length} entrées).`, 'success');
@@ -160,7 +164,7 @@ const LogDrawer: React.FC<LogDrawerProps> = ({ isOpen, onClose, logs, onClear, a
         return;
       }
       const headers = ['Horodatage', 'Dessin CAD', 'Couche', 'Niveau', 'Message', 'Métadonnées'];
-      const rows = comLogs.map((l: any) => [
+      const rows = comLogs.map((l: LogEntry) => [
         l.timestamp || '',
         activeFile || '',
         l.layer || 'CAD',
@@ -286,7 +290,7 @@ const LogDrawer: React.FC<LogDrawerProps> = ({ isOpen, onClose, logs, onClear, a
           </div>
           {testResult.steps && (
             <div className="space-y-1 mt-1 max-h-24 overflow-y-auto custom-scrollbar">
-              {testResult.steps.map((s: any, idx: number) => (
+              {testResult.steps.map((s: { name: string; status: string; message?: string }, idx: number) => (
                 <div key={idx} className="flex items-center justify-between text-[10px]">
                   <span>{s.name}</span>
                   <span className={s.status === 'PASS' ? 'text-emerald-500 font-bold' : s.status === 'FAIL' ? 'text-red-500 font-bold' : 'text-slate-400'}>
@@ -308,7 +312,7 @@ const LogDrawer: React.FC<LogDrawerProps> = ({ isOpen, onClose, logs, onClear, a
               <p className="text-[10px] break-words">{comLogsError}</p>
             </div>
           ) : comLogs.length > 0 ? (
-            comLogs.map((log: any, idx: number) => (
+            comLogs.map((log: LogEntry, idx: number) => (
               <div key={idx} className="p-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg space-y-1 font-mono text-[10px]">
                 <div className="flex items-center justify-between text-slate-500 dark:text-slate-400">
                   <span>{log.timestamp}</span>

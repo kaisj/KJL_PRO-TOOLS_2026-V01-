@@ -115,6 +115,18 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
   const [renameReplace, setRenameReplace] = useState('');
   const [renameCase, setRenameCase] = useState<'keep' | 'upper' | 'lower'>('keep');
 
+  // Validation helpers for rename inputs
+  const validateRenameInput = (value: string, fieldName: string): string | null => {
+    if (value.length > 255) {
+      return `${fieldName} ne peut pas dépasser 255 caractères.`;
+    }
+    // Block names in AutoCAD cannot contain certain characters
+    if (/[<>:"/\\|?*]/.test(value)) {
+      return `${fieldName} contient des caractères interdits (< > : " / \\ | ? *).`;
+    }
+    return null;
+  };
+
   // Inspector and Coordinates persistence state
   type Point = { x: number; y: number; z: number };
   const [activeBlockName, setActiveBlockName] = useState<string | null>(null);
@@ -279,9 +291,9 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
       !includeXrefs && (!activeFile || wsState.cadFileName === activeFile)
         ? workspaceStore.getSection('blockDefinitions')
         : undefined;
-    const restoredDefs = Array.isArray(wsDefs)
-      ? wsDefs
-      : readCachedJSON<BlockDefinition[]>(cacheKeyDefs);
+    const restoredDefs: BlockDefinition[] = Array.isArray(wsDefs)
+      ? wsDefs as BlockDefinition[]
+      : readCachedJSON<BlockDefinition[]>(cacheKeyDefs) || [];
 
     if (activeFile && Array.isArray(restoredDefs) && restoredDefs.length > 0) {
       setBlocks(restoredDefs);
@@ -1324,7 +1336,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                     type="text" 
                     placeholder="e.g. DETAIL_DRW_" 
                     value={renamePrefix} 
-                    onChange={e => setRenamePrefix(e.target.value)} 
+                    onChange={e => { const err = validateRenameInput(e.target.value, "Préfixe"); if (!err) setRenamePrefix(e.target.value); }} 
                     className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-850 dark:text-slate-200 outline-none focus:border-amber-500" 
                   />
                 </div>
@@ -1335,7 +1347,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                     type="text" 
                     placeholder="e.g. _ELEC_V1" 
                     value={renameSuffix} 
-                    onChange={e => setRenameSuffix(e.target.value)} 
+                    onChange={e => { const err = validateRenameInput(e.target.value, "Suffixe"); if (!err) setRenameSuffix(e.target.value); }} 
                     className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs font-mono font-bold text-slate-850 dark:text-slate-200 outline-none focus:border-amber-500" 
                   />
                 </div>

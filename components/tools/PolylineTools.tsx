@@ -141,6 +141,13 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
   const [offsetY, setOffsetY] = useState(5.0);
   const [textAlignment, setTextAlignment] = useState('Center');
 
+  // Validation helper for numeric inputs (prevents NaN/Infinity and unreasonable values)
+  const sanitizeNumericInput = (value: string, min = -1e6, max = 1e6): number | null => {
+    const num = Number(value);
+    if (!Number.isFinite(num) || num < min || num > max) return null;
+    return num;
+  };
+
   const [mleaderScale, setMleaderScale] = useState(2.5);
   const [mleaderLayer, setMleaderLayer] = useState('KJL_LEADERS');
   const [mleaderRotation, setMleaderRotation] = useState(0.0);
@@ -1771,7 +1778,7 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
                     step="0.5"
                     min="0.1"
                     value={tableTextHeight}
-                    onChange={(e) => setTableTextHeight(Math.max(0.1, parseFloat(e.target.value) || 2.5))}
+                    onChange={(e) => setTableTextHeight(sanitizeNumericInput(e.target.value, 0.1, 1000) ?? 2.5)}
                     className={inputClass}
                   />
                 </div>
@@ -1842,7 +1849,7 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
                     type="number"
                     step="0.1"
                     value={blockScale}
-                    onChange={(e) => setBlockScale(parseFloat(e.target.value) || 1)}
+                    onChange={(e) => setBlockScale(sanitizeNumericInput(e.target.value, 0.001, 1000) ?? 1)}
                     className={inputClass}
                   />
                 </div>
@@ -1852,7 +1859,7 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
                     type="number"
                     step="1"
                     value={blockRotation}
-                    onChange={(e) => setBlockRotation(parseFloat(e.target.value) || 0)}
+                    onChange={(e) => setBlockRotation(sanitizeNumericInput(e.target.value, -360, 360) ?? 0)}
                     className={inputClass}
                   />
                 </div>
@@ -1920,7 +1927,7 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
                     type="number"
                     step="0.1"
                     value={textHeight}
-                    onChange={(e) => setTextHeight(parseFloat(e.target.value) || 2.5)}
+                    onChange={(e) => setTextHeight(sanitizeNumericInput(e.target.value, 0.1, 1000) ?? 2.5)}
                     className={inputClass}
                   />
                 </div>
@@ -1933,7 +1940,7 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
                   <input
                     type="number"
                     value={offsetX}
-                    onChange={(e) => setOffsetX(parseFloat(e.target.value) || 0)}
+                    onChange={(e) => setOffsetX(sanitizeNumericInput(e.target.value, -1e5, 1e5) ?? 0)}
                     className={inputClass}
                   />
                 </div>
@@ -1942,7 +1949,7 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
                   <input
                     type="number"
                     value={offsetY}
-                    onChange={(e) => setOffsetY(parseFloat(e.target.value) || 0)}
+                    onChange={(e) => setOffsetY(sanitizeNumericInput(e.target.value, -1e5, 1e5) ?? 0)}
                     className={inputClass}
                   />
                 </div>
@@ -1985,7 +1992,7 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
                     type="number"
                     step="0.1"
                     value={mleaderScale}
-                    onChange={(e) => setMleaderScale(parseFloat(e.target.value) || 2.5)}
+                    onChange={(e) => setMleaderScale(sanitizeNumericInput(e.target.value, 0.1, 1000) ?? 2.5)}
                     className={inputClass}
                   />
                 </div>
@@ -2078,7 +2085,7 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
                     type="number"
                     step="0.5"
                     value={dimOffset}
-                    onChange={(e) => setDimOffset(parseFloat(e.target.value) || 0)}
+                    onChange={(e) => setDimOffset(sanitizeNumericInput(e.target.value, 0, 1e5) ?? 0)}
                     className={inputClass}
                   />
                 </div>

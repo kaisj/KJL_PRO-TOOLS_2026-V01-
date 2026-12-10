@@ -26,6 +26,7 @@ import { useToast } from './components/ToastContext.tsx';
 import { ColorManagerProvider } from './components/shared/ColorManagerContext.tsx';
 import { useTheme } from './useTheme.ts';
 import { workspaceStore, WorkspaceStoreState } from './utils/workspaceStore.ts';
+import type { LogEntry } from './types/api.ts';
 
 function App() {
   const [activeTool, setActiveTool] = useState<ToolType>('dashboard');
@@ -37,7 +38,7 @@ function App() {
   const [activePluginPort, setActivePluginPort] = useState<number>(5055);
   const [showLogs, setShowLogs] = useState(false);
   const [showQuickSettings, setShowQuickSettings] = useState(false);
-  const [logs, setLogs] = useState<any[]>([]);
+  const [logs, setLogs] = useState<LogEntry[]>([]);
   const [workspaceState, setWorkspaceState] = useState<WorkspaceStoreState>(() => workspaceStore.getState());
   const { isDarkMode, toggleTheme, setTheme } = useTheme();
 
@@ -195,8 +196,8 @@ function App() {
         "success",
         "backend"
       );
-    } catch (err: any) {
-      const message = err?.message || String(err);
+    } catch (err: unknown) {
+      const message = (err instanceof Error ? (err instanceof Error ? err.message : String(err)) : String(err));
       addToast(`Basculement impossible : ${message}`, "error");
       addLog(`Basculement impossible : ${message}`, "error", "backend");
     }
@@ -245,8 +246,8 @@ function App() {
         addLog(message, "error", "backend");
         return;
       }
-    } catch (err: any) {
-      const message = err?.message || String(err);
+    } catch (err: unknown) {
+      const message = (err instanceof Error ? (err instanceof Error ? err.message : String(err)) : String(err));
       addToast(`Activation impossible : ${message}`, "error");
       addLog(`Activation impossible : ${message}`, "error", "backend");
     }
@@ -269,8 +270,8 @@ function App() {
       if (saved) {
         addToast(`Projet « ${saved.projectName} » enregistré sur disque.`, "success");
       }
-    } catch (err: any) {
-      addToast(`Enregistrement impossible : ${err?.message || String(err)}`, "error");
+    } catch (err: unknown) {
+      addToast(`Enregistrement impossible : ${(err instanceof Error ? (err instanceof Error ? err.message : String(err)) : String(err))}`, "error");
     }
   };
 
@@ -280,8 +281,8 @@ function App() {
       if (!res.cancelled && res.targetPath) {
         addToast(`Projet enregistré sous : ${res.targetPath}`, "success");
       }
-    } catch (err: any) {
-      addToast(`Enregistrement sous impossible : ${err?.message || String(err)}`, "error");
+    } catch (err: unknown) {
+      addToast(`Enregistrement sous impossible : ${(err instanceof Error ? (err instanceof Error ? err.message : String(err)) : String(err))}`, "error");
     }
   };
 
@@ -291,8 +292,8 @@ function App() {
       if (!res.cancelled && res.snapshot) {
         addToast(`Projet « ${res.snapshot.projectName} » ouvert.`, "success");
       }
-    } catch (err: any) {
-      addToast(`Ouverture du projet impossible : ${err?.message || String(err)}`, "error");
+    } catch (err: unknown) {
+      addToast(`Ouverture du projet impossible : ${(err instanceof Error ? (err instanceof Error ? err.message : String(err)) : String(err))}`, "error");
     }
   };
 
@@ -304,8 +305,8 @@ function App() {
       } else {
         addToast("Sauvegarde introuvable sur le disque.", "error");
       }
-    } catch (err: any) {
-      addToast(`Chargement impossible : ${err?.message || String(err)}`, "error");
+    } catch (err: unknown) {
+      addToast(`Chargement impossible : ${(err instanceof Error ? (err instanceof Error ? err.message : String(err)) : String(err))}`, "error");
     }
   };
 
@@ -313,8 +314,8 @@ function App() {
     try {
       await workspaceStore.deleteRecent(id);
       addToast("Sauvegarde supprimée.", "info");
-    } catch (err: any) {
-      addToast(`Suppression impossible : ${err?.message || String(err)}`, "error");
+    } catch (err: unknown) {
+      addToast(`Suppression impossible : ${(err instanceof Error ? (err instanceof Error ? err.message : String(err)) : String(err))}`, "error");
     }
   };
 
@@ -367,8 +368,8 @@ function App() {
         addToast(msg, "error");
         addLog(msg, "error", "backend");
       }
-    } catch (err: any) {
-      const msg = err?.message || String(err);
+    } catch (err: unknown) {
+      const msg = (err instanceof Error ? (err instanceof Error ? err.message : String(err)) : String(err));
       addToast(`Lancement AutoCAD impossible : ${msg}`, "error");
       addLog(`Lancement AutoCAD impossible : ${msg}`, "error", "backend");
     }

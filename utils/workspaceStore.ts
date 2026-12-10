@@ -2,14 +2,14 @@ import { CADService } from '../bridge';
 import { readCachedJSON, writeCachedJSON } from './localCache';
 
 export interface WorkspaceSections {
-  blockCounter?: any[];
-  layers?: any[];
+  blockCounter?: unknown[];
+  layers?: unknown[];
   linetypes?: string[];
-  blockDefinitions?: any[];
-  blockInsertionPoints?: Record<string, any>;
-  polyline?: any;
-  polylineTakeoff?: any[];
-  polylineSettings?: any;
+  blockDefinitions?: unknown[];
+  blockInsertionPoints?: Record<string, unknown>;
+  polyline?: { coords?: Array<{ x: number; y: number; z?: number }>; [key: string]: unknown };
+  polylineTakeoff?: unknown[];
+  polylineSettings?: unknown;
 }
 
 export interface KJLWorkspaceSnapshot {
@@ -134,11 +134,11 @@ class WorkspaceManager {
   private readFallbackFromLocalCache(fileKey: string): WorkspaceSections {
     const suffix = fileKey || 'default';
     const out: WorkspaceSections = {};
-    const bc = readCachedJSON<any[]>(`kjl_opt_block_list_${suffix}`);
+    const bc = readCachedJSON<Record<string, unknown>[]>(`kjl_opt_block_list_${suffix}`);
     if (Array.isArray(bc) && bc.length > 0) out.blockCounter = bc;
-    const layers = readCachedJSON<any[]>(`kjl_opt_layers_${suffix}`);
+    const layers = readCachedJSON<Record<string, unknown>[]>(`kjl_opt_layers_${suffix}`);
     if (Array.isArray(layers) && layers.length > 0) out.layers = layers;
-    const defs = readCachedJSON<any[]>(`kjl_opt_block_defs_${suffix}`);
+    const defs = readCachedJSON<Record<string, unknown>[]>(`kjl_opt_block_defs_${suffix}`);
     if (Array.isArray(defs) && defs.length > 0) out.blockDefinitions = defs;
     const ins = readCachedJSON<Record<string, any>>(`kjl_opt_block_insertions_${suffix}`);
     if (ins && typeof ins === 'object') out.blockInsertionPoints = ins;
@@ -146,7 +146,7 @@ class WorkspaceManager {
     if (poly && typeof poly === 'object') out.polyline = poly;
     const settings = readCachedJSON<any>(`kjl_opt_polyline_settings_${suffix}`);
     if (settings && typeof settings === 'object') out.polylineSettings = settings;
-    const takeoff = readCachedJSON<any[]>(`kjl_opt_polyline_takeoff_${suffix}`);
+    const takeoff = readCachedJSON<Record<string, unknown>[]>(`kjl_opt_polyline_takeoff_${suffix}`);
     if (Array.isArray(takeoff) && takeoff.length > 0) out.polylineTakeoff = takeoff;
     return out;
   }
@@ -266,10 +266,15 @@ class WorkspaceManager {
     if (this.state.cadFileName || this.state.isManualOffline) return false;
     await this.refreshRecentList();
 
-    let lastRef: { id?: string; cadFileName?: string; cadFilePath?: string; filePath?: string } | null = null;
+    let lastRef: { id?: string; workspaceId?: string; cadFileName?: string; cadFilePath?: string; filePath?: string } | null = null;
     try {
       const raw = localStorage.getItem(LAST_WORKSPACE_KEY);
-      if (raw) lastRef = JSON.parse(raw);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          lastRef = parsed as typeof lastRef;
+        }
+      }
     } catch {
       lastRef = null;
     }
@@ -277,7 +282,7 @@ class WorkspaceManager {
     const fallbackId = this.state.recentWorkspaces[0]?.id;
     const query = lastRef?.cadFileName || lastRef?.filePath || lastRef?.id
       ? {
-          id: (lastRef as any).workspaceId || lastRef.id,
+          id: lastRef.workspaceId || lastRef.id,
           cadFileName: lastRef.cadFileName,
           cadFilePath: lastRef.cadFilePath,
           filePath: lastRef.filePath,
@@ -380,7 +385,7 @@ class WorkspaceManager {
         id: this.state.workspaceId || undefined,
         cadFileName: cadName,
         cadFilePath: cadPath,
-        snapshot,
+        snapshot: snapshot as unknown as Record<string, unknown>,
         targetPath: targetPath || undefined,
       });
 
