@@ -79,7 +79,21 @@ except ImportError as err:
     ) from err
 
 app = Flask(__name__, static_folder="dist")
-CORS(app)  # Allow seamless cross-origin calls during Vite (3000) dev sessions
+
+# Restrict CORS to local development origins only
+CORS(app, resources={
+    r"/api/*": {
+        "origins": [
+            "http://localhost:3000",
+            "http://127.0.0.1:3000",
+            "http://localhost:5173",
+            "http://127.0.0.1:5173",
+        ],
+        "methods": ["GET", "POST", "OPTIONS"],
+        "allow_headers": ["Content-Type", "Authorization"],
+        "supports_credentials": True,
+    }
+})
 
 # =========================================================================
 # LOCAL STORAGE
@@ -186,11 +200,61 @@ DEFAULT_LIBRARY_DIR = os.path.join(BASE_DIR, "library_source")
 
 
 def is_within_root(root, target):
+    """Vérifie qu'un chemin cible est bien contenu dans un répertoire racine autorisé.
+
+    Utilise pathlib pour résoudre les liens symboliques et normaliser les chemins,
+    ce qui prévient les contournements par path traversal ou symlinks.
+    """
     try:
-        root_norm = os.path.normcase(os.path.abspath(root))
-        target_norm = os.path.normcase(os.path.abspath(target))
-        return os.path.commonpath([root_norm, target_norm]) == root_norm
-    except ValueError:
+        from pathlib import Path
+        root_path = Path(root).resolve()
+        target_path = Path(target).resolve()
+        return target_path.is_relative_to(root_path)
+    except (ValueError, OSError, RuntimeError):
+        # Fallback pour les versions de Python < 3.9 sans is_relative_to
+        try:
+            root_norm = os.path.normcase(os.path.abspath(root))
+            target_norm = os.path.normcase(os.path.abspath(target))
+            return os.path.commonpath([root_norm, target_norm]) == root_norm
+        except (ValueError, OSError):
+            return False
+
+
+# Extensions de fichiers autorisées pour la lecture via l'API
+ALLOWED_READ_EXTENSIONS = {
+    '.dwg', '.dxf', '.csv', '.xlsx', '.xlsm', '.pdf', '.png', '.jpg', '.jpeg',
+    '.bmp', '.tif', '.tiff', '.txt', '.json', '.xml', '.md'
+}
+
+
+def validate_file_extension(filepath, allowed_extensions=None):
+    """Valide que l'extension du fichier est dans la liste autorisée."""
+    ext = os.path.splitext(str(filepath or ""))[1].lower()
+    allowed = allowed_extensions or ALLOWED_READ_EXTENSIONS
+    if ext not in allowed:
+        raise ValueError(f"Type de fichier non autorisé : {ext or 'inconnu'}")
+    return ext
+
+
+# Dossiers système critiques à ne jamais exposer via l'API de navigation
+BLOCKED_BROWSE_PATHS = {
+    os.path.normcase(os.path.abspath(r"C:\Windows")),
+    os.path.normcase(os.path.abspath(r"C:\Program Files")),
+    os.path.normcase(os.path.abspath(r"C:\Program Files (x86)")),
+    os.path.normcase(os.path.abspath(r"C:\ProgramData")),
+    os.path.normcase(os.path.abspath(r"C:\Users\Default")),
+}
+
+
+def is_safe_browse_path(path):
+    """Vérifie qu'un chemin peut être navigué sans exposer de zones système sensibles."""
+    try:
+        resolved = os.path.normcase(os.path.abspath(path))
+        for blocked in BLOCKED_BROWSE_PATHS:
+            if resolved == blocked or resolved.startswith(blocked + os.sep):
+                return False
+        return True
+    except Exception:
         return False
 
 
@@ -842,6 +906,8 @@ def api_library_folders_add():
     abs_path = os.path.abspath(raw_path)
     if not os.path.isdir(abs_path):
         return api_error(f"Le dossier spÃ©cifiÃ© est introuvable sur ce PC : {abs_path}", 404)
+    if not is_safe_browse_path(abs_path):
+        return api_error("Impossible d'ajouter un dossier système protégé comme bibliothèque.", 403)
 
     cfg = load_library_config()
     norm_target = os.path.normcase(abs_path)
@@ -909,6 +975,8 @@ def api_library_folders_update():
         new_abs = os.path.abspath(new_path_str)
         if not os.path.isdir(new_abs):
             return api_error(f"Le nouveau dossier est introuvable : {new_abs}", 404)
+        if not is_safe_browse_path(new_abs):
+            return api_error("Impossible de définir un dossier système protégé comme bibliothèque.", 403)
         old_abs = os.path.abspath(target["path"])
         if os.path.normcase(old_abs) != os.path.normcase(new_abs):
             remapped_count = remap_library_metadata(old_abs, new_abs)
@@ -1177,24 +1245,38 @@ def api_get_asset_geometry():
     ))
 
 
-def resolve_document_path(filepath):
-    """ Resolves a document inside the workspace or any configured library folder. """
+def resolve_document_path(filepath, allowed_extensions=None):
+    """Resolves a document inside the workspace or any configured library folder.
+
+    Validates that the resolved path stays within allowed roots
+    and that the file extension is permitted.
+    """
     filepath = str(filepath or "").strip()
     if not filepath:
         raise ValueError("Chemin de document manquant.")
 
     allowed_roots = get_allowed_library_roots()
-    candidates = [os.path.abspath(filepath)]
-    if not os.path.isabs(filepath):
+    candidates = []
+
+    if os.path.isabs(filepath):
+        candidates.append(os.path.abspath(filepath))
+    else:
         for root in allowed_roots:
             candidates.append(os.path.abspath(os.path.join(root, filepath)))
         candidates.append(os.path.abspath(os.path.join(DEFAULT_LIBRARY_DIR, filepath)))
 
     for candidate in candidates:
-        if os.path.isfile(candidate) and any(is_within_root(root, candidate) for root in allowed_roots):
-            return candidate
-    raise FileNotFoundError(f"Document introuvable dans les dossiers autorisÃ©s : {filepath}")
+        if not os.path.isfile(candidate):
+            continue
+        if not any(is_within_root(root, candidate) for root in allowed_roots):
+            continue
+        try:
+            validate_file_extension(candidate, allowed_extensions)
+        except ValueError:
+            continue
+        return candidate
 
+    raise FileNotFoundError(f"Document introuvable dans les dossiers autorisés : {filepath}")
 
 @app.route('/api/read_document', methods=['GET', 'POST'])
 def api_read_document():
@@ -1567,6 +1649,8 @@ def api_browse_fs():
     target = os.path.abspath(raw_path)
     if not os.path.isdir(target):
         return api_error(f"Dossier introuvable : {target}", 404)
+    if not is_safe_browse_path(target):
+        return api_error("Accès refusé : ce dossier système n'est pas accessible via l'API.", 403)
 
     parent = os.path.dirname(target)
     if parent == target:
@@ -1626,6 +1710,9 @@ def api_get_local_library_content():
         root_path = os.path.abspath(requested_path)
         if not os.path.isdir(root_path):
             return api_error(f"Dossier introuvable : {root_path}", 404)
+        # Allow scanning of user-chosen directories but block system-sensitive paths
+        if not is_safe_browse_path(root_path):
+            return api_error("Accès refusé : ce dossier système n'est pas accessible via l'API.", 403)
     else:
         active = get_active_library_entry()
         root_path = active["path"] if active else os.path.abspath(DEFAULT_LIBRARY_DIR)
@@ -1758,6 +1845,8 @@ def api_get_all_duplicates():
 
     if not os.path.isdir(root_path):
         return api_error(f"Dossier introuvable pour l'analyse des doublons : {root_path}", 404)
+    if not is_safe_browse_path(root_path):
+        return api_error("Accès refusé : ce dossier système n'est pas accessible via l'API.", 403)
 
     import collections
     duplicates = collections.defaultdict(list)
@@ -1857,6 +1946,10 @@ def api_move_to_trash():
         if not os.path.exists(abs_fp):
             errors.append(f"Fichier inexistant: {fp}")
             continue
+        # Prevent moving system-critical files
+        if not is_safe_browse_path(abs_fp):
+            errors.append(f"Accès refusé : fichier système protégé : {fp}")
+            continue
 
         filename = os.path.basename(abs_fp)
         timestamp = datetime.now().strftime("%Y%m%d%H%M%S_%f")
@@ -1931,8 +2024,13 @@ def api_restore_from_trash():
             
         info = trash_index[tf]
         src_path = os.path.join(trash_dir, tf)
-        dest_path = info["original_path"]
-        
+        dest_path = os.path.abspath(info["original_path"])
+
+        # Re-validate destination before restoring (protect against tampered trash_index.json)
+        if not is_safe_browse_path(dest_path):
+            errors.append(f"Restauration refusée : destination système protégée pour {info['filename']}")
+            continue
+
         os.makedirs(os.path.dirname(dest_path), exist_ok=True)
         
         try:
@@ -3157,6 +3255,8 @@ def api_export_blocks_xlsx():
     parent = os.path.dirname(os.path.abspath(save_path))
     if not os.path.isdir(parent):
         return api_error(f"Dossier d'enregistrement introuvable : {parent}", 400)
+    if not is_safe_browse_path(parent):
+        return api_error("Enregistrement refusé : dossier système protégé.", 403)
 
     try:
         from openpyxl import Workbook
@@ -3210,6 +3310,8 @@ def api_export_block_instances_xlsx():
     parent = os.path.dirname(os.path.abspath(save_path))
     if not os.path.isdir(parent):
         return api_error(f"Dossier d'enregistrement introuvable : {parent}", 400)
+    if not is_safe_browse_path(parent):
+        return api_error("Enregistrement refusé : dossier système protégé.", 403)
 
     def safe_excel_text(value):
         text = str(value or "")
@@ -4202,6 +4304,13 @@ def api_launch_autocad():
 
     exe_path = target["exePath"]
     norm_exe = os.path.normcase(os.path.abspath(exe_path))
+
+    # Validate that the executable is a legitimate AutoCAD binary
+    base_name = os.path.basename(exe_path).lower()
+    if base_name not in ("acad.exe", "acadlt.exe"):
+        return api_error("Chemin exécutable AutoCAD non autorisé.", 403)
+    if not os.path.isfile(exe_path):
+        return api_error("Exécutable AutoCAD introuvable.", 404)
 
     instances = discover_running_cad_instances(timeout=0.4)
     matched_bridge = next(

@@ -16,6 +16,7 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 
 DEFAULT_CAD_PLUGIN_PORT = int(os.environ.get("KJL_CAD_PLUGIN_PORT", "5055") or "5055")
 DEFAULT_CAD_PLUGIN_URL = os.environ.get("KJL_CAD_PLUGIN_URL") or f"http://127.0.0.1:{DEFAULT_CAD_PLUGIN_PORT}"
@@ -44,6 +45,55 @@ class CADPluginError(RuntimeError):
     def __init__(self, message: str, status_code: int = 503):
         super().__init__(message)
         self.status_code = status_code
+
+
+def _bridge_token_dir() -> Path:
+    """Répertoire local où le plugin AutoCAD dépose ses tokens d'authentification."""
+    if platform.system() == "Windows":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    else:
+        base = str(Path.home() / ".local" / "share")
+    return Path(base) / "KJLProTools"
+
+
+def _get_bridge_token(port: int) -> str | None:
+    """Lit le token d'authentification pour un port de bridge AutoCAD donné."""
+    try:
+        token_file = _bridge_token_dir() / f"bridge_token_{port}.txt"
+        if token_file.is_file():
+            token = token_file.read_text(encoding="utf-8").strip()
+            return token or None
+    except Exception:
+        pass
+    return None
+
+
+def _auth_headers(port: int | None = None) -> dict:
+    """Construit les headers HTTP avec le token d'authentification si disponible."""
+    headers = {"Accept": "application/json"}
+    if port is not None:
+        token = _get_bridge_token(port)
+        if token:
+            headers["X-KJL-Token"] = token
+    return headers
+
+
+def _discover_token_ports() -> list[int]:
+    """Retourne les ports pour lesquels un fichier de token existe (instances AutoCAD actives)."""
+    ports: list[int] = []
+    try:
+        token_dir = _bridge_token_dir()
+        if token_dir.is_dir():
+            for f in token_dir.glob("bridge_token_*.txt"):
+                try:
+                    port = int(f.stem.split("_")[-1])
+                    if port > 0:
+                        ports.append(port)
+                except (ValueError, IndexError):
+                    continue
+    except Exception:
+        pass
+    return sorted(set(ports))
 
 
 def _extract_port_from_url(url: str, fallback: int = DEFAULT_CAD_PLUGIN_PORT) -> int:
@@ -137,7 +187,7 @@ def _derive_instance_label(exe_path: str, acad_version: str) -> str:
 
 def _probe_port_state(port: int, timeout: float = 0.35) -> dict | None:
     url = f"http://127.0.0.1:{port}/cad/state"
-    req = urllib.request.Request(url, headers={"Accept": "application/json"}, method="GET")
+    req = urllib.request.Request(url, headers=_auth_headers(port), method="GET")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
@@ -171,7 +221,9 @@ def _probe_port_state(port: int, timeout: float = 0.35) -> dict | None:
 def discover_running_cad_instances(timeout: float = 0.35) -> list[dict]:
     """Scanne les ports locaux 5055..5070 pour lister toutes les sessions AutoCAD connectées au bridge."""
     active_port = get_active_plugin_port()
-    ports = sorted({DEFAULT_CAD_PLUGIN_PORT, active_port, *CAD_PLUGIN_PORT_RANGE})
+    # Include ports discovered via token files (active plugin instances) plus the static range.
+    token_ports = _discover_token_ports()
+    ports = sorted({DEFAULT_CAD_PLUGIN_PORT, active_port, *CAD_PLUGIN_PORT_RANGE, *token_ports})
     found: list[dict] = []
 
     with ThreadPoolExecutor(max_workers=min(8, len(ports))) as executor:
@@ -200,7 +252,8 @@ def call_cad_plugin(
     target_base = (base_url or get_active_plugin_url()).rstrip("/")
     url = f"{target_base}/{route.lstrip('/')}"
     data = None
-    headers = {"Accept": "application/json"}
+    target_port = _extract_port_from_url(target_base, get_active_plugin_port())
+    headers = _auth_headers(target_port)
     if method.upper() == "POST":
         body = json.dumps(payload or {}, ensure_ascii=False).encode("utf-8")
         data = body

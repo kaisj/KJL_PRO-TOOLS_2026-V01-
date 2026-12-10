@@ -23,6 +23,7 @@ public sealed class PluginEntry : IExtensionApplication
 
     internal static BridgeRuntime? Runtime { get; private set; }
     internal static int ActivePort { get; private set; } = DefaultPort;
+    internal static string AuthToken { get; private set; } = string.Empty;
 
     private HttpListener? _listener;
     private CancellationTokenSource? _cts;
@@ -93,6 +94,22 @@ public sealed class PluginEntry : IExtensionApplication
             Runtime.SetActivePort(ActivePort);
             Runtime.RefreshSnapshot();
 
+            // Generate a random auth token and persist it for the local Flask backend.
+            AuthToken = Guid.NewGuid().ToString("N");
+            try
+            {
+                var tokenDir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "KJLProTools");
+                Directory.CreateDirectory(tokenDir);
+                var tokenPath = Path.Combine(tokenDir, $"bridge_token_{ActivePort}.txt");
+                File.WriteAllText(tokenPath, AuthToken);
+            }
+            catch
+            {
+                // Token file is best-effort; bridge still works if write fails on exotic setups.
+            }
+
             _cts = new CancellationTokenSource();
             Task.Run(() => AcceptLoopAsync(_cts.Token));
 
@@ -114,6 +131,20 @@ public sealed class PluginEntry : IExtensionApplication
             _blockLabelOps?.DetachFollowEvents();
             _takeoffOps?.DetachEvents();
             Runtime?.DetachEvents();
+
+            // Remove the auth token file so stale credentials are not reused.
+            if (!string.IsNullOrEmpty(AuthToken))
+            {
+                try
+                {
+                    var tokenDir = Path.Combine(
+                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                        "KJLProTools");
+                    var tokenPath = Path.Combine(tokenDir, $"bridge_token_{ActivePort}.txt");
+                    if (File.Exists(tokenPath)) File.Delete(tokenPath);
+                }
+                catch { }
+            }
         }
         catch
         {
@@ -153,6 +184,14 @@ public sealed class PluginEntry : IExtensionApplication
         var res = ctx.Response;
         res.ContentType = "application/json; charset=utf-8";
         res.Headers["Cache-Control"] = "no-store";
+
+        // Require shared-secret header to prevent unauthorized local commands.
+        var providedToken = req.Headers["X-KJL-Token"];
+        if (!string.IsNullOrEmpty(AuthToken) && providedToken != AuthToken)
+        {
+            await WriteJsonAsync(res, 401, new { success = false, error = "Unauthorized: missing or invalid X-KJL-Token header." });
+            return;
+        }
 
         try
         {
