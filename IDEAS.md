@@ -119,6 +119,59 @@ Rendre l'utilisation d'AutoCAD plus facile avec des commandes combinées et auto
 
 ---
 
+## 🔗 Intégrations API externes
+
+### Architecture d'intégration
+```
+┌─────────────────┐     ┌──────────────────┐     ┌─────────────────┐
+│   React Frontend│────▶│   Flask Backend  │────▶│  AutoCAD Plugin │
+│   (localhost)   │     │   (port 5000)    │     │   (port 5055)   │
+└─────────────────┘     └──────────────────┘     └─────────────────┘
+                               │
+                               ▼
+                        ┌──────────────────┐
+                        │   APIs Externes  │
+                        │ (à implémenter)  │
+                        └──────────────────┘
+```
+
+### 1. Excel/CSV Import-Export
+- **Import** : Lire des fichiers Excel/CSV et créer des objets AutoCAD
+- **Export** : Exporter des données AutoCAD vers Excel pour analyse
+- **Cas d'usage** : Import de coordonnées, calques, attributs depuis tableurs
+
+### 2. API REST pour outils externes
+- **Endpoints** : `/api/v1/drawings/<id>/layers`, `/api/v1/blocks`, etc.
+- **Cas d'usage** : Revit, BIM, systèmes de gestion lisent AutoCAD
+- **Avantage** : Interopérabilité avec d'autres applications
+
+### 3. Webhooks et notifications
+- **Événements** : Modifications de dessins, erreurs, achievements
+- **Destinations** : Slack, Teams, email, webhooks personnalisés
+- **Cas d'usage** : Notifications automatiques, workflows déclenchés
+
+### 4. Intégration cloud (Google Drive, Dropbox)
+- **Synchronisation** : Sauvegarde automatique des fichiers DWG
+- **Versioning** : Historique des modifications
+- **Collaboration** : Accès aux fichiers depuis n'importe où
+
+### 5. API pour macros et automatisation
+- **Enregistrement** : Sauvegarder des séquences d'actions
+- **Exécution** : Rejouer des macros personnalisées
+- **Partage** : Partager des macros entre utilisateurs/équipes
+
+### 6. Intégration avec systèmes métier
+- **ERP/CRM** : Lier les dessins aux projets clients
+- **Gestion de projet** : Synchroniser avec les outils de planning
+- **Signature électronique** : Intégrer des signatures dans les dessins
+
+### 7. Intégration IA/ML
+- **Reconnaissance** : Identifier automatiquement les objets
+- **Classification** : Catégoriser les éléments par type
+- **Prédiction** : Suggérer des actions basées sur l'historique
+
+---
+
 ## 📝 Notes pour l'implémentation
 
 ### Phase 1 : Fonctionnalités de base
@@ -140,6 +193,10 @@ Rendre l'utilisation d'AutoCAD plus facile avec des commandes combinées et auto
 - [ ] API REST pour connectivité externe
 - [ ] Collaboration en temps réel
 - [ ] Modules métier spécialisés (MEP, BIM, SIG)
+- [ ] Intégration Excel/CSV pour import/export
+- [ ] Webhooks et notifications
+- [ ] Intégration cloud (Google Drive, Dropbox)
+- [ ] API pour macros et automatisation
 
 ---
 

@@ -1203,6 +1203,135 @@ def api_batch_process_objects():
     ))
 
 
+@app.route('/api/import_excel', methods=['POST'])
+def api_import_excel():
+    """Importe des données depuis Excel/CSV vers AutoCAD."""
+    try:
+        if 'file' not in request.files:
+            return api_error("Aucun fichier fourni", 400)
+        
+        file = request.files['file']
+        data = request.form.get('data', '{}')
+        
+        # Parser les données JSON
+        import json
+        import_data = json.loads(data) if data else {}
+        
+        # Traiter l'import selon le type de données
+        results = {
+            'success': True,
+            'imported': 0,
+            'details': {}
+        }
+        
+        # Import des coordonnées
+        if 'coordinates' in import_data and import_data['coordinates']:
+            coords = import_data['coordinates']
+            # Créer les points dans AutoCAD
+            cad_result = cad_proxy("cad/create_points", {"coordinates": coords}, timeout=60.0)
+            results['imported'] += len(coords)
+            results['details']['coordinates'] = cad_result
+        
+        # Import des calques
+        if 'layers' in import_data and import_data['layers']:
+            layers = import_data['layers']
+            # Appliquer les calques
+            cad_result = cad_proxy("cad/apply_layers", {"layers": layers}, timeout=60.0)
+            results['imported'] += len(layers)
+            results['details']['layers'] = cad_result
+        
+        # Import des blocs
+        if 'blocks' in import_data and import_data['blocks']:
+            blocks = import_data['blocks']
+            # Insérer les blocs
+            for block in blocks:
+                cad_result = cad_proxy("cad/insert_cad_block", block, timeout=30.0)
+            results['imported'] += len(blocks)
+            results['details']['blocks'] = "Blocks imported"
+        
+        # Import des textes
+        if 'texts' in import_data and import_data['texts']:
+            texts = import_data['texts']
+            # Créer les textes
+            for text in texts:
+                cad_result = cad_proxy("cad/create_text", text, timeout=30.0)
+            results['imported'] += len(texts)
+            results['details']['texts'] = "Texts imported"
+        
+        return jsonify(results)
+    except Exception as e:
+        return api_error(f"Erreur d'import Excel : {str(e)}", 500)
+
+
+@app.route('/api/export_excel', methods=['POST'])
+def api_export_excel():
+    """Exporte des données AutoCAD vers Excel/CSV."""
+    try:
+        req_data = request.json or {}
+        export_type = req_data.get('type', 'all')
+        format_type = req_data.get('format', 'xlsx')
+        include_handles = req_data.get('includeHandles', True)
+        
+        # Récupérer les données AutoCAD
+        cad_data = {}
+        
+        if export_type in ['all', 'layers']:
+            layers = cad_proxy("cad/fetch_layers", {}, timeout=30.0)
+            cad_data['layers'] = layers
+        
+        if export_type in ['all', 'blocks']:
+            blocks = cad_proxy("cad/scan_blocks", {}, timeout=60.0)
+            cad_data['blocks'] = blocks
+        
+        if export_type in ['all', 'coordinates']:
+            # Récupérer les coordonnées des polylignes
+            polylines = cad_proxy("cad/get_polylines", {}, timeout=60.0)
+            cad_data['coordinates'] = polylines
+        
+        # Générer le fichier Excel/CSV
+        import pandas as pd
+        import io
+        
+        output = io.BytesIO()
+        
+        if format_type == 'xlsx':
+            with pd.ExcelWriter(output, engine='xlsxwriter') as writer:
+                for key, data in cad_data.items():
+                    if isinstance(data, list):
+                        df = pd.DataFrame(data)
+                        df.to_excel(writer, sheet_name=key, index=False)
+                    elif isinstance(data, dict):
+                        df = pd.DataFrame([data])
+                        df.to_excel(writer, sheet_name=key, index=False)
+        else:  # CSV
+            # Pour CSV, on combine toutes les données
+            all_data = []
+            for key, data in cad_data.items():
+                if isinstance(data, list):
+                    for item in data:
+                        item['type'] = key
+                        all_data.append(item)
+                elif isinstance(data, dict):
+                    data['type'] = key
+                    all_data.append(data)
+            
+            df = pd.DataFrame(all_data)
+            df.to_csv(output, index=False)
+        
+        output.seek(0)
+        
+        # Retourner le fichier
+        from flask import send_file
+        return send_file(
+            output,
+            mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' if format_type == 'xlsx' else 'text/csv',
+            as_attachment=True,
+            download_name=f'autocad_export_{export_type}.{format_type}'
+        )
+    except Exception as e:
+        return api_error(f"Erreur d'export Excel : {str(e)}", 500)
+
+
 @app.route('/api/check_objects', methods=['GET', 'POST'])
 def api_check_objects():
     return jsonify(cad_proxy("cad/check_objects", {}, error_prefix="Comptage des objets AutoCAD impossible"))

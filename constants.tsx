@@ -12,7 +12,8 @@ import {
   Eye,
   Palette,
   Search,
-  Zap
+  Zap,
+  FileSpreadsheet
 } from 'lucide-react';
 import { ToolType } from './types';
 
@@ -23,6 +24,7 @@ export const NAV_ITEMS = [
   { id: 'layers' as ToolType, label: 'Layer Manager', icon: <Layers size={20} />, description: 'Control and synchronize layers' },
   { id: 'blocks' as ToolType, label: 'Block Manager', icon: <Box size={20} />, description: 'WBlock export and renaming' },
   { id: 'batch' as ToolType, label: 'Batch Processing', icon: <Zap size={20} />, description: 'Apply modifications to multiple objects' },
+  { id: 'excel' as ToolType, label: 'Excel/CSV', icon: <FileSpreadsheet size={20} />, description: 'Import/export data via Excel/CSV' },
   { id: 'colorizer' as ToolType, label: 'Block Colorizer', icon: <Palette size={20} />, description: 'Color selected blocks, inspect structure, and map density' },
   { id: 'search' as ToolType, label: 'Recherche Avancée', icon: <Search size={20} />, description: 'Rechercher texte, blocs, attributs et zoomer dans AutoCAD' },
   { id: 'library' as ToolType, label: 'Asset Library', icon: <Library size={20} />, description: 'Browse and insert DWG assets' },

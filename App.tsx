@@ -12,6 +12,7 @@ import BlockCounter from './components/tools/BlockCounter.tsx';
 import LayerManager from './components/tools/LayerManager.tsx';
 import BlockManager from './components/tools/BlockManager.tsx';
 import BatchProcessor from './components/tools/BatchProcessor.tsx';
+import ExcelProcessor from './components/tools/ExcelProcessor.tsx';
 import BlockColorizer from './components/tools/block-colorizer/index.tsx';
 import AdvancedSearch from './components/tools/AdvancedSearch.tsx';
 import LibraryView from './components/tools/LibraryView.tsx';
@@ -462,6 +463,9 @@ function App() {
                 </div>
                 <div className={activeTool === 'batch' ? "" : "hidden"}>
                   <BatchProcessor />
+                </div>
+                <div className={activeTool === 'excel' ? "" : "hidden"}>
+                  <ExcelProcessor />
                 </div>
                 <div className={activeTool === 'colorizer' ? "" : "hidden"}>
                   <BlockColorizer activeFile={effectiveActiveFile} isConnected={isConnected} />
