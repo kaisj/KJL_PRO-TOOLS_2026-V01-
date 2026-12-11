@@ -756,8 +756,8 @@ export const CADService = {
   async getScanStatus() {
     return requestAPI("scan_status", {}, 5000);
   },
-  async exportToExcel(data: Record<string, unknown>) {
-    return requestAPI("export_to_excel", { data });
+  async exportToExcel(data: Record<string, unknown>, filepath?: string) {
+    return requestAPI("export_to_excel", { data, filepath });
   },
   async exportCounterXlsx(rows: Record<string, unknown>[], activeFile?: string) {
     return requestFileAPI("export_counter_xlsx", { rows, activeFile }, 120000);
@@ -1062,6 +1062,9 @@ export const CADService = {
   },
   async chooseSavePath(defaultName: string, title?: string) {
     return requestAPI("choose_save_path", { defaultName, title }, 300000);
+  },
+  async chooseSavePathCSV(defaultName: string, title?: string) {
+    return requestAPI("choose_save_path_csv", { defaultName, title }, 300000);
   },
   async exportBlocksXlsx(rows: Record<string, unknown>[], savePath: string, activeFile?: string) {
     return requestAPI("export_blocks_xlsx", { rows, savePath, activeFile }, 120000);

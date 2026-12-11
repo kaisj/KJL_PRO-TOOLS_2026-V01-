@@ -2450,14 +2450,32 @@ def api_export_to_excel():
     import csv
     req_data = request.json or {}
     rows = req_data.get("data") or []
-    export_dir = os.path.join(BASE_DIR, "library_source", "exports")
+    custom_path = req_data.get("filepath") or req_data.get("directory")
+    
+    if custom_path:
+        # Utiliser le chemin personnalisé fourni par l'utilisateur
+        if custom_path.endswith('.csv') or custom_path.endswith('.xlsx'):
+            filepath = custom_path
+            export_dir = os.path.dirname(filepath)
+        else:
+            # C'est un dossier, créer le nom de fichier automatiquement
+            export_dir = custom_path
+            is_polyline = bool(rows) and isinstance(rows[0], dict) and ("x" in rows[0] and "point" in rows[0])
+            prefix = "implantation_polyligne" if is_polyline else "block_counts"
+            filepath = os.path.join(export_dir, f"{prefix}_{datetime.now():%Y%m%d_%H%M%S}.csv")
+    else:
+        # Comportement par défaut : dossier exports
+        export_dir = os.path.join(BASE_DIR, "library_source", "exports")
+        is_polyline = bool(rows) and isinstance(rows[0], dict) and ("x" in rows[0] and "point" in rows[0])
+        prefix = "implantation_polyligne" if is_polyline else "block_counts"
+        filepath = os.path.join(export_dir, f"{prefix}_{datetime.now():%Y%m%d_%H%M%S}.csv")
+    
     os.makedirs(export_dir, exist_ok=True)
-    is_polyline = bool(rows) and isinstance(rows[0], dict) and ("x" in rows[0] and "point" in rows[0])
-    prefix = "implantation_polyligne" if is_polyline else "block_counts"
-    filepath = os.path.join(export_dir, f"{prefix}_{datetime.now():%Y%m%d_%H%M%S}.csv")
+    
     try:
         with open(filepath, 'w', encoding='utf-8-sig', newline='') as handle:
             writer = csv.writer(handle, delimiter=';')
+            is_polyline = bool(rows) and isinstance(rows[0], dict) and ("x" in rows[0] and "point" in rows[0])
             if is_polyline:
                 writer.writerow(["Point", "X", "Y", "Z", "Distance cumulÃ©e", "Type Segment", "Bulge", "Rayon"])
                 for item in rows:
@@ -3378,6 +3396,54 @@ def api_choose_save_path():
     chosen = str(chosen)
     if not chosen.lower().endswith(".xlsx"):
         chosen += ".xlsx"
+    return jsonify({"success": True, "cancelled": False, "path": os.path.abspath(chosen)})
+
+
+@app.route('/api/choose_save_path_csv', methods=['GET', 'POST'])
+def api_choose_save_path_csv():
+    """ Native Windows 'Save as' dialog for CSV files. """
+    req_data = request.json or {}
+    default_name = str(req_data.get("defaultName") or "export.csv")
+    if not default_name.lower().endswith(".csv"):
+        default_name += ".csv"
+    initial_dir = str(req_data.get("initialDir") or "").strip()
+    if initial_dir and not os.path.isdir(initial_dir):
+        return api_error(f"Dossier initial introuvable : {initial_dir}", 400)
+
+    try:
+        import win32con
+        import win32gui
+
+        flags = (
+            win32con.OFN_EXPLORER
+            | win32con.OFN_OVERWRITEPROMPT
+            | win32con.OFN_PATHMUSTEXIST
+            | win32con.OFN_HIDEREADONLY
+            | win32con.OFN_NOCHANGEDIR
+        )
+        try:
+            chosen, _custom_filter, _flags = win32gui.GetSaveFileNameW(
+                InitialDir=initial_dir,
+                Flags=flags,
+                File=default_name,
+                DefExt="csv",
+                Title=str(req_data.get("title") or "Enregistrer le fichier CSV"),
+                Filter="Fichiers CSV (*.csv)\0*.csv\0Tous les fichiers (*.*)\0*.*\0",
+                FilterIndex=1,
+            )
+        except Exception as err:
+            args = getattr(err, "args", ())
+            if len(args) >= 2 and args[0] == 0 and args[1] == "GetSaveFileNameW":
+                return jsonify({"success": True, "cancelled": True, "path": None})
+            raise
+    except Exception as err:
+        return api_error(f"BoÃ®te d'enregistrement indisponible : {err}")
+
+    if not chosen:
+        return jsonify({"success": True, "cancelled": True, "path": None})
+    chosen = str(chosen)
+    if not chosen.lower().endswith(".csv"):
+        chosen += ".csv"
     return jsonify({"success": True, "cancelled": False, "path": os.path.abspath(chosen)})
 
 

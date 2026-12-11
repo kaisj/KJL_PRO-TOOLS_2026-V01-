@@ -1401,7 +1401,19 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
         bulge: (c.bulge || 0).toFixed(4),
         radius: c.radius ? c.radius.toFixed(precision) : '',
       }));
-      const res = await CADService.exportToExcel(formattedData);
+      
+      // Demander à l'utilisateur de choisir l'emplacement du fichier
+      const exportPath = await CADService.chooseSavePathCSV(
+        `implantation_polyligne_${new Date().toISOString().split('T')[0]}.csv`,
+        'Enregistrer le fichier CSV'
+      );
+      
+      if (!exportPath || exportPath.cancelled) {
+        addToast('Export annulé', 'info');
+        return;
+      }
+      
+      const res = await CADService.exportToExcel(formattedData, exportPath.path);
       if (res?.success) {
         addToast(`Export CSV généré : ${res.path}`, 'success');
       }
