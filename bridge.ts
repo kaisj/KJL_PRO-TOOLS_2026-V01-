@@ -806,6 +806,43 @@ export const CADService = {
     return requestAPI("import_layers", {});
   },
 
+  // Excel Import/Export Methods
+  async createPoints(coordinates: Array<{ x: number; y: number; z?: number; layer?: string; color?: string }>) {
+    return requestAPI("import_excel", { 
+      file: null, 
+      data: JSON.stringify({ coordinates }) 
+    }, 120000);
+  },
+  async insertBlock(blockData: {
+    name: string;
+    x: number;
+    y: number;
+    z?: number;
+    layer?: string;
+    color?: string;
+    rotation?: number;
+    scale?: number;
+  }) {
+    return requestAPI("import_excel", {
+      file: null,
+      data: JSON.stringify({ blocks: [blockData] })
+    }, 120000);
+  },
+  async createText(textData: {
+    text: string;
+    x: number;
+    y: number;
+    z?: number;
+    layer?: string;
+    height?: number;
+    color?: string;
+  }) {
+    return requestAPI("import_excel", {
+      file: null,
+      data: JSON.stringify({ texts: [textData] })
+    }, 120000);
+  },
+
   // Block Management
   async scanBlockDefinitions(options?: { includeXrefs?: boolean }) {
     // Definition scans execute in-memory inside AutoCAD.
