@@ -1191,6 +1191,18 @@ def api_draw_polyline():
     ))
 
 
+@app.route('/api/batch_process_objects', methods=['POST'])
+def api_batch_process_objects():
+    """Applique des modifications à plusieurs objets AutoCAD simultanément."""
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/batch_process_objects",
+        req_data,
+        timeout=120.0,
+        error_prefix="Traitement batch AutoCAD impossible",
+    ))
+
+
 @app.route('/api/check_objects', methods=['GET', 'POST'])
 def api_check_objects():
     return jsonify(cad_proxy("cad/check_objects", {}, error_prefix="Comptage des objets AutoCAD impossible"))

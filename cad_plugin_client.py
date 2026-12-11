@@ -296,3 +296,40 @@ def call_cad_plugin(
 def fetch_plugin_state(timeout: float = 2.0, base_url: str | None = None) -> dict:
     """Lit le snapshot temps réel (sans blocage) exposé par le plugin AutoCAD."""
     return call_cad_plugin("cad/state", method="GET", timeout=timeout, base_url=base_url)
+
+
+def batch_process_objects(
+    handles: list[str],
+    layer: str | None = None,
+    color: str | None = None,
+    linetype: str | None = None,
+    lineweight: str | None = None,
+    timeout: float = 120.0,
+    base_url: str | None = None,
+) -> dict:
+    """
+    Applique des modifications à plusieurs objets AutoCAD simultanément (Batch Processing).
+
+    Args:
+        handles: Liste des handles d'objets à modifier
+        layer: Nom du calque à appliquer (optionnel)
+        color: Couleur ACI à appliquer (optionnel)
+        linetype: Nom du type de ligne à appliquer (optionnel)
+        lineweight: Épaisseur de ligne à appliquer (optionnel)
+        timeout: Timeout de la requête en secondes
+        base_url: URL de base du plugin (optionnel)
+
+    Returns:
+        dict: Résultat de l'opération batch avec détails des modifications
+    """
+    payload = {"handles": handles}
+    if layer:
+        payload["layer"] = layer
+    if color:
+        payload["color"] = color
+    if linetype:
+        payload["linetype"] = linetype
+    if lineweight:
+        payload["lineweight"] = lineweight
+
+    return call_cad_plugin("cad/batch_process_objects", payload=payload, timeout=timeout, base_url=base_url)

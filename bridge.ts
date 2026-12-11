@@ -658,6 +658,15 @@ export const CADService = {
   async drawPolyline(payload: { coords: Array<{ x: number; y: number; z?: number }>; isClosed?: boolean; layer?: string }) {
     return requestAPI("draw_polyline", payload, 45000);
   },
+  async batchProcessObjects(payload: {
+    handles: string[];
+    layer?: string;
+    color?: string;
+    linetype?: string;
+    lineweight?: string;
+  }) {
+    return requestAPI("batch_process_objects", payload, 120000);
+  },
   async createImplantationTable(payload: {
     polylineHandle?: string;
     coords?: Array<{ x: number; y: number; z?: number }>;

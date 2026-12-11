@@ -3405,4 +3405,185 @@ public sealed class CadDocumentOps
         double AngleDeg,
         double AngleRad,
         string Label);
+
+    /// <summary>
+    /// Applique des modifications à plusieurs objets simultanément (Batch Processing).
+    /// </summary>
+    /// <param name="body">JSON contenant :
+    /// - handles: Array de handles d'objets à modifier
+    /// - layer: Nom du calque à appliquer (optionnel)
+    /// - color: Couleur ACI à appliquer (optionnel)
+    /// - linetype: Nom du type de ligne à appliquer (optionnel)
+    /// - lineweight: Épaisseur de ligne à appliquer (optionnel)
+    /// </param>
+    /// <returns>Résultat de l'opération batch</returns>
+    public Task<object> BatchProcessObjectsAsync(JsonElement body)
+    {
+        var handlesEl = body.TryGetProperty("handles", out var h) ? h : default;
+        if (handlesEl.ValueKind != JsonValueKind.Array || handlesEl.GetArrayLength() == 0)
+            throw new ApiException(400, "Aucun handle d'objet fourni.");
+
+        var layerName = CadHelpers.GetString(body, "layer").Trim();
+        var colorStr = CadHelpers.GetString(body, "color").Trim();
+        var linetypeName = CadHelpers.GetString(body, "linetype").Trim();
+        var lineweightStr = CadHelpers.GetString(body, "lineweight").Trim();
+
+        var hasLayer = !string.IsNullOrEmpty(layerName);
+        var hasColor = !string.IsNullOrEmpty(colorStr);
+        var hasLinetype = !string.IsNullOrEmpty(linetypeName);
+        var hasLineweight = !string.IsNullOrEmpty(lineweightStr);
+
+        if (!hasLayer && !hasColor && !hasLinetype && !hasLineweight)
+            throw new ApiException(400, "Aucune modification à appliquer.");
+
+        return _runtime.InvokeOnCadThreadAsync<object>(doc =>
+        {
+            var db = doc.Database;
+            var results = new List<object>();
+            var errorList = new List<object>();
+
+            using var tr = db.TransactionManager.StartTransaction();
+            var lt = (LayerTable)tr.GetObject(db.LayerTableId, OpenMode.ForWrite);
+            var ltt = (LinetypeTable)tr.GetObject(db.LinetypeTableId, OpenMode.ForRead);
+
+            // Préparer le calque si nécessaire
+            LayerTableRecord? targetLayer = null;
+            if (hasLayer)
+            {
+                if (lt.Has(layerName))
+                {
+                    targetLayer = (LayerTableRecord)tr.GetObject(lt[layerName], OpenMode.ForRead);
+                }
+                else
+                {
+                    // Créer le calque s'il n'existe pas
+                    targetLayer = new LayerTableRecord { Name = layerName };
+                    lt.Add(targetLayer);
+                    tr.AddNewlyCreatedDBObject(targetLayer, true);
+                }
+            }
+
+            // Préparer le type de ligne si nécessaire
+            ObjectId? targetLinetypeId = null;
+            if (hasLinetype)
+            {
+                if (ltt.Has(linetypeName))
+                {
+                    targetLinetypeId = ltt[linetypeName];
+                }
+            }
+
+            // Parser la couleur
+            int? targetColorIndex = null;
+            if (hasColor && int.TryParse(colorStr, out var colorIdx))
+            {
+                targetColorIndex = CadHelpers.Clamp(colorIdx, 1, 255);
+            }
+
+            // Parser l'épaisseur de ligne
+            LineWeight? targetLineweight = null;
+            if (hasLineweight)
+            {
+                if (Enum.TryParse<LineWeight>(lineweightStr, true, out var lw))
+                {
+                    targetLineweight = lw;
+                }
+            }
+
+            // Traiter chaque objet
+            foreach (var handleEl in handlesEl.EnumerateArray())
+            {
+                var handle = handleEl.GetString()?.Trim() ?? "";
+                if (string.IsNullOrEmpty(handle)) continue;
+
+                try
+                {
+                    if (!CadHelpers.TryResolveHandle(db, handle, out var objectId))
+                    {
+                        errorList.Add(new { handle, error = "Handle non trouvé" });
+                        continue;
+                    }
+
+                    var ent = tr.GetObject(objectId, OpenMode.ForWrite) as Entity;
+                    if (ent == null)
+                    {
+                        errorList.Add(new { handle, error = "Objet non trouvé ou non modifiable" });
+                        continue;
+                    }
+
+                    var modifications = new List<string>();
+
+                    // Appliquer le calque
+                    if (targetLayer != null && ent.LayerId != targetLayer.ObjectId)
+                    {
+                        ent.LayerId = targetLayer.ObjectId;
+                        modifications.Add($"calque: {layerName}");
+                    }
+
+                    // Appliquer la couleur
+                    if (targetColorIndex.HasValue)
+                    {
+                        ent.Color = Color.FromColorIndex(ColorMethod.ByAci, (short)targetColorIndex.Value);
+                        modifications.Add($"couleur: {targetColorIndex.Value}");
+                    }
+
+                    // Appliquer le type de ligne (si l'entité le supporte)
+                    if (targetLinetypeId.HasValue)
+                    {
+                        // Entity a LinetypeId dans AutoCAD
+                        if (ent.LinetypeId != targetLinetypeId.Value)
+                        {
+                            ent.LinetypeId = targetLinetypeId.Value;
+                            modifications.Add($"type de ligne: {linetypeName}");
+                        }
+                    }
+
+                    // Appliquer l'épaisseur de ligne
+                    if (targetLineweight.HasValue)
+                    {
+                        ent.LineWeight = targetLineweight.Value;
+                        modifications.Add($"épaisseur: {targetLineweight.Value}");
+                    }
+
+                    if (modifications.Count > 0)
+                    {
+                        results.Add(new
+                        {
+                            handle,
+                            entityType = ent.GetType().Name,
+                            layer = ent.Layer,
+                            modifications
+                        });
+                    }
+                    else
+                    {
+                        results.Add(new
+                        {
+                            handle,
+                            entityType = ent.GetType().Name,
+                            layer = ent.Layer,
+                            modifications = new List<string>(),
+                            message = "Aucune modification nécessaire"
+                        });
+                    }
+                }
+                catch (Exception ex)
+                {
+                    errorList.Add(new { handle, error = ex.Message });
+                }
+            }
+
+            tr.Commit();
+            _runtime.RefreshSnapshot();
+
+            return new
+            {
+                success = true,
+                processed = results.Count,
+                errorCount = errorList.Count,
+                results,
+                errors = errorList
+            };
+        });
+    }
 }
