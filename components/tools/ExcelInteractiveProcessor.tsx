@@ -24,6 +24,17 @@ interface ExcelRow {
     y?: number;
     z?: number;
   };
+  useGlobalConfig?: boolean; // Utiliser la configuration globale
+}
+
+interface GlobalConfig {
+  layer?: string;
+  color?: string;
+  rotation?: number;
+  scale?: number;
+  height?: number;
+  blockName?: string;
+  text?: string;
 }
 
 interface ExcelInteractiveProcessorProps {
@@ -40,6 +51,8 @@ const ExcelInteractiveProcessor: React.FC<ExcelInteractiveProcessorProps> = ({ o
   const [showPreview, setShowPreview] = useState(false);
   const [availableBlocks, setAvailableBlocks] = useState<any[]>([]);
   const [availableLayers, setAvailableLayers] = useState<any[]>([]);
+  const [globalConfigs, setGlobalConfigs] = useState<Record<string, GlobalConfig>>({});
+  const [activeGlobalConfig, setActiveGlobalConfig] = useState<string>('');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { showToast } = useToast();
 
@@ -156,6 +169,72 @@ const ExcelInteractiveProcessor: React.FC<ExcelInteractiveProcessorProps> = ({ o
     setRows([...rows, newRow]);
   };
 
+  // Créer une configuration globale pour un type d'action
+  const createGlobalConfig = (action: string) => {
+    const configName = `${action}_config_${Date.now()}`;
+    const defaultConfig: GlobalConfig = {
+      layer: '0',
+      color: '7',
+      rotation: 0,
+      scale: 1.0,
+      height: 2.5,
+    };
+    
+    // Ajouter des propriétés spécifiques selon le type
+    if (action === 'block') {
+      defaultConfig.blockName = '';
+    } else if (action === 'text') {
+      defaultConfig.text = '';
+    }
+    
+    setGlobalConfigs(prev => ({
+      ...prev,
+      [configName]: defaultConfig
+    }));
+    setActiveGlobalConfig(configName);
+    showToast(`Configuration globale créée pour ${action}`, 'success');
+  };
+
+  // Appliquer une configuration globale à toutes les lignes d'un type
+  const applyGlobalConfigToRows = (action: string, configName: string) => {
+    const config = globalConfigs[configName];
+    if (!config) return;
+
+    setRows(rows.map(row => {
+      if (row.action === action) {
+        return {
+          ...row,
+          config: { ...config },
+          useGlobalConfig: true
+        };
+      }
+      return row;
+    }));
+
+    showToast(`Configuration appliquée à toutes les lignes ${action}`, 'success');
+  };
+
+  // Mettre à jour une configuration globale
+  const updateGlobalConfig = (configName: string, updates: Partial<GlobalConfig>) => {
+    setGlobalConfigs(prev => ({
+      ...prev,
+      [configName]: { ...prev[configName], ...updates }
+    }));
+  };
+
+  // Supprimer une configuration globale
+  const deleteGlobalConfig = (configName: string) => {
+    setGlobalConfigs(prev => {
+      const newConfigs = { ...prev };
+      delete newConfigs[configName];
+      return newConfigs;
+    });
+    if (activeGlobalConfig === configName) {
+      setActiveGlobalConfig('');
+    }
+    showToast('Configuration globale supprimée', 'info');
+  };
+
   // Appliquer les actions à AutoCAD
   const applyToAutoCAD = async () => {
     if (rows.length === 0) {
@@ -173,6 +252,15 @@ const ExcelInteractiveProcessor: React.FC<ExcelInteractiveProcessorProps> = ({ o
         errors: [] as string[]
       };
 
+      // Fonction pour obtenir la configuration effective (globale ou individuelle)
+      const getEffectiveConfig = (row: ExcelRow) => {
+        if (row.useGlobalConfig) {
+          const globalConfig = globalConfigs[`${row.action}_config`];
+          return globalConfig || row.config;
+        }
+        return row.config;
+      };
+
       // Grouper par type d'action
       const points = rows.filter(r => r.action === 'point');
       const blocks = rows.filter(r => r.action === 'block');
@@ -181,13 +269,16 @@ const ExcelInteractiveProcessor: React.FC<ExcelInteractiveProcessorProps> = ({ o
 
       // Créer les points
       if (points.length > 0) {
-        const pointData = points.map(p => ({
-          x: parseFloat(p.data.X || p.data.x || 0),
-          y: parseFloat(p.data.Y || p.data.y || 0),
-          z: parseFloat(p.data.Z || p.data.z || 0),
-          layer: p.config.layer || '0',
-          color: p.config.color || '7'
-        }));
+        const pointData = points.map(p => {
+          const config = getEffectiveConfig(p);
+          return {
+            x: parseFloat(p.data.X || p.data.x || 0),
+            y: parseFloat(p.data.Y || p.data.y || 0),
+            z: parseFloat(p.data.Z || p.data.z || 0),
+            layer: config.layer || '0',
+            color: config.color || '7'
+          };
+        });
 
         const res = await CADService.createPoints(pointData);
         if (res?.success) {
@@ -199,15 +290,16 @@ const ExcelInteractiveProcessor: React.FC<ExcelInteractiveProcessorProps> = ({ o
 
       // Insérer les blocs
       for (const block of blocks) {
+        const config = getEffectiveConfig(block);
         const blockData = {
-          name: block.config.blockName || block.data.BLOC || block.data.block || '',
+          name: config.blockName || block.data.BLOC || block.data.block || '',
           x: parseFloat(block.data.X || block.data.x || 0),
           y: parseFloat(block.data.Y || block.data.y || 0),
           z: parseFloat(block.data.Z || block.data.z || 0),
-          layer: block.config.layer || '0',
-          color: block.config.color || '7',
-          rotation: block.config.rotation || 0,
-          scale: block.config.scale || 1.0
+          layer: config.layer || '0',
+          color: config.color || '7',
+          rotation: config.rotation || 0,
+          scale: config.scale || 1.0
         };
 
         const res = await CADService.insertBlock(blockData);
@@ -220,14 +312,15 @@ const ExcelInteractiveProcessor: React.FC<ExcelInteractiveProcessorProps> = ({ o
 
       // Créer les textes
       for (const text of texts) {
+        const config = getEffectiveConfig(text);
         const textData = {
-          text: text.config.text || text.data.TEXTE || text.data.text || '',
+          text: config.text || text.data.TEXTE || text.data.text || '',
           x: parseFloat(text.data.X || text.data.x || 0),
           y: parseFloat(text.data.Y || text.data.y || 0),
           z: parseFloat(text.data.Z || text.data.z || 0),
-          layer: text.config.layer || '0',
-          height: text.config.height || 2.5,
-          color: text.config.color || '7'
+          layer: config.layer || '0',
+          height: config.height || 2.5,
+          color: config.color || '7'
         };
 
         const res = await CADService.createText(textData);
@@ -240,12 +333,15 @@ const ExcelInteractiveProcessor: React.FC<ExcelInteractiveProcessorProps> = ({ o
 
       // Appliquer les calques
       if (layers.length > 0) {
-        const layerData = layers.map(l => ({
-          name: l.data.CALQUE || l.data.layer || l.data.name || '',
-          color: l.config.color || '7',
-          linetype: 'CONTINUOUS',
-          visible: true
-        }));
+        const layerData = layers.map(l => {
+          const config = getEffectiveConfig(l);
+          return {
+            name: l.data.CALQUE || l.data.layer || l.data.name || '',
+            color: config.color || '7',
+            linetype: 'CONTINUOUS',
+            visible: true
+          };
+        });
 
         const res = await CADService.applyLayers(layerData);
         if (res?.success) {
@@ -352,6 +448,114 @@ const ExcelInteractiveProcessor: React.FC<ExcelInteractiveProcessorProps> = ({ o
         </div>
       </div>
 
+      {/* Global Configuration Panel */}
+      {rows.length > 0 && (
+        <div className="bg-white dark:bg-gray-800 rounded-lg p-6 shadow-sm border border-gray-200 dark:border-gray-700">
+          <h3 className="text-lg font-semibold text-gray-800 dark:text-gray-200 mb-4 flex items-center">
+            <Settings2 className="w-5 h-5 mr-2 text-purple-500" />
+            Configurations globales
+          </h3>
+          
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 mb-4">
+            {['point', 'block', 'text', 'layer'].map((action) => {
+              const configName = `${action}_config`;
+              const hasConfig = globalConfigs[configName];
+              const rowCount = rows.filter(r => r.action === action).length;
+              
+              return (
+                <div key={action} className="border border-gray-200 dark:border-gray-600 rounded-lg p-3">
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="font-medium text-sm text-gray-700 dark:text-gray-300 capitalize">
+                      {action} ({rowCount})
+                    </span>
+                    <button
+                      onClick={() => createGlobalConfig(action)}
+                      className="text-xs text-blue-500 hover:text-blue-600"
+                    >
+                      <Plus className="w-3 h-3" />
+                    </button>
+                  </div>
+                  
+                  {hasConfig && (
+                    <div className="space-y-2">
+                      <select
+                        value={globalConfigs[configName]?.layer || '0'}
+                        onChange={(e) => updateGlobalConfig(configName, { layer: e.target.value })}
+                        className="w-full px-2 py-1 border border-gray-300 dark:border-gray-600 rounded text-xs bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100"
+                      >
+                        <option value="0">Calque 0</option>
+                        {availableLayers.map((layer, idx) => (
+                          <option key={idx} value={layer.name || layer}>
+                            {layer.name || layer}
+                          </option>
+                        ))}
+                      </select>
+                      
+                      <input
+                        type="text"
+                        placeholder="Couleur"
+                        value={globalConfigs[configName]?.color || '7'}
+                        onChange={(e) => updateGlobalConfig(configName, { color: e.target.value })}
+                        className="w-full px-2 py-1 border border-gray-300 dark:border-gray-600 rounded text-xs bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100"
+                      />
+                      
+                      {action === 'block' && (
+                        <select
+                          value={globalConfigs[configName]?.blockName || ''}
+                          onChange={(e) => updateGlobalConfig(configName, { blockName: e.target.value })}
+                          className="w-full px-2 py-1 border border-gray-300 dark:border-gray-600 rounded text-xs bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100"
+                        >
+                          <option value="">Sélectionner un bloc...</option>
+                          {availableBlocks.map((block, idx) => (
+                            <option key={idx} value={block.name || block}>
+                              {block.name || block}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      
+                      {action === 'text' && (
+                        <input
+                          type="text"
+                          placeholder="Texte..."
+                          value={globalConfigs[configName]?.text || ''}
+                          onChange={(e) => updateGlobalConfig(configName, { text: e.target.value })}
+                          className="w-full px-2 py-1 border border-gray-300 dark:border-gray-600 rounded text-xs bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100"
+                        />
+                      )}
+                      
+                      <div className="grid grid-cols-2 gap-1">
+                        <input
+                          type="number"
+                          placeholder="Rotation"
+                          value={globalConfigs[configName]?.rotation || 0}
+                          onChange={(e) => updateGlobalConfig(configName, { rotation: parseFloat(e.target.value) || 0 })}
+                          className="px-2 py-1 border border-gray-300 dark:border-gray-600 rounded text-xs bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100"
+                        />
+                        <input
+                          type="number"
+                          placeholder="Échelle"
+                          value={globalConfigs[configName]?.scale || 1.0}
+                          onChange={(e) => updateGlobalConfig(configName, { scale: parseFloat(e.target.value) || 1.0 })}
+                          className="px-2 py-1 border border-gray-300 dark:border-gray-600 rounded text-xs bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100"
+                        />
+                      </div>
+                      
+                      <button
+                        onClick={() => applyGlobalConfigToRows(action, configName)}
+                        className="w-full px-2 py-1 bg-green-500 text-white rounded text-xs hover:bg-green-600"
+                      >
+                        Appliquer à tous
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Interactive Table */}
       {rows.length > 0 && (
         <div className="bg-white dark:bg-gray-800 rounded-lg shadow-sm border border-gray-200 dark:border-gray-700">
@@ -426,63 +630,84 @@ const ExcelInteractiveProcessor: React.FC<ExcelInteractiveProcessorProps> = ({ o
                     {/* Configuration */}
                     <td className="px-4 py-3">
                       <div className="space-y-2">
-                        {/* Layer */}
-                        <select
-                          value={row.config.layer || '0'}
-                          onChange={(e) => updateRowConfig(row.id, { layer: e.target.value })}
-                          className="w-full px-2 py-1 border border-gray-300 dark:border-gray-600 rounded text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100"
-                        >
-                          <option value="0">Calque 0</option>
-                          {availableLayers.map((layer, idx) => (
-                            <option key={idx} value={layer.name || layer}>
-                              {layer.name || layer}
-                            </option>
-                          ))}
-                        </select>
+                        {/* Use Global Config Toggle */}
+                        <label className="flex items-center gap-2 text-xs">
+                          <input
+                            type="checkbox"
+                            checked={row.useGlobalConfig || false}
+                            onChange={(e) => updateRow(row.id, { useGlobalConfig: e.target.checked })}
+                            className="rounded"
+                          />
+                          <span className="text-gray-600 dark:text-gray-400">Config globale</span>
+                        </label>
+                        
+                        {!row.useGlobalConfig && (
+                          <>
+                            {/* Layer */}
+                            <select
+                              value={row.config.layer || '0'}
+                              onChange={(e) => updateRowConfig(row.id, { layer: e.target.value })}
+                              className="w-full px-2 py-1 border border-gray-300 dark:border-gray-600 rounded text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100"
+                            >
+                              <option value="0">Calque 0</option>
+                              {availableLayers.map((layer, idx) => (
+                                <option key={idx} value={layer.name || layer}>
+                                  {layer.name || layer}
+                                </option>
+                              ))}
+                            </select>
 
-                        {/* Action-specific config */}
-                        {row.action === 'block' && (
-                          <select
-                            value={row.config.blockName || ''}
-                            onChange={(e) => updateRowConfig(row.id, { blockName: e.target.value })}
-                            className="w-full px-2 py-1 border border-gray-300 dark:border-gray-600 rounded text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100"
-                          >
-                            <option value="">Sélectionner un bloc...</option>
-                            {availableBlocks.map((block, idx) => (
-                              <option key={idx} value={block.name || block}>
-                                {block.name || block}
-                              </option>
-                            ))}
-                          </select>
+                            {/* Action-specific config */}
+                            {row.action === 'block' && (
+                              <select
+                                value={row.config.blockName || ''}
+                                onChange={(e) => updateRowConfig(row.id, { blockName: e.target.value })}
+                                className="w-full px-2 py-1 border border-gray-300 dark:border-gray-600 rounded text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100"
+                              >
+                                <option value="">Sélectionner un bloc...</option>
+                                {availableBlocks.map((block, idx) => (
+                                  <option key={idx} value={block.name || block}>
+                                    {block.name || block}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+
+                            {row.action === 'text' && (
+                              <input
+                                type="text"
+                                placeholder="Texte..."
+                                value={row.config.text || ''}
+                                onChange={(e) => updateRowConfig(row.id, { text: e.target.value })}
+                                className="w-full px-2 py-1 border border-gray-300 dark:border-gray-600 rounded text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100"
+                              />
+                            )}
+
+                            {/* Common configs */}
+                            <div className="grid grid-cols-2 gap-2">
+                              <input
+                                type="number"
+                                placeholder="Rotation"
+                                value={row.config.rotation || 0}
+                                onChange={(e) => updateRowConfig(row.id, { rotation: parseFloat(e.target.value) || 0 })}
+                                className="px-2 py-1 border border-gray-300 dark:border-gray-600 rounded text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100"
+                              />
+                              <input
+                                type="number"
+                                placeholder="Échelle"
+                                value={row.config.scale || 1.0}
+                                onChange={(e) => updateRowConfig(row.id, { scale: parseFloat(e.target.value) || 1.0 })}
+                                className="px-2 py-1 border border-gray-300 dark:border-gray-600 rounded text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100"
+                              />
+                            </div>
+                          </>
                         )}
-
-                        {row.action === 'text' && (
-                          <input
-                            type="text"
-                            placeholder="Texte..."
-                            value={row.config.text || ''}
-                            onChange={(e) => updateRowConfig(row.id, { text: e.target.value })}
-                            className="w-full px-2 py-1 border border-gray-300 dark:border-gray-600 rounded text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100"
-                          />
+                        
+                        {row.useGlobalConfig && (
+                          <div className="text-xs text-gray-500 dark:text-gray-400 italic">
+                            Utilise la configuration globale
+                          </div>
                         )}
-
-                        {/* Common configs */}
-                        <div className="grid grid-cols-2 gap-2">
-                          <input
-                            type="number"
-                            placeholder="Rotation"
-                            value={row.config.rotation || 0}
-                            onChange={(e) => updateRowConfig(row.id, { rotation: parseFloat(e.target.value) || 0 })}
-                            className="px-2 py-1 border border-gray-300 dark:border-gray-600 rounded text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100"
-                          />
-                          <input
-                            type="number"
-                            placeholder="Échelle"
-                            value={row.config.scale || 1.0}
-                            onChange={(e) => updateRowConfig(row.id, { scale: parseFloat(e.target.value) || 1.0 })}
-                            className="px-2 py-1 border border-gray-300 dark:border-gray-600 rounded text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100"
-                          />
-                        </div>
                       </div>
                     </td>
 
