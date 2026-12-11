@@ -462,7 +462,11 @@ function App() {
                   <BlockManager activeFile={effectiveActiveFile} />
                 </div>
                 <div className={activeTool === 'batch' ? "" : "hidden"}>
-                  <BatchProcessor />
+                  <BatchProcessor
+                    activeFile={effectiveActiveFile}
+                    isConnected={isConnected}
+                    isActive={activeTool === 'batch'}
+                  />
                 </div>
                 <div className={activeTool === 'excel' ? "" : "hidden"}>
                   <ExcelInteractiveProcessor

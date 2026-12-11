@@ -3424,17 +3424,60 @@ public sealed class CadDocumentOps
             throw new ApiException(400, "Aucun handle d'objet fourni.");
 
         var layerName = CadHelpers.GetString(body, "layer").Trim();
+        var newLayerColorStr = CadHelpers.GetString(body, "newLayerColor").Trim();
         var colorStr = CadHelpers.GetString(body, "color").Trim();
         var linetypeName = CadHelpers.GetString(body, "linetype").Trim();
         var lineweightStr = CadHelpers.GetString(body, "lineweight").Trim();
+        double? targetLinetypeScale = null;
+        if (body.TryGetProperty("linetypeScale", out var ltsEl) && ltsEl.ValueKind == JsonValueKind.Number)
+        {
+            var lts = ltsEl.GetDouble();
+            if (CadHelpers.IsFinite(lts) && lts > 0)
+                targetLinetypeScale = lts;
+        }
 
         var hasLayer = !string.IsNullOrEmpty(layerName);
         var hasColor = !string.IsNullOrEmpty(colorStr);
         var hasLinetype = !string.IsNullOrEmpty(linetypeName);
         var hasLineweight = !string.IsNullOrEmpty(lineweightStr);
+        var hasLinetypeScale = targetLinetypeScale.HasValue;
 
-        if (!hasLayer && !hasColor && !hasLinetype && !hasLineweight)
+        if (!hasLayer && !hasColor && !hasLinetype && !hasLineweight && !hasLinetypeScale)
             throw new ApiException(400, "Aucune modification à appliquer.");
+
+        Color? parsedColor = null;
+        if (hasColor)
+        {
+            if (colorStr.Equals("ByLayer", StringComparison.OrdinalIgnoreCase))
+            {
+                parsedColor = Color.FromColorIndex(ColorMethod.ByLayer, 256);
+            }
+            else if (colorStr.Equals("ByBlock", StringComparison.OrdinalIgnoreCase))
+            {
+                parsedColor = Color.FromColorIndex(ColorMethod.ByBlock, 0);
+            }
+            else if (int.TryParse(colorStr, out var colorIdx) && colorIdx >= 1 && colorIdx <= 255)
+            {
+                parsedColor = Color.FromColorIndex(ColorMethod.ByAci, (short)colorIdx);
+            }
+            else
+            {
+                throw new ApiException(400, $"Couleur invalide « {colorStr} » (utilisez ByLayer, ByBlock ou ACI 1..255).");
+            }
+        }
+
+        LineWeight? targetLineweight = null;
+        if (hasLineweight)
+        {
+            if (Enum.TryParse<LineWeight>(lineweightStr, true, out var lw))
+            {
+                targetLineweight = lw;
+            }
+            else
+            {
+                throw new ApiException(400, $"Épaisseur de ligne AutoCAD non reconnue : {lineweightStr}");
+            }
+        }
 
         return _runtime.InvokeOnCadThreadAsync<object>(doc =>
         {
@@ -3443,10 +3486,8 @@ public sealed class CadDocumentOps
             var errorList = new List<object>();
 
             using var tr = db.TransactionManager.StartTransaction();
-            var lt = (LayerTable)tr.GetObject(db.LayerTableId, OpenMode.ForWrite);
-            var ltt = (LinetypeTable)tr.GetObject(db.LinetypeTableId, OpenMode.ForRead);
+            var lt = (LayerTable)tr.GetObject(db.LayerTableId, OpenMode.ForRead);
 
-            // Préparer le calque si nécessaire
             LayerTableRecord? targetLayer = null;
             if (hasLayer)
             {
@@ -3456,41 +3497,36 @@ public sealed class CadDocumentOps
                 }
                 else
                 {
-                    // Créer le calque s'il n'existe pas
+                    lt.UpgradeOpen();
                     targetLayer = new LayerTableRecord { Name = layerName };
+                    if (int.TryParse(newLayerColorStr, out var layAci) && layAci >= 1 && layAci <= 255)
+                    {
+                        targetLayer.Color = Color.FromColorIndex(ColorMethod.ByAci, (short)layAci);
+                    }
                     lt.Add(targetLayer);
                     tr.AddNewlyCreatedDBObject(targetLayer, true);
                 }
             }
 
-            // Préparer le type de ligne si nécessaire
             ObjectId? targetLinetypeId = null;
             if (hasLinetype)
             {
-                if (ltt.Has(linetypeName))
+                var ltt = (LinetypeTable)tr.GetObject(db.LinetypeTableId, OpenMode.ForRead);
+                if (!ltt.Has(linetypeName))
                 {
-                    targetLinetypeId = ltt[linetypeName];
+                    try { db.LoadLineTypeFile(linetypeName, "acadiso.lin"); } catch { }
+                    if (!ltt.Has(linetypeName))
+                    {
+                        try { db.LoadLineTypeFile(linetypeName, "acad.lin"); } catch { }
+                    }
                 }
-            }
-
-            // Parser la couleur
-            int? targetColorIndex = null;
-            if (hasColor && int.TryParse(colorStr, out var colorIdx))
-            {
-                targetColorIndex = CadHelpers.Clamp(colorIdx, 1, 255);
-            }
-
-            // Parser l'épaisseur de ligne
-            LineWeight? targetLineweight = null;
-            if (hasLineweight)
-            {
-                if (Enum.TryParse<LineWeight>(lineweightStr, true, out var lw))
+                if (!ltt.Has(linetypeName))
                 {
-                    targetLineweight = lw;
+                    throw new ApiException(404, $"Type de ligne « {linetypeName} » introuvable dans le dessin.");
                 }
+                targetLinetypeId = ltt[linetypeName];
             }
 
-            // Traiter chaque objet
             foreach (var handleEl in handlesEl.EnumerateArray())
             {
                 var handle = handleEl.GetString()?.Trim() ?? "";
@@ -3505,67 +3541,56 @@ public sealed class CadDocumentOps
                     }
 
                     var ent = tr.GetObject(objectId, OpenMode.ForWrite) as Entity;
-                    if (ent == null)
+                    if (ent == null || ent.IsErased)
                     {
-                        errorList.Add(new { handle, error = "Objet non trouvé ou non modifiable" });
+                        errorList.Add(new { handle, error = "Objet non trouvé ou supprimé" });
                         continue;
                     }
 
                     var modifications = new List<string>();
 
-                    // Appliquer le calque
                     if (targetLayer != null && ent.LayerId != targetLayer.ObjectId)
                     {
                         ent.LayerId = targetLayer.ObjectId;
                         modifications.Add($"calque: {layerName}");
                     }
 
-                    // Appliquer la couleur
-                    if (targetColorIndex.HasValue)
+                    if (parsedColor != null)
                     {
-                        ent.Color = Color.FromColorIndex(ColorMethod.ByAci, (short)targetColorIndex.Value);
-                        modifications.Add($"couleur: {targetColorIndex.Value}");
+                        ent.Color = parsedColor;
+                        modifications.Add($"couleur: {colorStr}");
                     }
 
-                    // Appliquer le type de ligne (si l'entité le supporte)
-                    if (targetLinetypeId.HasValue)
+                    if (targetLinetypeId.HasValue && ent.LinetypeId != targetLinetypeId.Value)
                     {
-                        // Entity a LinetypeId dans AutoCAD
-                        if (ent.LinetypeId != targetLinetypeId.Value)
-                        {
-                            ent.LinetypeId = targetLinetypeId.Value;
-                            modifications.Add($"type de ligne: {linetypeName}");
-                        }
+                        ent.LinetypeId = targetLinetypeId.Value;
+                        modifications.Add($"type de ligne: {linetypeName}");
                     }
 
-                    // Appliquer l'épaisseur de ligne
-                    if (targetLineweight.HasValue)
+                    if (targetLineweight.HasValue && ent.LineWeight != targetLineweight.Value)
                     {
                         ent.LineWeight = targetLineweight.Value;
-                        modifications.Add($"épaisseur: {targetLineweight.Value}");
+                        modifications.Add($"épaisseur: {lineweightStr}");
                     }
 
-                    if (modifications.Count > 0)
+                    if (targetLinetypeScale.HasValue && Math.Abs(ent.LinetypeScale - targetLinetypeScale.Value) > 1e-6)
                     {
-                        results.Add(new
-                        {
-                            handle,
-                            entityType = ent.GetType().Name,
-                            layer = ent.Layer,
-                            modifications
-                        });
+                        ent.LinetypeScale = targetLinetypeScale.Value;
+                        modifications.Add($"échelle ligne: {targetLinetypeScale.Value:0.###}");
                     }
-                    else
+
+                    results.Add(new
                     {
-                        results.Add(new
-                        {
-                            handle,
-                            entityType = ent.GetType().Name,
-                            layer = ent.Layer,
-                            modifications = new List<string>(),
-                            message = "Aucune modification nécessaire"
-                        });
-                    }
+                        handle,
+                        entityType = ent.GetType().Name,
+                        layer = ent.Layer,
+                        color = FormatEntityColor(ent.Color),
+                        linetype = ent.Linetype,
+                        lineweight = ent.LineWeight.ToString(),
+                        linetypeScale = ent.LinetypeScale,
+                        modifications,
+                        message = modifications.Count == 0 ? "Déjà conforme (aucun changement)" : null
+                    });
                 }
                 catch (Exception ex)
                 {
@@ -3578,13 +3603,164 @@ public sealed class CadDocumentOps
 
             return new
             {
-                success = true,
+                success = results.Count > 0 || errorList.Count == 0,
                 processed = results.Count,
                 errorCount = errorList.Count,
                 results,
                 errors = errorList
             };
         });
+    }
+
+    private static string FormatEntityColor(Color c)
+    {
+        if (c.IsByLayer) return "ByLayer";
+        if (c.IsByBlock) return "ByBlock";
+        if (c.IsByAci) return c.ColorIndex.ToString();
+        return $"{c.Red},{c.Green},{c.Blue}";
+    }
+
+    private static object DescribeBatchEntity(Entity ent, Transaction tr)
+    {
+        string? blockName = null;
+        if (ent is BlockReference br)
+        {
+            blockName = CadHelpers.GetEffectiveBlockName(br, tr, out _);
+        }
+
+        return new
+        {
+            handle = ent.Handle.ToString(),
+            entityType = ent.GetType().Name,
+            layer = ent.Layer,
+            color = FormatEntityColor(ent.Color),
+            linetype = ent.Linetype,
+            lineweight = ent.LineWeight.ToString(),
+            linetypeScale = ent.LinetypeScale,
+            blockName
+        };
+    }
+
+    public Task<object> SelectBatchObjectsAsync()
+    {
+        return _runtime.ExecuteInCommandContextAsync<object>(doc =>
+        {
+            var ed = doc.Editor;
+            ObjectId[] selectedIds = CadHelpers.EmptyArray<ObjectId>();
+
+            var implied = ed.SelectImplied();
+            if (implied.Status == PromptStatus.OK && implied.Value != null && implied.Value.Count > 0)
+            {
+                selectedIds = implied.Value.GetObjectIds();
+            }
+
+            if (selectedIds.Length == 0)
+            {
+                CadHelpers.BringAutoCADToFrontMaximized();
+                var opts = new PromptSelectionOptions
+                {
+                    MessageForAdding = "\n[KJL Pro] Sélectionnez les objets pour le traitement batch : "
+                };
+                var res = ed.GetSelection(opts);
+                if (res.Status != PromptStatus.OK || res.Value == null || res.Value.Count == 0)
+                    throw new ApiException(400, "Sélection AutoCAD annulée ou vide.");
+
+                selectedIds = res.Value.GetObjectIds();
+            }
+
+            var items = new List<object>();
+            using var tr = doc.Database.TransactionManager.StartTransaction();
+            foreach (var objId in selectedIds)
+            {
+                if (tr.GetObject(objId, OpenMode.ForRead) is Entity ent && !ent.IsErased)
+                {
+                    items.Add(DescribeBatchEntity(ent, tr));
+                }
+            }
+            tr.Commit();
+
+            return new
+            {
+                success = true,
+                count = items.Count,
+                items
+            };
+        }, timeoutMs: 180000);
+    }
+
+    public Task<object> QueryBatchObjectsAsync(JsonElement body)
+    {
+        string layerFilter = CadHelpers.GetString(body, "layer").Trim();
+        string typeFilter = CadHelpers.GetString(body, "entityType", "ALL").Trim().ToUpperInvariant();
+        string blockFilter = CadHelpers.GetString(body, "blockName").Trim();
+        int maxResults = CadHelpers.Clamp(CadHelpers.GetInt(body, "maxResults", 500), 10, 2000);
+
+        return _runtime.InvokeOnCadThreadAsync<object>(doc =>
+        {
+            var db = doc.Database;
+            var items = new List<object>();
+            int totalMatched = 0;
+
+            using var tr = db.TransactionManager.StartTransaction();
+            var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+            var ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForRead);
+
+            foreach (ObjectId entId in ms)
+            {
+                if (tr.GetObject(entId, OpenMode.ForRead) is not Entity ent || ent.IsErased)
+                    continue;
+
+                if (!string.IsNullOrEmpty(layerFilter) && !CadHelpers.MatchesWildcard(ent.Layer, layerFilter))
+                    continue;
+
+                if (!MatchesBatchEntityType(ent, typeFilter))
+                    continue;
+
+                if (!string.IsNullOrEmpty(blockFilter))
+                {
+                    if (ent is not BlockReference br)
+                        continue;
+                    var effective = CadHelpers.GetEffectiveBlockName(br, tr, out _);
+                    if (!CadHelpers.MatchesWildcard(effective, blockFilter))
+                        continue;
+                }
+
+                totalMatched++;
+                if (items.Count < maxResults)
+                {
+                    items.Add(DescribeBatchEntity(ent, tr));
+                }
+            }
+
+            tr.Commit();
+            return new
+            {
+                success = true,
+                count = items.Count,
+                totalMatched,
+                truncated = totalMatched > items.Count,
+                items
+            };
+        });
+    }
+
+    private static bool MatchesBatchEntityType(Entity ent, string typeFilter)
+    {
+        if (string.IsNullOrEmpty(typeFilter) || typeFilter == "ALL") return true;
+        return typeFilter switch
+        {
+            "POLYLINE" => ent is Polyline or Polyline2d or Polyline3d,
+            "LINE" => ent is Line,
+            "CIRCLE" => ent is Circle,
+            "ARC" => ent is Arc,
+            "BLOCK" => ent is BlockReference,
+            "TEXT" => ent is DBText or MText,
+            "HATCH" => ent is Hatch,
+            "DIMENSION" => ent is Dimension,
+            "MLEADER" => ent is MLeader,
+            "SPLINE" => ent is Spline,
+            _ => string.Equals(ent.GetType().Name, typeFilter, StringComparison.OrdinalIgnoreCase)
+        };
     }
 
     public Task<object> CreatePointsAsync(JsonElement body)

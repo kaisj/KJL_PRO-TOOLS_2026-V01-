@@ -661,11 +661,24 @@ export const CADService = {
   async batchProcessObjects(payload: {
     handles: string[];
     layer?: string;
+    newLayerColor?: string;
     color?: string;
     linetype?: string;
     lineweight?: string;
+    linetypeScale?: number;
   }) {
     return requestAPI("batch_process_objects", payload, 120000);
+  },
+  async selectBatchObjects() {
+    return requestAPI("select_batch_objects", {}, 185000);
+  },
+  async queryBatchObjects(payload: {
+    layer?: string;
+    entityType?: string;
+    blockName?: string;
+    maxResults?: number;
+  }) {
+    return requestAPI("query_batch_objects", payload, 60000);
   },
   async createImplantationTable(payload: {
     polylineHandle?: string;

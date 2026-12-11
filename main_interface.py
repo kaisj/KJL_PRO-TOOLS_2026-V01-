@@ -1203,6 +1203,29 @@ def api_batch_process_objects():
     ))
 
 
+@app.route('/api/select_batch_objects', methods=['POST'])
+def api_select_batch_objects():
+    """Récupère les objets sélectionnés dans le viewport AutoCAD pour le Batch Processing."""
+    return jsonify(cad_proxy(
+        "cad/select_batch_objects",
+        {},
+        timeout=185.0,
+        error_prefix="Sélection AutoCAD impossible",
+    ))
+
+
+@app.route('/api/query_batch_objects', methods=['POST'])
+def api_query_batch_objects():
+    """Filtre les entités du dessin actif (calque, type, bloc) pour le Batch Processing."""
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/query_batch_objects",
+        req_data,
+        timeout=60.0,
+        error_prefix="Lecture des entités AutoCAD impossible",
+    ))
+
+
 @app.route('/api/import_excel', methods=['POST'])
 def api_import_excel():
     """Importe des données depuis Excel/CSV ou JSON vers AutoCAD."""
