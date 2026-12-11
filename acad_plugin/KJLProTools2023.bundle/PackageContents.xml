@@ -17,10 +17,6 @@
                     ModuleName="./Contents/KJLProToolsBridge.dll"
                     AppType=".Net"
                     AppDescription="Serveur HTTP local in-process pour Civil 3D 2023 / AutoCAD 2021-2024"
-                    LoadOnAutoCADStartup="True">
-      <Commands GroupName="KJLPROTOOLS">
-        <Command Local="KJLBRIDGE" Global="KJLBRIDGE" />
-      </Commands>
-    </ComponentEntry>
+                    LoadOnAutoCADStartup="True" />
   </Components>
 </ApplicationPackage>

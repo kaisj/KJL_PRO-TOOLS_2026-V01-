@@ -17,10 +17,6 @@
                     ModuleName="./Contents/KJLProToolsBridge.dll"
                     AppType=".Net"
                     AppDescription="Serveur HTTP local in-process pour AutoCAD 2015 / Structural Detailing 2015"
-                    LoadOnAutoCADStartup="True">
-      <Commands GroupName="KJLPROTOOLS">
-        <Command Local="KJLBRIDGE" Global="KJLBRIDGE" />
-      </Commands>
-    </ComponentEntry>
+                    LoadOnAutoCADStartup="True" />
   </Components>
 </ApplicationPackage>
