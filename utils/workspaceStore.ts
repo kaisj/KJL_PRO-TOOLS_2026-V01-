@@ -72,6 +72,11 @@ class WorkspaceManager {
   private subscribers = new Set<(state: WorkspaceStoreState) => void>();
   private autoSaveTimer: ReturnType<typeof setTimeout> | null = null;
   private activeLoadKey = '';
+  private selectedBlocksInfo: { names: string[]; activeBlock: string | null; file: string } = {
+    names: [],
+    activeBlock: null,
+    file: '',
+  };
 
   public subscribe(cb: (state: WorkspaceStoreState) => void): () => void {
     this.subscribers.add(cb);
@@ -92,6 +97,27 @@ class WorkspaceManager {
 
   public getSection<K extends keyof WorkspaceSections>(key: K): WorkspaceSections[K] | undefined {
     return this.sections[key];
+  }
+
+  public setSelectedBlocks(names: string[], activeBlock: string | null, file: string = '') {
+    this.selectedBlocksInfo = {
+      names: Array.from(new Set(names.filter(Boolean))),
+      activeBlock: activeBlock || null,
+      file: file || '',
+    };
+    window.dispatchEvent(
+      new CustomEvent('kjl-block-selection-sync', {
+        detail: { ...this.selectedBlocksInfo },
+      })
+    );
+  }
+
+  public getSelectedBlocks() {
+    return {
+      names: [...this.selectedBlocksInfo.names],
+      activeBlock: this.selectedBlocksInfo.activeBlock,
+      file: this.selectedBlocksInfo.file,
+    };
   }
 
   private hasAnyData(): boolean {

@@ -1205,129 +1205,290 @@ def api_batch_process_objects():
 
 @app.route('/api/import_excel', methods=['POST'])
 def api_import_excel():
-    """Importe des données depuis Excel/CSV vers AutoCAD."""
+    """Importe des données depuis Excel/CSV ou JSON vers AutoCAD."""
+    import csv
+    import io
+    import openpyxl
+
     try:
-        if 'file' not in request.files:
-            return api_error("Aucun fichier fourni", 400)
-        
-        file = request.files['file']
-        data = request.form.get('data', '{}')
-        
-        # Parser les données JSON
-        import json
-        import_data = json.loads(data) if data else {}
-        
-        # Traiter l'import selon le type de données
+        json_body = request.get_json(silent=True)
+        uploaded_file = request.files.get('file') if request.files else None
+        raw_data = None
+        if isinstance(json_body, dict):
+            raw_data = json_body.get('data', json_body)
+        else:
+            raw_data = request.form.get('data')
+
+        if isinstance(raw_data, str):
+            import_data = json.loads(raw_data) if raw_data.strip() else {}
+        elif isinstance(raw_data, dict):
+            import_data = raw_data
+        else:
+            import_data = {}
+
+        if not isinstance(import_data, dict):
+            return api_error("Format de données JSON invalide.", 400)
+
+        has_manual_items = any(
+            bool(import_data.get(k))
+            for k in ('coordinates', 'layers', 'blocks', 'texts')
+        )
+
+        # Si un fichier Excel/CSV est fourni sans payload pré-parsé, parser automatiquement
+        if uploaded_file and uploaded_file.filename and not has_manual_items:
+            filename_lower = uploaded_file.filename.lower()
+            parsed_rows = []
+            if filename_lower.endswith('.csv'):
+                raw_bytes = uploaded_file.read()
+                text_stream = io.StringIO(raw_bytes.decode('utf-8-sig', errors='replace'))
+                reader = csv.DictReader(text_stream)
+                for row in reader:
+                    parsed_rows.append({str(k).strip().lower(): v for k, v in row.items() if k is not None})
+            else:
+                wb = openpyxl.load_workbook(uploaded_file, data_only=True)
+                ws = wb.active
+                rows_iter = list(ws.iter_rows(values_only=True))
+                if rows_iter:
+                    headers = [str(h).strip().lower() if h is not None else f"col_{i}" for i, h in enumerate(rows_iter[0])]
+                    for r in rows_iter[1:]:
+                        if all(v is None or str(v).strip() == '' for v in r):
+                            continue
+                        parsed_rows.append({headers[i]: r[i] for i in range(min(len(headers), len(r)))})
+
+            coords_auto = []
+            blocks_auto = []
+            texts_auto = []
+            layers_auto = []
+            for r in parsed_rows:
+                def _num(keys, default=0.0):
+                    for k in keys:
+                        val = r.get(k)
+                        if val is not None and str(val).strip() != '':
+                            try:
+                                return float(str(val).replace(',', '.'))
+                            except ValueError:
+                                pass
+                    return default
+
+                layer_val = str(r.get('layer') or r.get('calque') or '0').strip() or '0'
+                color_val = str(r.get('color') or r.get('couleur') or '7').strip() or '7'
+                block_name = str(r.get('bloc') or r.get('block') or r.get('blockname') or '').strip()
+                text_val = str(r.get('texte') or r.get('text') or '').strip()
+                has_xy = any(k in r and r.get(k) not in (None, '') for k in ('x', 'y'))
+
+                if block_name and has_xy:
+                    blocks_auto.append({
+                        'name': block_name,
+                        'x': _num(('x',)),
+                        'y': _num(('y',)),
+                        'z': _num(('z',)),
+                        'layer': layer_val,
+                        'color': color_val,
+                        'rotation': _num(('rotation', 'rot', 'angle')),
+                        'scale': _num(('scale', 'echelle', 'échelle'), 1.0),
+                    })
+                elif text_val and has_xy:
+                    texts_auto.append({
+                        'text': text_val,
+                        'x': _num(('x',)),
+                        'y': _num(('y',)),
+                        'z': _num(('z',)),
+                        'layer': layer_val,
+                        'height': _num(('height', 'hauteur'), 2.5),
+                        'color': color_val,
+                    })
+                elif has_xy:
+                    coords_auto.append({
+                        'x': _num(('x',)),
+                        'y': _num(('y',)),
+                        'z': _num(('z',)),
+                        'layer': layer_val,
+                        'color': color_val,
+                    })
+                elif r.get('calque') or r.get('layer') or r.get('name'):
+                    layers_auto.append({
+                        'name': str(r.get('calque') or r.get('layer') or r.get('name')).strip(),
+                        'color': color_val,
+                        'linetype': str(r.get('linetype') or 'CONTINUOUS').strip(),
+                        'visible': True,
+                    })
+
+            if coords_auto:
+                import_data['coordinates'] = coords_auto
+            if blocks_auto:
+                import_data['blocks'] = blocks_auto
+            if texts_auto:
+                import_data['texts'] = texts_auto
+            if layers_auto:
+                import_data['layers'] = layers_auto
+
+        if not any(bool(import_data.get(k)) for k in ('coordinates', 'layers', 'blocks', 'texts')):
+            return api_error("Aucune donnée valide à importer (coordinates, layers, blocks ou texts).", 400)
+
         results = {
             'success': True,
             'imported': 0,
-            'details': {}
+            'details': {},
         }
-        
-        # Import des coordonnées
-        if 'coordinates' in import_data and import_data['coordinates']:
-            coords = import_data['coordinates']
-            # Créer les points dans AutoCAD
-            cad_result = cad_proxy("cad/create_points", {"coordinates": coords}, timeout=60.0)
-            results['imported'] += len(coords)
-            results['details']['coordinates'] = cad_result
-        
-        # Import des calques
-        if 'layers' in import_data and import_data['layers']:
+
+        if import_data.get('layers'):
             layers = import_data['layers']
-            # Appliquer les calques
-            cad_result = cad_proxy("cad/apply_layers", {"layers": layers}, timeout=60.0)
-            results['imported'] += len(layers)
+            cad_result = cad_proxy(
+                "cad/apply_layers",
+                {"layers": layers},
+                timeout=60.0,
+                error_prefix="Application des calques AutoCAD impossible",
+            )
             results['details']['layers'] = cad_result
-        
-        # Import des blocs
-        if 'blocks' in import_data and import_data['blocks']:
+
+        if import_data.get('coordinates'):
+            coords = import_data['coordinates']
+            cad_result = cad_proxy(
+                "cad/create_points",
+                {"coordinates": coords},
+                timeout=60.0,
+                error_prefix="Création des points AutoCAD impossible",
+            )
+            results['imported'] += int(cad_result.get('created', len(coords)) if isinstance(cad_result, dict) else len(coords))
+            results['details']['coordinates'] = cad_result
+
+        if import_data.get('blocks'):
             blocks = import_data['blocks']
-            # Insérer les blocs
-            for block in blocks:
-                cad_result = cad_proxy("cad/insert_cad_block", block, timeout=30.0)
-            results['imported'] += len(blocks)
-            results['details']['blocks'] = "Blocks imported"
-        
-        # Import des textes
-        if 'texts' in import_data and import_data['texts']:
+            cad_result = cad_proxy(
+                "cad/insert_block_items",
+                {"blocks": blocks},
+                timeout=60.0,
+                error_prefix="Insertion des blocs AutoCAD impossible",
+            )
+            results['imported'] += int(cad_result.get('created', len(blocks)) if isinstance(cad_result, dict) else len(blocks))
+            results['details']['blocks'] = cad_result
+
+        if import_data.get('texts'):
             texts = import_data['texts']
-            # Créer les textes
-            for text in texts:
-                cad_result = cad_proxy("cad/create_text", text, timeout=30.0)
-            results['imported'] += len(texts)
-            results['details']['texts'] = "Texts imported"
-        
+            cad_result = cad_proxy(
+                "cad/create_texts",
+                {"texts": texts},
+                timeout=60.0,
+                error_prefix="Création des textes AutoCAD impossible",
+            )
+            results['imported'] += int(cad_result.get('created', len(texts)) if isinstance(cad_result, dict) else len(texts))
+            results['details']['texts'] = cad_result
+
         return jsonify(results)
+    except CADPluginError as e:
+        return api_error(str(e), e.status_code)
     except Exception as e:
         return api_error(f"Erreur d'import Excel : {str(e)}", 500)
 
 
 @app.route('/api/export_excel', methods=['POST'])
 def api_export_excel():
-    """Exporte des données AutoCAD vers Excel/CSV."""
+    """Exporte des données AutoCAD vers Excel (.xlsx) ou CSV."""
+    import csv
+    import io
+    import openpyxl
+
     try:
-        req_data = request.json or {}
-        export_type = req_data.get('type', 'all')
-        format_type = req_data.get('format', 'xlsx')
-        include_handles = req_data.get('includeHandles', True)
-        
-        # Récupérer les données AutoCAD
+        req_data = request.get_json(silent=True) or {}
+        export_type = str(req_data.get('type', 'all') or 'all').strip().lower()
+        format_type = str(req_data.get('format', 'xlsx') or 'xlsx').strip().lower()
+        if format_type not in ('xlsx', 'csv'):
+            format_type = 'xlsx'
+
         cad_data = {}
-        
-        if export_type in ['all', 'layers']:
-            layers = cad_proxy("cad/fetch_layers", {}, timeout=30.0)
-            cad_data['layers'] = layers
-        
-        if export_type in ['all', 'blocks']:
-            blocks = cad_proxy("cad/scan_blocks", {}, timeout=60.0)
-            cad_data['blocks'] = blocks
-        
-        if export_type in ['all', 'coordinates']:
-            # Récupérer les coordonnées des polylignes
-            polylines = cad_proxy("cad/get_polylines", {}, timeout=60.0)
-            cad_data['coordinates'] = polylines
-        
-        # Générer le fichier Excel/CSV
-        import pandas as pd
-        import io
-        
+
+        if export_type in ('all', 'layers'):
+            cad_data['layers'] = cad_proxy(
+                "cad/fetch_layers",
+                {},
+                timeout=30.0,
+                error_prefix="Lecture des calques impossible",
+            )
+
+        if export_type in ('all', 'blocks'):
+            cad_data['blocks'] = cad_proxy(
+                "cad/scan_blocks",
+                {},
+                timeout=60.0,
+                error_prefix="Scan des blocs impossible",
+            )
+
+        if export_type in ('all', 'coordinates'):
+            cad_data['coordinates'] = cad_proxy(
+                "cad/get_polylines",
+                {},
+                timeout=60.0,
+                error_prefix="Lecture des polylignes impossible",
+            )
+
         output = io.BytesIO()
-        
+
         if format_type == 'xlsx':
-            with pd.ExcelWriter(output, engine='xlsxwriter') as writer:
-                for key, data in cad_data.items():
-                    if isinstance(data, list):
-                        df = pd.DataFrame(data)
-                        df.to_excel(writer, sheet_name=key, index=False)
-                    elif isinstance(data, dict):
-                        df = pd.DataFrame([data])
-                        df.to_excel(writer, sheet_name=key, index=False)
-        else:  # CSV
-            # Pour CSV, on combine toutes les données
-            all_data = []
-            for key, data in cad_data.items():
-                if isinstance(data, list):
-                    for item in data:
-                        item['type'] = key
-                        all_data.append(item)
-                elif isinstance(data, dict):
-                    data['type'] = key
-                    all_data.append(data)
-            
-            df = pd.DataFrame(all_data)
-            df.to_csv(output, index=False)
-        
+            wb = openpyxl.Workbook()
+            first_sheet = True
+            for key, raw_items in cad_data.items():
+                rows = raw_items if isinstance(raw_items, list) else ([raw_items] if isinstance(raw_items, dict) else [])
+                ws = wb.active if first_sheet else wb.create_sheet(title=key[:31])
+                if first_sheet:
+                    ws.title = key[:31]
+                    first_sheet = False
+
+                dict_rows = [r for r in rows if isinstance(r, dict)]
+                if dict_rows:
+                    headers = list(dict_rows[0].keys())
+                    for row_obj in dict_rows[1:]:
+                        for h in row_obj.keys():
+                            if h not in headers:
+                                headers.append(h)
+                    ws.append(headers)
+                    for row_obj in dict_rows:
+                        ws.append([
+                            json.dumps(row_obj.get(h), ensure_ascii=False)
+                            if isinstance(row_obj.get(h), (list, dict))
+                            else row_obj.get(h, '')
+                            for h in headers
+                        ])
+                else:
+                    ws.append(['value'])
+                    for item in rows:
+                        ws.append([str(item)])
+
+            wb.save(output)
+            mimetype = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        else:
+            all_rows = []
+            headers = ['type']
+            for key, raw_items in cad_data.items():
+                rows = raw_items if isinstance(raw_items, list) else ([raw_items] if isinstance(raw_items, dict) else [])
+                for item in rows:
+                    if isinstance(item, dict):
+                        row_copy = dict(item)
+                        row_copy['type'] = key
+                        for h in row_copy.keys():
+                            if h not in headers:
+                                headers.append(h)
+                        all_rows.append(row_copy)
+
+            text_out = io.StringIO()
+            writer = csv.DictWriter(text_out, fieldnames=headers, extrasaction='ignore')
+            writer.writeheader()
+            for r in all_rows:
+                writer.writerow({
+                    k: (json.dumps(v, ensure_ascii=False) if isinstance(v, (list, dict)) else v)
+                    for k, v in r.items()
+                })
+            output.write(text_out.getvalue().encode('utf-8-sig'))
+            mimetype = 'text/csv; charset=utf-8'
+
         output.seek(0)
-        
-        # Retourner le fichier
-        from flask import send_file
         return send_file(
             output,
-            mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' if format_type == 'xlsx' else 'text/csv',
+            mimetype=mimetype,
             as_attachment=True,
-            download_name=f'autocad_export_{export_type}.{format_type}'
+            download_name=f'autocad_export_{export_type}.{format_type}',
         )
+    except CADPluginError as e:
+        return api_error(str(e), e.status_code)
     except Exception as e:
         return api_error(f"Erreur d'export Excel : {str(e)}", 500)
 

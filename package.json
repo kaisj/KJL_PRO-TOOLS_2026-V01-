@@ -6,6 +6,7 @@
     "scripts":  {
                     "dev":  "node dev.js",
                     "build":  "vite build",
+                    "lint":  "tsc --noEmit",
                     "preview":  "vite preview",
                     "deploy:plugin":  "powershell -NoProfile -ExecutionPolicy Bypass -File \"./acad_plugin/install_bundle.ps1\"",
                     "smoke":  "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/smoke-check.ps1",

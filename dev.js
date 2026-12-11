@@ -49,17 +49,20 @@ function cleanupPort5000() {
 
 function hasPythonDeps() {
   try {
-    execSync(`${pythonCmd} -c "from flask import Flask; from flask_cors import CORS; from waitress import serve"`, {
-      env: pythonEnv,
-      stdio: 'ignore',
-    });
+    execSync(
+      `${pythonCmd} -c "import flask, flask_cors, waitress, openpyxl, pypdf, docx, PIL"`,
+      {
+        env: pythonEnv,
+        stdio: 'ignore',
+      }
+    );
     return true;
   } catch {
     return false;
   }
 }
 
-function waitForPort(port, host = '127.0.0.1', timeoutMs = 3500) {
+function waitForPort(port, host = '127.0.0.1', timeoutMs = 15000) {
   return new Promise((resolve) => {
     const start = Date.now();
     const check = () => {
@@ -140,33 +143,42 @@ function launchVite() {
 }
 
 function installDepsAndLaunchFlask() {
-  console.log('[Flask] Python dependencies missing. Installing asynchronously...');
-  const linuxInstallCmd = [
-    `rm -rf "${pydepsDir}";`,
-    'if python3 -m pip --version >/dev/null 2>&1; then',
-    `  python3 -m pip install --no-cache-dir --target="${pydepsDir}" -r requirements.txt;`,
-    'elif command -v pip3 >/dev/null 2>&1; then',
-    `  pip3 install --no-cache-dir --target="${pydepsDir}" -r requirements.txt || pip3 install --break-system-packages -r requirements.txt;`,
-    'else',
-    '  python3 -c "import urllib.request; urllib.request.urlretrieve(\'https://bootstrap.pypa.io/pip/pip.pyz\', \'/tmp/pip.pyz\')"',
-    `  && python3 /tmp/pip.pyz install --no-cache-dir --target="${pydepsDir}" -r requirements.txt`,
-    '  && rm -f /tmp/pip.pyz;',
-    'fi',
-  ].join(' ');
-  const installer = isWin
-    ? spawn(pythonCmd, ['-m', 'pip', 'install', '-r', 'requirements.txt'], { stdio: 'inherit' })
-    : spawn(linuxInstallCmd, { shell: true, stdio: 'inherit' });
-  installer.on('close', (code) => {
-    if (code === 0) {
-      if (!isWin && fs.existsSync(pydepsDir)) {
-        pythonEnv.PYTHONPATH = pythonEnv.PYTHONPATH
-          ? `${pydepsDir}:${pythonEnv.PYTHONPATH}`
-          : pydepsDir;
+  return new Promise((resolve) => {
+    console.log('[Flask] Python dependencies missing. Installing...');
+    const linuxInstallCmd = [
+      `rm -rf "${pydepsDir}";`,
+      'if python3 -m pip --version >/dev/null 2>&1; then',
+      `  python3 -m pip install --no-cache-dir --target="${pydepsDir}" -r requirements.txt;`,
+      'elif command -v pip3 >/dev/null 2>&1; then',
+      `  pip3 install --no-cache-dir --target="${pydepsDir}" -r requirements.txt || pip3 install --break-system-packages -r requirements.txt;`,
+      'else',
+      '  python3 -c "import urllib.request; urllib.request.urlretrieve(\'https://bootstrap.pypa.io/pip/pip.pyz\', \'/tmp/pip.pyz\')"',
+      `  && python3 /tmp/pip.pyz install --no-cache-dir --target="${pydepsDir}" -r requirements.txt`,
+      '  && rm -f /tmp/pip.pyz;',
+      'fi',
+    ].join(' ');
+    const installer = isWin
+      ? spawn(pythonCmd, ['-m', 'pip', 'install', '-r', 'requirements.txt'], { stdio: 'inherit' })
+      : spawn(linuxInstallCmd, { shell: true, stdio: 'inherit' });
+    installer.on('error', (err) => {
+      console.error('[Flask] Failed to run pip installer:', err);
+      resolve(false);
+    });
+    installer.on('close', async (code) => {
+      if (code === 0) {
+        if (!isWin && fs.existsSync(pydepsDir)) {
+          pythonEnv.PYTHONPATH = pythonEnv.PYTHONPATH
+            ? `${pydepsDir}:${pythonEnv.PYTHONPATH}`
+            : pydepsDir;
+        }
+        launchFlask();
+        await waitForPort(5000, '127.0.0.1', 15000);
+        resolve(true);
+      } else {
+        console.error(`[Flask] Pip install exited with code ${code}.`);
+        resolve(false);
       }
-      launchFlask();
-    } else {
-      console.error(`[Flask] Async pip install exited with code ${code}.`);
-    }
+    });
   });
 }
 
@@ -205,12 +217,12 @@ function watchPythonBackend() {
 if (hasPythonDeps()) {
   launchFlask();
   watchPythonBackend();
-  await waitForPort(5000, '127.0.0.1', 3500);
+  await waitForPort(5000, '127.0.0.1', 15000);
   launchVite();
 } else {
-  launchVite();
-  installDepsAndLaunchFlask();
+  await installDepsAndLaunchFlask();
   watchPythonBackend();
+  launchVite();
 }
 
 const cleanup = () => {

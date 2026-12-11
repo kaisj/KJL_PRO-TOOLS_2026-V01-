@@ -3586,4 +3586,215 @@ public sealed class CadDocumentOps
             };
         });
     }
+
+    public Task<object> CreatePointsAsync(JsonElement body)
+    {
+        if (!body.TryGetProperty("coordinates", out var coordsEl) || coordsEl.ValueKind != JsonValueKind.Array || coordsEl.GetArrayLength() == 0)
+            throw new ApiException(400, "Aucune coordonnée fournie.");
+
+        return _runtime.InvokeOnCadThreadAsync<object>(doc =>
+        {
+            var db = doc.Database;
+            var handles = new List<string>();
+            using var tr = db.TransactionManager.StartTransaction();
+            var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+            var ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
+
+            foreach (var item in coordsEl.EnumerateArray())
+            {
+                double x = CadHelpers.GetDouble(item, "x", 0.0);
+                double y = CadHelpers.GetDouble(item, "y", 0.0);
+                double z = CadHelpers.GetDouble(item, "z", 0.0);
+                string layerName = CadHelpers.GetString(item, "layer", "0").Trim();
+                if (string.IsNullOrEmpty(layerName)) layerName = "0";
+
+                var pt = new DBPoint(new Point3d(x, y, z))
+                {
+                    LayerId = EnsureLayer(db, tr, layerName)
+                };
+
+                if (int.TryParse(CadHelpers.GetString(item, "color").Trim(), out var aci))
+                {
+                    pt.Color = Color.FromColorIndex(ColorMethod.ByAci, (short)CadHelpers.Clamp(aci, 1, 255));
+                }
+
+                ms.AppendEntity(pt);
+                tr.AddNewlyCreatedDBObject(pt, true);
+                handles.Add(pt.Handle.ToString());
+            }
+
+            tr.Commit();
+            _runtime.RefreshSnapshot();
+            return new { success = true, created = handles.Count, handles };
+        });
+    }
+
+    public Task<object> InsertBlockItemsAsync(JsonElement body)
+    {
+        if (!body.TryGetProperty("blocks", out var blocksEl) || blocksEl.ValueKind != JsonValueKind.Array || blocksEl.GetArrayLength() == 0)
+            throw new ApiException(400, "Aucun bloc fourni.");
+
+        return _runtime.InvokeOnCadThreadAsync<object>(doc =>
+        {
+            var db = doc.Database;
+            var handles = new List<string>();
+            var errors = new List<string>();
+            using var tr = db.TransactionManager.StartTransaction();
+            var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+            var ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
+
+            foreach (var item in blocksEl.EnumerateArray())
+            {
+                string blockName = CadHelpers.GetString(item, "name").Trim();
+                if (string.IsNullOrEmpty(blockName))
+                {
+                    errors.Add("Nom de bloc manquant.");
+                    continue;
+                }
+                if (!bt.Has(blockName))
+                {
+                    errors.Add($"Définition de bloc introuvable : {blockName}");
+                    continue;
+                }
+
+                double x = CadHelpers.GetDouble(item, "x", 0.0);
+                double y = CadHelpers.GetDouble(item, "y", 0.0);
+                double z = CadHelpers.GetDouble(item, "z", 0.0);
+                double rot = CadHelpers.GetDouble(item, "rotation", 0.0) * Math.PI / 180.0;
+                double scale = CadHelpers.GetDouble(item, "scale", 1.0);
+                if (!CadHelpers.IsFinite(scale) || Math.Abs(scale) < 1e-6) scale = 1.0;
+
+                string layerName = CadHelpers.GetString(item, "layer", "0").Trim();
+                if (string.IsNullOrEmpty(layerName)) layerName = "0";
+
+                var blockDefId = bt[blockName];
+                var br = new BlockReference(new Point3d(x, y, z), blockDefId)
+                {
+                    ScaleFactors = new Scale3d(scale),
+                    Rotation = rot,
+                    LayerId = EnsureLayer(db, tr, layerName)
+                };
+
+                if (int.TryParse(CadHelpers.GetString(item, "color").Trim(), out var aci))
+                {
+                    br.Color = Color.FromColorIndex(ColorMethod.ByAci, (short)CadHelpers.Clamp(aci, 1, 255));
+                }
+
+                ms.AppendEntity(br);
+                tr.AddNewlyCreatedDBObject(br, true);
+                CreateAttributesForBlockReference(br, blockDefId, tr, null);
+                handles.Add(br.Handle.ToString());
+            }
+
+            tr.Commit();
+            _runtime.RefreshSnapshot();
+            return new { success = handles.Count > 0 || errors.Count == 0, created = handles.Count, handles, errors };
+        });
+    }
+
+    public Task<object> CreateTextsAsync(JsonElement body)
+    {
+        if (!body.TryGetProperty("texts", out var textsEl) || textsEl.ValueKind != JsonValueKind.Array || textsEl.GetArrayLength() == 0)
+            throw new ApiException(400, "Aucun texte fourni.");
+
+        return _runtime.InvokeOnCadThreadAsync<object>(doc =>
+        {
+            var db = doc.Database;
+            var handles = new List<string>();
+            using var tr = db.TransactionManager.StartTransaction();
+            var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+            var ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
+            var tst = (TextStyleTable)tr.GetObject(db.TextStyleTableId, OpenMode.ForRead);
+
+            foreach (var item in textsEl.EnumerateArray())
+            {
+                string content = CadHelpers.GetString(item, "text", "");
+                double x = CadHelpers.GetDouble(item, "x", 0.0);
+                double y = CadHelpers.GetDouble(item, "y", 0.0);
+                double z = CadHelpers.GetDouble(item, "z", 0.0);
+                double height = CadHelpers.GetDouble(item, "height", 2.5);
+                if (!CadHelpers.IsFinite(height) || height <= 0) height = 2.5;
+                double rot = CadHelpers.GetDouble(item, "rotation", 0.0) * Math.PI / 180.0;
+                if (!CadHelpers.IsFinite(rot)) rot = 0.0;
+                string layerName = CadHelpers.GetString(item, "layer", "0").Trim();
+                if (string.IsNullOrEmpty(layerName)) layerName = "0";
+                string styleName = CadHelpers.GetString(item, "style", "").Trim();
+                string alignName = CadHelpers.GetString(item, "alignment", "Left").Trim().ToLowerInvariant();
+
+                var mt = new MText
+                {
+                    Location = new Point3d(x, y, z),
+                    Contents = content,
+                    TextHeight = height,
+                    Rotation = rot,
+                    LayerId = EnsureLayer(db, tr, layerName)
+                };
+
+                if (!string.IsNullOrEmpty(styleName) && tst.Has(styleName))
+                {
+                    mt.TextStyleId = tst[styleName];
+                }
+
+                mt.Attachment = alignName switch
+                {
+                    "center" or "topcenter" => AttachmentPoint.TopCenter,
+                    "middlecenter" or "middle" => AttachmentPoint.MiddleCenter,
+                    "middleleft" => AttachmentPoint.MiddleLeft,
+                    "bottomleft" => AttachmentPoint.BottomLeft,
+                    "right" or "topright" => AttachmentPoint.TopRight,
+                    _ => AttachmentPoint.TopLeft
+                };
+
+                if (int.TryParse(CadHelpers.GetString(item, "color").Trim(), out var aci))
+                {
+                    mt.Color = Color.FromColorIndex(ColorMethod.ByAci, (short)CadHelpers.Clamp(aci, 1, 255));
+                }
+
+                ms.AppendEntity(mt);
+                tr.AddNewlyCreatedDBObject(mt, true);
+                handles.Add(mt.Handle.ToString());
+            }
+
+            tr.Commit();
+            _runtime.RefreshSnapshot();
+            return new { success = true, created = handles.Count, handles };
+        });
+    }
+
+    public Task<object> GetPolylinesAsync()
+    {
+        return _runtime.InvokeOnCadThreadAsync<object>(doc =>
+        {
+            var db = doc.Database;
+            var rows = new List<object>();
+            using var tr = db.TransactionManager.StartTransaction();
+            var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+            var ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForRead);
+
+            foreach (ObjectId entId in ms)
+            {
+                if (tr.GetObject(entId, OpenMode.ForRead) is not Polyline pl || pl.IsErased)
+                    continue;
+                string handle = pl.Handle.ToString();
+                for (int i = 0; i < pl.NumberOfVertices; i++)
+                {
+                    var pt = pl.GetPoint3dAt(i);
+                    rows.Add(new
+                    {
+                        handle,
+                        layer = pl.Layer,
+                        vertex = i + 1,
+                        x = pt.X,
+                        y = pt.Y,
+                        z = pt.Z,
+                        closed = pl.Closed,
+                        length = pl.Length
+                    });
+                }
+            }
+
+            tr.Commit();
+            return rows;
+        });
+    }
 }

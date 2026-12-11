@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, useCallback } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { CheckCircle2, AlertTriangle, Info, X } from 'lucide-react';
 
-export type ToastType = 'success' | 'error' | 'info';
+export type ToastType = 'success' | 'error' | 'info' | 'warning';
 
 export interface ToastItem {
   id: string;
@@ -55,6 +55,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           {toasts.map((toast) => {
             const isSuccess = toast.type === 'success';
             const isError = toast.type === 'error';
+            const isWarning = toast.type === 'warning';
             
             // Define styling combinations for neon alerts
             let bgStyle = "bg-white/95 dark:bg-slate-950/90 border-l-4";
@@ -73,6 +74,11 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               textIconColor = "text-red-400";
               IconComp = AlertTriangle;
               progressClass = "bg-red-500";
+            } else if (isWarning) {
+              borderColor = "border-amber-500 shadow-amber-500/15";
+              textIconColor = "text-amber-400";
+              IconComp = AlertTriangle;
+              progressClass = "bg-amber-500";
             }
 
             return (
@@ -91,7 +97,13 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                   </div>
                   <div className="flex-1 min-w-0 pr-2">
                     <p className="text-xs font-black text-slate-900 dark:text-slate-100 uppercase tracking-widest mb-0.5">
-                      {toast.type === 'success' ? 'SYSTEM CONFIRMATION' : toast.type === 'error' ? 'SYSTEM ALERT' : 'SYSTEM INFO'}
+                      {toast.type === 'success'
+                        ? 'SYSTEM CONFIRMATION'
+                        : toast.type === 'error'
+                          ? 'SYSTEM ALERT'
+                          : toast.type === 'warning'
+                            ? 'SYSTEM WARNING'
+                            : 'SYSTEM INFO'}
                     </p>
                     <p className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 leading-normal break-words">
                       {toast.message}

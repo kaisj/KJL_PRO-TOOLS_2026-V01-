@@ -32,7 +32,7 @@ const BatchProcessor: React.FC = () => {
   const [lineweight, setLineweight] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
   const [result, setResult] = useState<BatchProcessResult | null>(null);
-  const { showToast } = useToast();
+  const { addToast } = useToast();
 
   const addHandle = () => {
     const trimmed = newHandle.trim();
@@ -46,7 +46,7 @@ const BatchProcessor: React.FC = () => {
     setHandles(handles.filter((_, i) => i !== index));
   };
 
-  const handleKeyPress = (e: React.KeyboardEvent) => {
+  const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter') {
       e.preventDefault();
       addHandle();
@@ -55,12 +55,12 @@ const BatchProcessor: React.FC = () => {
 
   const handleBatchProcess = async () => {
     if (handles.length === 0) {
-      showToast('Veuillez ajouter au moins un handle', 'warning');
+      addToast('Veuillez ajouter au moins un handle', 'warning');
       return;
     }
 
     if (!layer && !color && !linetype && !lineweight) {
-      showToast('Veuillez spécifier au moins une modification', 'warning');
+      addToast('Veuillez spécifier au moins une modification', 'warning');
       return;
     }
 
@@ -79,13 +79,13 @@ const BatchProcessor: React.FC = () => {
       setResult(response);
       
       if (response.success) {
-        showToast(`Traitement terminé : ${response.processed} objets modifiés, ${response.errorCount} erreurs`, 'success');
+        addToast(`Traitement terminé : ${response.processed} objets modifiés, ${response.errorCount} erreurs`, 'success');
       } else {
-        showToast('Erreur lors du traitement batch', 'error');
+        addToast('Erreur lors du traitement batch', 'error');
       }
-    } catch (error) {
+    } catch (error: any) {
       console.error('Batch processing error:', error);
-      showToast(`Erreur : ${error}`, 'error');
+      addToast(`Erreur : ${error?.message || error}`, 'error');
     } finally {
       setIsProcessing(false);
     }
@@ -135,7 +135,7 @@ const BatchProcessor: React.FC = () => {
               type="text"
               value={newHandle}
               onChange={(e) => setNewHandle(e.target.value)}
-              onKeyPress={handleKeyPress}
+              onKeyDown={handleKeyDown}
               placeholder="Entrez un handle (ex: 1F2A)"
               className="flex-1 px-4 py-2 border border-gray-300 dark:border-gray-600 rounded-lg bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 focus:ring-2 focus:ring-blue-500 focus:border-transparent"
             />

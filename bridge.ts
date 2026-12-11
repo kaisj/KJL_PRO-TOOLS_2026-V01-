@@ -835,12 +835,55 @@ export const CADService = {
     z?: number;
     layer?: string;
     height?: number;
+    rotation?: number;
+    style?: string;
+    alignment?: string;
     color?: string;
   }) {
     return requestAPI("import_excel", {
       file: null,
       data: JSON.stringify({ texts: [textData] })
     }, 120000);
+  },
+  async importExcelData(payload: {
+    layers?: Array<{
+      name: string;
+      color?: string;
+      linetype?: string;
+      lineweight?: string;
+      visible?: boolean;
+      isFrozen?: boolean;
+      isLocked?: boolean;
+      isPlottable?: boolean;
+    }>;
+    coordinates?: Array<{ x: number; y: number; z?: number; layer?: string; color?: string }>;
+    blocks?: Array<{
+      name: string;
+      x: number;
+      y: number;
+      z?: number;
+      layer?: string;
+      color?: string;
+      rotation?: number;
+      scale?: number;
+    }>;
+    texts?: Array<{
+      text: string;
+      x: number;
+      y: number;
+      z?: number;
+      layer?: string;
+      height?: number;
+      rotation?: number;
+      style?: string;
+      alignment?: string;
+      color?: string;
+    }>;
+  }) {
+    return requestAPI("import_excel", { data: payload }, 180000);
+  },
+  async exportExcelData(type: 'all' | 'layers' | 'blocks' | 'coordinates', format: 'xlsx' | 'csv') {
+    return requestFileAPI("export_excel", { type, format }, 120000);
   },
 
   // Block Management

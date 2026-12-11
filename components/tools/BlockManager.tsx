@@ -523,6 +523,10 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     setCurrentPage(0);
   }, [activeFile, searchQuery, viewMode]);
 
+  useEffect(() => {
+    workspaceStore.setSelectedBlocks(selectedBlockNames, activeBlockName, activeFile);
+  }, [selectedBlockNames, activeBlockName, activeFile]);
+
   const toggleSelect = (name: string) => {
     setSelectedBlockNames(prev => prev.includes(name) ? prev.filter(n => n !== name) : [...prev, name]);
   };

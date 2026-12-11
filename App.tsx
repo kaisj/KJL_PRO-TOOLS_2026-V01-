@@ -465,7 +465,11 @@ function App() {
                   <BatchProcessor />
                 </div>
                 <div className={activeTool === 'excel' ? "" : "hidden"}>
-                  <ExcelInteractiveProcessor />
+                  <ExcelInteractiveProcessor
+                    activeFile={effectiveActiveFile}
+                    isConnected={isConnected}
+                    isActive={activeTool === 'excel'}
+                  />
                 </div>
                 <div className={activeTool === 'colorizer' ? "" : "hidden"}>
                   <BlockColorizer activeFile={effectiveActiveFile} isConnected={isConnected} />
