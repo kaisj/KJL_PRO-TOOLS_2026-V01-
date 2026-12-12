@@ -20,10 +20,20 @@ export interface WorkflowPromptPreview {
   recognizedCount: number;
 }
 
+export interface PromptMappingRule {
+  id: string;
+  keywords: string; // comma/space separated
+  intent: 'source_select' | 'source_query' | 'source_scan_blocks' | 'source_layers' | 'filter' | 'condition' | 'pause' | 'transform' | 'cleanup' | 'purge_blocks' | 'replace_blocks' | 'cad_command' | 'zoom' | 'export' | 'summary' | 'cad_table' | 'takeoff';
+  nodeType?: string;
+  configJson?: string;
+  enabled?: boolean;
+}
+
 export interface BuildWorkflowFromPromptOptions {
   prompt: string;
   addValidationBeforeDestructive?: boolean;
   currentWorkflow?: WorkflowDefinition | null;
+  customMappings?: PromptMappingRule[];
 }
 
 type IntentKind =
@@ -181,10 +191,10 @@ function scoreIntent(segmentRaw: string, prev?: IntentMatch): IntentMatch[] {
 
   // Outputs
   if (hasAny(s, ['zoom'])) add('zoom', 80, 'Zoom AutoCAD');
-  if (hasAny(s, ['export excel', 'vers excel', 'excel', 'csv', 'export coordonnees', 'export coordonn?es'])) {
+  if (hasAny(s, ['export excel', 'vers excel', 'excel', 'csv', 'export coordonnees', 'export coordonn?es', 'exporter coordonnees', 'exporter coordonn?es'])) {
     add('export', 96, 'Export Excel/CSV', {
       format: s.includes('csv') ? 'csv' : 'xlsx',
-      exportProfile: hasAny(s, ['coordonne', 'coordonn?e', 'x y', 'xyz']) ? 'coordinates' : 'auto',
+      exportProfile: hasAny(s, ['coordonne', 'coordonn?e', 'coordonnees', 'coordonn?es', 'x y', 'xyz', 'point', 'points']) ? 'coordinates' : 'auto',
     });
   }
   if (hasAny(s, ['tableau autocad', 'table autocad', 'cad table'])) add('cad_table', 82, 'Tableau AutoCAD');
@@ -204,7 +214,27 @@ function scoreIntent(segmentRaw: string, prev?: IntentMatch): IntentMatch[] {
   return matches.sort((a, b) => b.score - a.score);
 }
 
-function pickBestIntent(segment: string, prev?: IntentMatch): IntentMatch | null {
+function matchCustomMappings(segment: string, mappings?: PromptMappingRule[]): IntentMatch | null {
+  if (!mappings || mappings.length === 0) return null;
+  const s = normalizeText(segment);
+  for (const m of mappings) {
+    if (m.enabled === false) continue;
+    const keys = normalizeText(m.keywords || '').split(/[|,;]+/).map(x=>x.trim()).filter(Boolean);
+    if (keys.length === 0) continue;
+    const hit = keys.some(k => s.includes(k));
+    if (!hit) continue;
+    let extra: Record<string, any> = {};
+    if (m.configJson && m.configJson.trim()) {
+      try { const parsed = JSON.parse(m.configJson); if (parsed && typeof parsed === 'object') extra = parsed; } catch {}
+    }
+    return { kind: m.intent, score: 1000, params: extra, label: `Mapping: ${m.intent}` };
+  }
+  return null;
+}
+
+function pickBestIntent(segment: string, prev?: IntentMatch, mappings?: PromptMappingRule[]): IntentMatch | null {
+  const mapped = matchCustomMappings(segment, mappings);
+  if (mapped) return mapped;
   const candidates = scoreIntent(segment, prev);
   if (candidates.length === 0) return null;
   // prefer non-source when previous exists and segment is clearly a refinement
@@ -367,7 +397,7 @@ export function buildWorkflowFromPrompt(options: BuildWorkflowFromPromptOptions)
   }
 
   for (const segment of workingSegments) {
-    const best = pickBestIntent(segment, prevIntent);
+    const best = pickBestIntent(segment, prevIntent, options.customMappings);
     if (!best) {
       chips.push({ label: `Non reconnu: ${segment}`, status: 'unknown', detail: segment });
       warnings.push(`?tape non reconnue: "${segment}"`);

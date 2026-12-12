@@ -1856,19 +1856,23 @@ async function executeSingleNode(
     }
 
     case 'output_export_excel': {
-      const sourceRows =
-        input.summaryRows.length > 0
-          ? input.summaryRows
-          : input.entities.length > 0
-            ? input.entities
-            : input.blocks.length > 0
-              ? input.blocks
-              : input.layers.length > 0
-                ? input.layers
-                : input.handles.map((h) => ({ Handle: h }));
-
       const exportProfile = String(cfg.exportProfile || 'auto').trim().toLowerCase();
       const wantsCoordinates = exportProfile === 'coordinates' || /coord/i.test(String(cfg.filePrefix || ''));
+
+      const sourceRows =
+        wantsCoordinates && input.entities.length > 0
+          ? input.entities
+          : wantsCoordinates && input.handles.length > 0
+            ? input.handles.map((h) => ({ handle: h }))
+          : input.summaryRows.length > 0
+            ? input.summaryRows
+            : input.entities.length > 0
+              ? input.entities
+              : input.blocks.length > 0
+                ? input.blocks
+                : input.layers.length > 0
+                  ? input.layers
+                  : input.handles.map((h) => ({ Handle: h }));
 
       let rows: Array<Record<string, any>> = sourceRows;
       if (wantsCoordinates) {

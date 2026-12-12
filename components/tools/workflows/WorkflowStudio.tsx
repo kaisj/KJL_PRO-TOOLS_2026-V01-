@@ -149,6 +149,14 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
   const [promptPreview, setPromptPreview] = useState<WorkflowPromptPreview | null>(null);
   const [promptAddValidation, setPromptAddValidation] = useState(true);
   const [promptModeSimulation, setPromptModeSimulation] = useState(false);
+  const [showPromptMapping, setShowPromptMapping] = useState(false);
+  const [promptMappings, setPromptMappings] = useState<Array<{id:string; keywords:string; intent:string; nodeType:string; configJson:string; enabled:boolean}>>(() => {
+    try {
+      const raw = localStorage.getItem('kjl_wf_prompt_mappings_v1');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch { return []; }
+  });
   const [saveAsModal, setSaveAsModal] = useState<{
     source: WorkflowDefinition;
     name: string;
@@ -386,6 +394,11 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
     writeCachedJSON(STORAGE_KEY, nextList);
   };
 
+  const persistPromptMappings = (next: typeof promptMappings) => {
+    setPromptMappings(next);
+    try { localStorage.setItem('kjl_wf_prompt_mappings_v1', JSON.stringify(next)); } catch {}
+  };
+
   const handlePreviewPrompt = () => {
     const trimmed = promptText.trim();
     if (!trimmed) {
@@ -396,6 +409,7 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
       prompt: trimmed,
       addValidationBeforeDestructive: promptAddValidation,
       currentWorkflow: workflow,
+      customMappings: promptMappings.map(m => ({...m, enabled: m.enabled !== false})),
     });
     setPromptPreview(preview);
     if (preview.warnings.length > 0) addToast(`Aper?u g?n?r? avec ${preview.warnings.length} avertissement(s).`, 'warning');
@@ -412,6 +426,7 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
       prompt: trimmed,
       addValidationBeforeDestructive: promptAddValidation,
       currentWorkflow: workflow,
+      customMappings: promptMappings.map(m => ({...m, enabled: m.enabled !== false})),
     });
     setPromptPreview(preview);
 
@@ -1193,6 +1208,9 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
 
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-[10px] text-slate-400">Exemples:</span>
+            <button type="button" onClick={() => setShowPromptMapping(v=>!v)} className="px-2 py-1 rounded-md border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 hover:border-emerald-400 text-[10px] text-emerald-700 dark:text-emerald-300">
+              {showPromptMapping ? 'Masquer Mapping MVP' : 'Mapping MVP'}
+            </button>
             {[
               's?lectionn?, blocks "Pt", export coordonn?es vers excel',
               'scanner blocs, filtrer "Borne*", exporter excel',
@@ -1210,6 +1228,32 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
               </button>
             ))}
           </div>
+
+          {showPromptMapping && (
+            <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-white/90 dark:bg-slate-950/60 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-[11px] font-semibold text-slate-800 dark:text-slate-100">Mapping MVP (apprentissage des commandes texte)</p>
+                  <p className="text-[10px] text-slate-500">Ajoute des mots-cl?s et mappe-les vers une intention/n?ud. (Stock? localement)</p>
+                </div>
+                <button type="button" onClick={() => persistPromptMappings([...promptMappings, { id:`map_${Date.now()}`, keywords:'', intent:'filter', nodeType:'logic_filter', configJson:'', enabled:true }])} className="px-2 py-1 rounded-md border border-emerald-300 text-[10px] text-emerald-700 hover:bg-emerald-50">+ R?gle</button>
+              </div>
+              <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
+                {promptMappings.length === 0 && <p className="text-[10px] text-slate-400">Aucune r?gle personnalis?e. Ajoute par ex. mots-cl?s ?coordonn?es points? ? export.</p>}
+                {promptMappings.map((m, idx) => (
+                  <div key={m.id} className="grid grid-cols-12 gap-2 items-center">
+                    <input value={m.keywords} onChange={(e)=>{ const next=[...promptMappings]; next[idx]={...m, keywords:e.target.value}; persistPromptMappings(next); }} placeholder="mots-cl?s (ex: coordonn?es, xyz)" className="col-span-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-[10px]" />
+                    <select value={m.intent} onChange={(e)=>{ const next=[...promptMappings]; next[idx]={...m, intent:e.target.value}; persistPromptMappings(next); }} className="col-span-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-[10px]">
+                      {['source_select','source_query','source_scan_blocks','source_layers','filter','condition','pause','transform','cleanup','purge_blocks','replace_blocks','cad_command','zoom','export','summary','cad_table','takeoff'].map(v=> <option key={v} value={v}>{v}</option>)}
+                    </select>
+                    <input value={m.configJson} onChange={(e)=>{ const next=[...promptMappings]; next[idx]={...m, configJson:e.target.value}; persistPromptMappings(next); }} placeholder='config JSON (ex: {"exportProfile":"coordinates"})' className="col-span-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-[10px] font-mono" />
+                    <label className="col-span-1 text-[10px] inline-flex items-center gap-1"><input type="checkbox" checked={m.enabled !== false} onChange={(e)=>{ const next=[...promptMappings]; next[idx]={...m, enabled:e.target.checked}; persistPromptMappings(next); }} />Actif</label>
+                    <button type="button" onClick={()=>persistPromptMappings(promptMappings.filter(x=>x.id!==m.id))} className="col-span-1 text-[10px] text-rose-500 hover:underline">Suppr.</button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {promptPreview && (
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-950/50 p-2.5 space-y-2">
