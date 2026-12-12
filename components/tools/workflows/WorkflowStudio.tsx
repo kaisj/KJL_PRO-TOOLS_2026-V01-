@@ -401,29 +401,29 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
   };
 
   const PROMPT_INTENT_OPTIONS: Array<{ value: string; label: string; nodeType: string; configJson?: string }> = [
-    { value: 'source_select', label: 'Source: S?lection AutoCAD', nodeType: 'source_select_cad' },
-    { value: 'source_query', label: 'Source: Requ?te entit?s DWG', nodeType: 'source_query_entities' },
+    { value: 'source_select', label: 'Source: Sélection AutoCAD', nodeType: 'source_select_cad' },
+    { value: 'source_query', label: 'Source: Requête entités DWG', nodeType: 'source_query_entities' },
     { value: 'source_scan_blocks', label: 'Source: Scanner les blocs', nodeType: 'source_scan_blocks' },
-    { value: 'source_layers', label: 'Source: Lire calques / m?tr?', nodeType: 'source_fetch_layers' },
+    { value: 'source_layers', label: 'Source: Lire calques / Métré', nodeType: 'source_fetch_layers' },
     { value: 'filter', label: 'Logique: Filtrer contexte', nodeType: 'logic_filter' },
     { value: 'condition', label: 'Logique: Condition / branche', nodeType: 'logic_condition' },
     { value: 'pause', label: 'Logique: Validation manuelle', nodeType: 'logic_pause' },
-    { value: 'transform', label: 'Action: Transformer (copier/d?placer/miroir/effacer)', nodeType: 'action_transform_handles', configJson: '{"transformMode":"erase"}' },
+    { value: 'transform', label: 'Action: Transformer (copier/déplacer/miroir/effacer)', nodeType: 'action_transform_handles', configJson: '{"transformMode":"erase"}' },
     { value: 'cleanup', label: 'Action: Nettoyage DWG', nodeType: 'action_drawing_cleanup' },
-    { value: 'purge_blocks', label: 'Action: Purger blocs inutilis?s', nodeType: 'action_purge_blocks' },
+    { value: 'purge_blocks', label: 'Action: Purger blocs inutilisés', nodeType: 'action_purge_blocks' },
     { value: 'replace_blocks', label: 'Action: Remplacer blocs', nodeType: 'action_replace_blocks' },
     { value: 'cad_command', label: 'Action: Commande AutoCAD', nodeType: 'action_cad_command', configJson: '{"command":"_.LINE","selectionMode":"none"}' },
     { value: 'zoom', label: 'Sortie: Zoom AutoCAD', nodeType: 'output_zoom_entities' },
-    { value: 'export', label: 'Sortie: Export Excel/CSV (coordonn?es)', nodeType: 'output_export_excel', configJson: '{"exportProfile":"coordinates","format":"xlsx"}' },
+    { value: 'export', label: 'Sortie: Export Excel/CSV (coordonnées)', nodeType: 'output_export_excel', configJson: '{"exportProfile":"coordinates","format":"xlsx"}' },
     { value: 'cad_table', label: 'Sortie: Tableau AutoCAD', nodeType: 'output_cad_table' },
-    { value: 'summary', label: 'Sortie: Bilan / synth?se', nodeType: 'output_summary_report' },
-    { value: 'takeoff', label: 'Action: M?tr? & MLeaders', nodeType: 'action_sync_takeoff_mleaders' },
+    { value: 'summary', label: 'Sortie: Bilan / synthèse', nodeType: 'output_summary_report' },
+    { value: 'takeoff', label: 'Action: Métré & MLeaders', nodeType: 'action_sync_takeoff_mleaders' },
   ];
 
   const handlePreviewPrompt = () => {
     const trimmed = promptText.trim();
     if (!trimmed) {
-      addToast('Saisissez une commande de workflow ? analyser.', 'warning');
+      addToast('Saisissez une commande de workflow à analyser.', 'warning');
       return;
     }
     const preview = buildWorkflowFromPrompt({
@@ -433,8 +433,8 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
       customMappings: promptMappings.map(m => ({...m, enabled: m.enabled !== false})),
     });
     setPromptPreview(preview);
-    if (preview.warnings.length > 0) addToast(`Aper?u g?n?r? avec ${preview.warnings.length} avertissement(s).`, 'warning');
-    else addToast('Aper?u du workflow g?n?r?.', 'success');
+    if (preview.warnings.length > 0) addToast(`Aperçu généré avec ${preview.warnings.length} avertissement(s).`, 'warning');
+    else addToast('Aperçu du workflow généré.', 'success');
   };
 
   const applyGeneratedWorkflow = (mode: 'replace' | 'insert') => {
@@ -467,7 +467,7 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
     }
 
     if (promptModeSimulation) setDryRun(true);
-    addToast(mode === 'replace' ? 'Workflow g?n?r? depuis la commande.' : 'Workflow g?n?r? et ins?r? dans le graphe.', 'success');
+    addToast(mode === 'replace' ? 'Workflow généré depuis la commande.' : 'Workflow généré et inséré dans le graphe.', 'success');
   };
 
   const handleInsertSavedIntoCanvas = (snippet: WorkflowDefinition) => {
@@ -1187,13 +1187,13 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <div className="flex items-center gap-2 min-w-0">
               <Sparkles size={14} className="text-emerald-500 shrink-0" />
-              <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">Commande workflow (texte ? graphe)</p>
-              <span className="text-[11px] text-slate-400 hidden md:inline">Ex: s?lectionn?, blocks "Pt", export coordonn?es vers excel</span>
+              <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">Commande workflow (texte → graphe)</p>
+              <span className="text-[11px] text-slate-400 hidden md:inline">Ex: sélectionné, blocks "Pt", export coordonnées vers excel</span>
             </div>
             <div className="flex items-center gap-3 text-[11px] text-slate-600 dark:text-slate-300">
               <label className="inline-flex items-center gap-1.5 cursor-pointer">
                 <input type="checkbox" checked={promptAddValidation} onChange={(e) => setPromptAddValidation(e.target.checked)} />
-                Validation avant actions risqu?es
+                Validation avant actions risquées
               </label>
               <label className="inline-flex items-center gap-1.5 cursor-pointer">
                 <input type="checkbox" checked={promptModeSimulation} onChange={(e) => setPromptModeSimulation(e.target.checked)} />
@@ -1213,15 +1213,15 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
                 }
               }}
               rows={2}
-              placeholder={"Tapez une suite d'actions... ex: s?lectionn?, blocks \"Pt\", export coordonn?es vers excel"}
+              placeholder={"Tapez une suite d'actions... ex: sélectionné, blocks \"Pt\", export coordonnées vers excel"}
               className="flex-1 min-w-0 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500 resize-y"
             />
             <div className="flex flex-col gap-2 shrink-0">
-              <button type="button" onClick={handlePreviewPrompt} className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-emerald-500 text-xs font-medium text-slate-700 dark:text-slate-200">Aper?u</button>
+              <button type="button" onClick={handlePreviewPrompt} className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-emerald-500 text-xs font-medium text-slate-700 dark:text-slate-200">Aperçu</button>
               <div className="flex gap-2">
-                <button type="button" onClick={() => applyGeneratedWorkflow('insert')} className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-emerald-500 text-xs font-medium text-slate-700 dark:text-slate-200">Ins?rer</button>
+                <button type="button" onClick={() => applyGeneratedWorkflow('insert')} className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-emerald-500 text-xs font-medium text-slate-700 dark:text-slate-200">Insérer</button>
                 <button type="button" onClick={() => applyGeneratedWorkflow('replace')} className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5">
-                  <CornerDownLeft size={13} /> G?n?rer
+                  <CornerDownLeft size={13} /> Générer
                 </button>
               </div>
             </div>
@@ -1233,10 +1233,10 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
               {showPromptMapping ? 'Masquer Mapping MVP' : 'Mapping MVP'}
             </button>
             {[
-              's?lectionn?, blocks "Pt", export coordonn?es vers excel',
+              'sélectionné, blocks "Pt", export coordonnées vers excel',
               'scanner blocs, filtrer "Borne*", exporter excel',
-              's?lectionn?, effacer',
-              'requ?te entit?s calque 0, modifier propri?t?s calque KJL_STANDARD, zoom',
+              'sélectionné, effacer',
+              'requête entités calque 0, modifier propriétés calque KJL_STANDARD, zoom',
             ].map((ex) => (
               <button
                 key={ex}
@@ -1245,7 +1245,7 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
                 className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-950/50 hover:border-emerald-400 text-[10px] text-slate-600 dark:text-slate-300"
                 title={ex}
               >
-                {ex.length > 52 ? ex.slice(0, 52) + '?' : ex}
+                {ex.length > 52 ? ex.slice(0, 52) + '…' : ex}
               </button>
             ))}
           </div>
@@ -1255,15 +1255,15 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div>
                   <p className="text-[11px] font-semibold text-slate-800 dark:text-slate-100">Mapping MVP (apprentissage des commandes texte)</p>
-                  <p className="text-[10px] text-slate-500">Clique un chip <span className="text-rose-500 font-medium">Non reconnu</span> puis assigne-lui une action. Les r?gles sont stock?es localement (MVP).</p>
+                  <p className="text-[10px] text-slate-500">Clique un chip <span className="text-rose-500 font-medium">Non reconnu</span> puis assigne-lui une action. Les règles sont stockées localement (MVP).</p>
                 </div>
-                <button type="button" onClick={() => persistPromptMappings([...promptMappings, { id:`map_${Date.now()}`, keywords:'', intent:'filter', nodeType:'logic_filter', configJson:'', enabled:true }])} className="px-2 py-1 rounded-md border border-emerald-300 text-[10px] text-emerald-700 hover:bg-emerald-50">+ R?gle</button>
+                <button type="button" onClick={() => persistPromptMappings([...promptMappings, { id:`map_${Date.now()}`, keywords:'', intent:'filter', nodeType:'logic_filter', configJson:'', enabled:true }])} className="px-2 py-1 rounded-md border border-emerald-300 text-[10px] text-emerald-700 hover:bg-emerald-50">+ Règle</button>
               </div>
 
               <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 p-2 space-y-2">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <p className="text-[10px] text-slate-600 dark:text-slate-300">
-                    Segment s?lectionn? : <span className="font-semibold text-slate-800 dark:text-slate-100">{selectedUnknownSegment || 'Aucun (clique un chip rouge "Non reconnu")'}</span>
+                    Segment sélectionné : <span className="font-semibold text-slate-800 dark:text-slate-100">{selectedUnknownSegment || 'Aucun (clique un chip rouge "Non reconnu")'}</span>
                   </p>
                   {selectedUnknownSegment && (
                     <button type="button" onClick={() => setSelectedUnknownSegment(null)} className="text-[10px] text-slate-400 hover:text-slate-600">Effacer</button>
@@ -1278,7 +1278,7 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
                       if (!opt) return;
                       const next = [...promptMappings, { id:`map_${Date.now()}`, keywords:selectedUnknownSegment, intent:opt.value, nodeType:opt.nodeType, configJson: opt.configJson || '', enabled:true }];
                       persistPromptMappings(next);
-                      addToast(`R?gle ajout?e: "${selectedUnknownSegment}" ? ${opt.label}`, 'success');
+                      addToast(`Règle ajoutée: "${selectedUnknownSegment}" → ${opt.label}`, 'success');
                       setSelectedUnknownSegment(null);
                     }}
                     className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-[10px] min-w-[280px]"
@@ -1287,15 +1287,15 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
                     <option value="export">Assigner ?? (choisir une action)</option>
                     {PROMPT_INTENT_OPTIONS.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
                   </select>
-                  <span className="text-[10px] text-slate-400">Astuce : tu peux ensuite modifier la r?gle (mots-cl?s / config JSON) ci-dessous.</span>
+                  <span className="text-[10px] text-slate-400">Astuce : tu peux ensuite modifier la règle (mots-clés / config JSON) ci-dessous.</span>
                 </div>
               </div>
 
               <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
-                {promptMappings.length === 0 && <p className="text-[10px] text-slate-400">Aucune r?gle personnalis?e. Ajoute par ex. mots-cl?s ?coordonn?es points? ? Export coordonn?es.</p>}
+                {promptMappings.length === 0 && <p className="text-[10px] text-slate-400">Aucune règle personnalisée. Ajoute par ex. mots-clés «coordonnées points» → Export coordonnées.</p>}
                 {promptMappings.map((m, idx) => (
                   <div key={m.id} className="grid grid-cols-12 gap-2 items-center">
-                    <input value={m.keywords} onChange={(e)=>{ const next=[...promptMappings]; next[idx]={...m, keywords:e.target.value}; persistPromptMappings(next); }} placeholder="mots-cl?s (ex: coordonn?es, xyz, points)" className="col-span-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-[10px]" />
+                    <input value={m.keywords} onChange={(e)=>{ const next=[...promptMappings]; next[idx]={...m, keywords:e.target.value}; persistPromptMappings(next); }} placeholder="mots-clés (ex: coordonnées, xyz, points)" className="col-span-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-[10px]" />
                     <select value={m.intent} onChange={(e)=>{ const opt = PROMPT_INTENT_OPTIONS.find(o=>o.value===e.target.value); const next=[...promptMappings]; next[idx]={...m, intent:e.target.value, nodeType: opt?.nodeType || m.nodeType, configJson: m.configJson || opt?.configJson || '' }; persistPromptMappings(next); }} className="col-span-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-[10px]">
                       {PROMPT_INTENT_OPTIONS.map(opt=> <option key={opt.value} value={opt.value}>{opt.label}</option>)}
                     </select>
@@ -1312,7 +1312,7 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-950/50 p-2.5 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-[11px] font-medium text-slate-700 dark:text-slate-200">
-                  Aper?u: {promptPreview.workflow.nodes.length} ?tape(s) ? {promptPreview.recognizedCount} reconnue(s)
+                  Aperçu: {promptPreview.workflow.nodes.length} étape(s) · {promptPreview.recognizedCount} reconnue(s)
                 </p>
                 <button type="button" onClick={() => setPromptPreview(null)} className="text-[10px] text-slate-400 hover:text-slate-600">Masquer</button>
               </div>
@@ -1327,7 +1327,7 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
                         const raw = (chip.detail || chip.label).replace(/^Non reconnu\s*:\s*/i, '').trim();
                         setShowPromptMapping(true);
                         setSelectedUnknownSegment(raw);
-                        addToast(`Segment non reconnu s?lectionn?: "${raw}". Choisis une action dans Mapping MVP.`, 'info');
+                        addToast(`Segment non reconnu sélectionné: "${raw}". Choisis une action dans Mapping MVP.`, 'info');
                       }
                     }}
                     className={`px-2 py-1 rounded-md border text-[10px] ${

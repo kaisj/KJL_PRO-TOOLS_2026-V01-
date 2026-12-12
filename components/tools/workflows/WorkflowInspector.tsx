@@ -118,12 +118,12 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
       const text = await file.text();
       const aliases = parsePgpAliases(text);
       if (aliases.length === 0) {
-        setListenFeedback('Aucun alias PGP d?tect? dans ce fichier.');
+        setListenFeedback('Aucun alias PGP détecté dans ce fichier.');
         return;
       }
       // Store on node config so it can be reused while editing this node.
       onUpdateConfig(node!.id, { pgpAliases: aliases, pgpAliasFileName: file.name });
-      setListenFeedback(`${aliases.length} alias import?s depuis ${file.name}.`);
+      setListenFeedback(`${aliases.length} alias importés depuis ${file.name}.`);
     } catch {
       setListenFeedback('Impossible de lire le fichier .pgp.');
     }
@@ -745,7 +745,7 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                   checked={cfg.preserveRotation !== false}
                   onChange={(e) => setCfg('preserveRotation', e.target.checked)}
                 />
-                Conserver la rotation & ?chelle
+                Conserver la rotation & échelle
               </label>
             </>
           )}
@@ -760,12 +760,12 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                   className={inputClass}
                 >
                   <option value="copy">Copier (dupliquer)</option>
-                  <option value="move">D?placer</option>
+                  <option value="move">Déplacer</option>
                   <option value="mirror">Miroir</option>
                   <option value="erase">Effacer</option>
                 </select>
                 <p className="mt-1 text-[10px] text-slate-400">
-                  Action param?trique (sans prompts AutoCAD) appliqu?e aux handles du flux.
+                  Action paramétrique (sans prompts AutoCAD) appliquée aux handles du flux.
                 </p>
               </div>
 
@@ -797,7 +797,7 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                         onChange={(e) => setCfg('copyCount', Math.max(1, Number(e.target.value) || 1))}
                         className={inputClass}
                       />
-                      <p className="mt-1 text-[10px] text-slate-400">Chaque copie est d?cal?e de DX/DY/DZ (x1, x2, ...).</p>
+                      <p className="mt-1 text-[10px] text-slate-400">Chaque copie est décalée de DX/DY/DZ (x1, x2, ...).</p>
                     </div>
                   )}
                 </>
@@ -829,14 +829,14 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                       checked={Boolean(cfg.eraseSource)}
                       onChange={(e) => setCfg('eraseSource', e.target.checked)}
                     />
-                    Supprimer la source (?quivalent "Oui" ? "Effacer objets source ?")
+                    Supprimer la source (équivalent "Oui" à "Effacer objets source")
                   </label>
                 </>
               )}
 
               {String(cfg.transformMode || 'copy') === 'erase' && (
                 <div className="p-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-700 dark:text-amber-300">
-                  Cette action supprimera les entit?s du flux. Utilisez une validation manuelle avant si n?cessaire.
+                  Cette action supprimera les entités du flux. Utilisez une validation manuelle avant si nécessaire.
                 </div>
               )}
             </>
@@ -846,7 +846,7 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1">
                   <label className="block text-[11px] text-slate-500">
-                    Recette pr?te ? l'emploi (commande + sous-commandes)
+                    Recette prête à l'emploi (commande + sous-commandes)
                   </label>
                   <label className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:border-emerald-500 text-[10.5px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
                     <input
@@ -864,7 +864,7 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                 </div>
                 {Array.isArray(cfg.pgpAliases) && cfg.pgpAliases.length > 0 && (
                   <p className="mb-1 text-[10px] text-slate-400">
-                    Alias PGP charg?s: {cfg.pgpAliases.length}{cfg.pgpAliasFileName ? ` (${String(cfg.pgpAliasFileName)})` : ''}
+                    Alias PGP chargés: {cfg.pgpAliases.length}{cfg.pgpAliasFileName ? ` (${String(cfg.pgpAliasFileName)})` : ''}
                   </p>
                 )}
                 <input
@@ -891,7 +891,7 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                   }}
                   className={inputClass}
                 >
-                  <option value="custom">Commande personnalis?e?</option>
+                  <option value="custom">Commande personnalisée…</option>
                   {CAD_COMMAND_PRESETS
                     .filter((p) => {
                       const q = presetSearch.trim().toLowerCase();
@@ -915,7 +915,7 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                       ? 'Destructif'
                       : activePreset.risk === 'interactive'
                         ? 'Interactif'
-                        : 'S?r';
+                        : 'Sûr';
                   const riskClass =
                     activePreset.risk === 'destructive'
                       ? 'bg-red-100 text-red-700 dark:bg-red-950/40 dark:text-red-300'
@@ -979,7 +979,7 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                           className="px-1.5 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:border-emerald-500 text-[10px] text-slate-600 dark:text-slate-300"
                           title={`Appliquer ${m.command} (alias ${m.alias})`}
                         >
-                          <span className="font-mono">{m.alias}</span> ? <span className="font-mono">{m.command}</span>
+                          <span className="font-mono">{m.alias}</span> → <span className="font-mono">{m.command}</span>
                         </button>
                       ))}
                     </div>

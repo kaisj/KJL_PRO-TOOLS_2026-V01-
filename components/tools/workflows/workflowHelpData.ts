@@ -267,16 +267,16 @@ export const NODE_FLOW_CONTRACTS: Record<WorkflowNodeType, NodeFlowContract> = {
   },
   action_replace_blocks: {
     inputs: 'Utilise blockNames amont comme blocs source (ou saisie explicite) + bloc cible.',
-    operation: 'Remplace chaque occurrence des blocs source par le bloc cible en pr?servant calque/rotation/attributs.',
-    outputs: "Transmet le nombre d'occurrences remplac?es.",
-    tip: "Intercalez \"Validation Manuelle\" juste avant pour confirmer la liste des blocs d?tect?s.",
+    operation: 'Remplace chaque occurrence des blocs source par le bloc cible en préservant calque/rotation/attributs.',
+    outputs: "Transmet le nombre d'occurrences remplacées.",
+    tip: "Intercalez \"Validation Manuelle\" juste avant pour confirmer la liste des blocs détectés.",
     recommendedNext: ['action_purge_blocks', 'output_summary_report'],
   },
   action_transform_handles: {
-    inputs: 'Attend des handles (ou entit?s) du flux amont.',
-    operation: 'Applique une transformation param?trique (copier, d?placer, miroir, effacer) directement via l?API AutoCAD (sans prompts).',
-    outputs: 'Transmet les handles cr?s/modifi?s (ou vide si effacement) pour encha?ner le flux.',
-    tip: 'Utilisez les coordonn?es DX/DY/DZ ou un axe miroir fixe pour des workflows reproductibles. Pour copier/coller interactif, utilisez plut?t le n?ud Commande AutoCAD.',
+    inputs: 'Attend des handles (ou entités) du flux amont.',
+    operation: 'Applique une transformation paramétrique (copier, déplacer, miroir, effacer) directement via l’API AutoCAD (sans prompts).',
+    outputs: 'Transmet les handles créés/modifiés (ou vide si effacement) pour enchaîner le flux.',
+    tip: 'Utilisez les coordonnées DX/DY/DZ ou un axe miroir fixe pour des workflows reproductibles. Pour copier/coller interactif, utilisez plutôt le nœud Commande AutoCAD.',
     recommendedNext: ['output_zoom_entities', 'output_export_excel', 'output_summary_report'],
   },
   action_cad_command: {

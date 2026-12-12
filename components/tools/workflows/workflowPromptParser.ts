@@ -98,7 +98,7 @@ function extractPatterns(raw: string): string[] {
 }
 
 function hasAny(hay: string, needles: string[]): boolean {
-  return needles.some((n) => hay.includes(n));
+  return needles.some((n) => hay.includes(normalizeText(n)));
 }
 
 function scoreIntent(segmentRaw: string, prev?: IntentMatch): IntentMatch[] {
@@ -113,16 +113,16 @@ function scoreIntent(segmentRaw: string, prev?: IntentMatch): IntentMatch[] {
 
   // Source intents
   if (hasAny(s, ['selectionne', 'selectionnee', 'selection courante', 'selection actuelle', 'selected', 'selection autocad'])) {
-    add('source_select', 100, 'S?lection AutoCAD');
+    add('source_select', 100, 'Sélection AutoCAD');
   }
   if (hasAny(s, ['scanner blocs', 'scan blocs', 'inventaire blocs', 'liste des blocs', 'block count', 'compter blocs'])) {
     add('source_scan_blocks', 95, 'Scanner les blocs');
   }
-  if (hasAny(s, ['calques', 'layers', 'metre', 'm?tr?'])) {
-    add('source_layers', 90, 'Lire calques', { includeTakeoff: hasAny(s, ['metre', 'm?tr?', 'takeoff', 'quantite']) });
+  if (hasAny(s, ['calques', 'layers', 'metre', 'métré', 'mètre'])) {
+    add('source_layers', 90, 'Lire calques', { includeTakeoff: hasAny(s, ['metre', 'métré', 'mètre', 'takeoff', 'quantité']) });
   }
   if (hasAny(s, ['requete', 'rechercher objets', 'chercher objets', 'tout le dessin', 'dans le dessin', 'query'])) {
-    add('source_query', 85, 'Requ?te entit?s DWG');
+    add('source_query', 85, 'Requête entités DWG');
   }
 
   // Filter / logic
@@ -135,7 +135,7 @@ function scoreIntent(segmentRaw: string, prev?: IntentMatch): IntentMatch[] {
       blockPattern: mentionsBlocks ? blockPattern : '',
       layerPattern: mentionsLayer ? blockPattern : '',
       entityType: mentionsBlocks ? 'BLOCK' : 'ALL',
-    }, (!blockPattern && mentionsBlocks) ? 'Filtre blocs d?tect? sans motif (? compl?ter).' : undefined);
+    }, (!blockPattern && mentionsBlocks) ? 'Filtre blocs détecté sans motif (à compléter).' : undefined);
   }
 
   if (hasAny(s, ['condition', 'si ', ' si ', '> ', '>=', '< ', '<=', 'egal'])) {
@@ -149,8 +149,8 @@ function scoreIntent(segmentRaw: string, prev?: IntentMatch): IntentMatch[] {
   if (hasAny(s, ['effacer', 'supprimer', 'erase', 'delete'])) {
     add('transform', 92, 'Effacer', { transformMode: 'erase' });
   }
-  if (hasAny(s, ['deplacer', 'd?placer', 'move'])) {
-    add('transform', 92, 'D?placer', { transformMode: 'move' });
+  if (hasAny(s, ['deplacer', 'déplacer', 'move'])) {
+    add('transform', 92, 'Déplacer', { transformMode: 'move' });
   }
   if (hasAny(s, ['copier', 'copy', 'dupliquer'])) {
     add('transform', 92, 'Copier', { transformMode: 'copy' });
@@ -159,7 +159,7 @@ function scoreIntent(segmentRaw: string, prev?: IntentMatch): IntentMatch[] {
     add('transform', 92, 'Miroir', { transformMode: 'mirror' });
   }
   if (hasAny(s, ['nettoyage', 'cleanup', 'overkill', 'audit'])) add('cleanup', 80, 'Nettoyage DWG');
-  if (hasAny(s, ['purger blocs', 'purge blocs', 'purge block'])) add('purge_blocks', 78, 'Purger blocs inutilis?s');
+  if (hasAny(s, ['purger blocs', 'purge blocs', 'purge block'])) add('purge_blocks', 78, 'Purger blocs inutilisés');
   if (hasAny(s, ['remplacer bloc', 'replace block'])) add('replace_blocks', 78, 'Remplacer blocs');
 
   // CAD command / aliases
@@ -186,20 +186,20 @@ function scoreIntent(segmentRaw: string, prev?: IntentMatch): IntentMatch[] {
     add('cad_command', 86, `Commande ${a.command}`, { command: a.command, argsText: a.argsText || '', selectionMode: a.selectionMode || 'none' });
   }
   if (hasAny(s, ['commande autocad', 'commande ', 'lancer commande', 'executer commande'])) {
-    add('cad_command', 74, 'Commande AutoCAD', { command: quoted[0] || '' }, quoted[0] ? undefined : 'Commande d?tect?e mais nom exact ? pr?ciser.');
+    add('cad_command', 74, 'Commande AutoCAD', { command: quoted[0] || '' }, quoted[0] ? undefined : 'Commande détectée mais nom exact à préciser.');
   }
 
   // Outputs
   if (hasAny(s, ['zoom'])) add('zoom', 80, 'Zoom AutoCAD');
-  if (hasAny(s, ['export excel', 'vers excel', 'excel', 'csv', 'export coordonnees', 'export coordonn?es', 'exporter coordonnees', 'exporter coordonn?es'])) {
+  if (hasAny(s, ['export excel', 'vers excel', 'excel', 'csv', 'export coordonnees', 'export coordonnées', 'exporter coordonnees', 'exporter coordonnées'])) {
     add('export', 96, 'Export Excel/CSV', {
       format: s.includes('csv') ? 'csv' : 'xlsx',
-      exportProfile: hasAny(s, ['coordonne', 'coordonn?e', 'coordonnees', 'coordonn?es', 'x y', 'xyz', 'point', 'points']) ? 'coordinates' : 'auto',
+      exportProfile: hasAny(s, ['coordonne', 'coordonnée', 'coordonnees', 'coordonnées', 'x y', 'xyz', 'point', 'points']) ? 'coordinates' : 'auto',
     });
   }
   if (hasAny(s, ['tableau autocad', 'table autocad', 'cad table'])) add('cad_table', 82, 'Tableau AutoCAD');
-  if (hasAny(s, ['bilan', 'resume', 'r?sum?', 'rapport'])) add('summary', 70, 'Bilan');
-  if (hasAny(s, ['metre', 'm?tr?', 'takeoff', 'mleaders'])) add('takeoff', 72, 'M?tr? / MLeaders');
+  if (hasAny(s, ['bilan', 'resume', 'résumé', 'rapport'])) add('summary', 70, 'Bilan');
+  if (hasAny(s, ['metre', 'métré', 'mètre', 'takeoff', 'mleaders'])) add('takeoff', 72, 'Métré / MLeaders');
 
   // Heuristic: "blocks \"Pt\"" after select/query means filter on blocks
   if (!matches.some(m => m.kind === 'filter') && mentionsBlocks && (quoted.length > 0 || patterns.length > 0) && prev && ['source_select','source_query','source_scan_blocks'].includes(prev.kind)) {
@@ -208,7 +208,7 @@ function scoreIntent(segmentRaw: string, prev?: IntentMatch): IntentMatch[] {
 
   // Heuristic: "selected blocks ..." means source_select + filter
   if (!matches.some(m => m.kind === 'source_select') && hasAny(s, ['selection', 'selected']) && mentionsBlocks) {
-    add('source_select', 90, 'S?lection AutoCAD');
+    add('source_select', 90, 'Sélection AutoCAD');
   }
 
   return matches.sort((a, b) => b.score - a.score);
@@ -286,7 +286,7 @@ function buildNodeForIntent(intent: IntentMatch, prevNode: WorkflowNode | null):
       const n = createWorkflowNode('action_transform_handles', 40, 80);
       const mode = String(intent.params.transformMode || 'copy');
       n.config = { ...n.config, transformMode: mode };
-      const labels: Record<string, string> = { erase: 'Effacer', copy: 'Copier', move: 'D?placer', mirror: 'Miroir' };
+      const labels: Record<string, string> = { erase: 'Effacer', copy: 'Copier', move: 'Déplacer', mirror: 'Miroir' };
       n.label = labels[mode] || n.label;
       return { node: n };
     }
@@ -317,7 +317,7 @@ function buildNodeForIntent(intent: IntentMatch, prevNode: WorkflowNode | null):
         exportProfile: intent.params.exportProfile || 'auto',
         filePrefix: intent.params.exportProfile === 'coordinates' ? 'KJL_Coordonnees_Blocs' : (n.config.filePrefix || 'KJL_Workflow_Export'),
       };
-      if (intent.params.exportProfile === 'coordinates') n.label = 'Export coordonn?es Excel';
+      if (intent.params.exportProfile === 'coordinates') n.label = 'Export coordonnées Excel';
       return { node: n };
     }
     case 'cad_table':
@@ -343,10 +343,10 @@ function isDestructiveIntent(intent: IntentMatch): boolean {
 
 function suggestName(prompt: string, intents: IntentMatch[]): string {
   const s = normalizeText(prompt);
-  if (s.includes('coordonne') && s.includes('excel')) return 'Export coordonn?es (workflow g?n?r?)';
-  if (intents.some(i => i.kind === 'export')) return 'Workflow export g?n?r?';
-  if (intents.some(i => i.kind === 'transform')) return 'Workflow transformation g?n?r?';
-  return 'Workflow g?n?r? depuis commande';
+  if (s.includes('coordonne') && s.includes('excel')) return 'Export coordonnées (workflow généré)';
+  if (intents.some(i => i.kind === 'export')) return 'Workflow export généré';
+  if (intents.some(i => i.kind === 'transform')) return 'Workflow transformation généré';
+  return 'Workflow généré depuis commande';
 }
 
 function mergeSegments(segments: string[]): string[] {
@@ -387,20 +387,20 @@ export function buildWorkflowFromPrompt(options: BuildWorkflowFromPromptOptions)
   // Implicit source if user starts with a refinement like blocks "Pt"
   const first = segments[0] || '';
   const firstNorm = normalizeText(first);
-  const firstLooksLikeRefinement = (/\bbloc|blocks\b/.test(firstNorm) && /"|'|\*/.test(first)) || hasAny(firstNorm, ['coordonnees', 'coordonn?es']);
+  const firstLooksLikeRefinement = (/\bbloc|blocks\b/.test(firstNorm) && /"|'|\*/.test(first)) || hasAny(firstNorm, ['coordonnees', 'coordonnées']);
 
   let workingSegments = [...segments];
   if (firstLooksLikeRefinement) {
     // Default to current selection as safest context
     workingSegments = ['selection autocad', ...segments];
-    warnings.push('Source implicite ajout?e : "S?lection AutoCAD" (? ajuster si besoin).');
+    warnings.push('Source implicite ajoutée : "Sélection AutoCAD" (à ajuster si besoin).');
   }
 
   for (const segment of workingSegments) {
     const best = pickBestIntent(segment, prevIntent, options.customMappings);
     if (!best) {
       chips.push({ label: `Non reconnu: ${segment}`, status: 'unknown', detail: segment });
-      warnings.push(`?tape non reconnue: "${segment}"`);
+      warnings.push(`Étape non reconnue: "${segment}"`);
       continue;
     }
 
@@ -411,7 +411,7 @@ export function buildWorkflowFromPrompt(options: BuildWorkflowFromPromptOptions)
         const pauseNode = createWorkflowNode('logic_pause', 40, 80);
         pauseNode.label = 'Validation avant action';
         nodes.push(pauseNode);
-        chips.push({ label: 'Validation manuelle (auto)', status: 'warning', nodeId: pauseNode.id, detail: 'Ajout?e avant action destructive' });
+        chips.push({ label: 'Validation manuelle (auto)', status: 'warning', nodeId: pauseNode.id, detail: 'Ajoutée avant action destructive' });
       }
     }
 
@@ -419,14 +419,14 @@ export function buildWorkflowFromPrompt(options: BuildWorkflowFromPromptOptions)
 
     // Special case: "blocks \"Pt\"" but no source selected yet and previous became source_select from same sentence; avoid duplicate logic nodes
     if (best.kind === 'filter' && prevIntent && prevIntent.kind === 'filter' && !best.params.blockPattern && !best.params.layerPattern) {
-      chips.push({ label: `Ignor? : ${segment}`, status: 'warning', detail: 'Filtre redondant' });
+      chips.push({ label: `Ignoré : ${segment}`, status: 'warning', detail: 'Filtre redondant' });
       continue;
     }
 
     // Avoid duplicate source nodes in simple prompts
     if (node.type.startsWith('source_') && nodes.some(n => n.type === node.type)) {
       // keep it only if it's different meaningful source; for MVP skip
-      chips.push({ label: `${best.label} (d?j? pr?sent)`, status: 'warning', nodeId: nodes.find(n=>n.type===node.type)?.id });
+      chips.push({ label: `${best.label} (déjà présent)`, status: 'warning', nodeId: nodes.find(n=>n.type===node.type)?.id });
       prevIntent = best;
       continue;
     }
@@ -446,7 +446,7 @@ export function buildWorkflowFromPrompt(options: BuildWorkflowFromPromptOptions)
       if (pattern) filterNode.label = `Filtrer blocs (${pattern})`;
       nodes.push(filterNode);
       recognizedCount++;
-      chips.push({ label: `Filtrer blocs${pattern ? ` "${pattern}"` : ''}`, status: pattern ? 'ok' : 'warning', nodeId: filterNode.id, detail: pattern ? undefined : 'Motif de bloc ? pr?ciser' });
+      chips.push({ label: `Filtrer blocs${pattern ? ` "${pattern}"` : ''}`, status: pattern ? 'ok' : 'warning', nodeId: filterNode.id, detail: pattern ? undefined : 'Motif de bloc à préciser' });
       prevIntent = { kind: 'filter', score: 99, params: { blockPattern: pattern }, label: 'Filtrer blocs' };
       continue;
     }
@@ -458,18 +458,18 @@ export function buildWorkflowFromPrompt(options: BuildWorkflowFromPromptOptions)
   if (!nodes.some(n => n.type.startsWith('source_')) && nodes.some(n => n.type === 'output_export_excel' || n.type === 'output_cad_table')) {
     const src = createWorkflowNode('source_select_cad', 40, 80);
     nodes.unshift(src);
-    chips.unshift({ label: 'Source implicite: S?lection AutoCAD', status: 'warning', nodeId: src.id });
-    warnings.push('Aucune source d?tect?e : "S?lection AutoCAD" ajout?e par d?faut.');
+    chips.unshift({ label: 'Source implicite: Sélection AutoCAD', status: 'warning', nodeId: src.id });
+    warnings.push('Aucune source détectée : "Sélection AutoCAD" ajoutée par défaut.');
   }
 
   // Final fallback
   if (nodes.length === 0) {
     const src = createWorkflowNode('source_select_cad', 40, 80);
     const report = createWorkflowNode('output_summary_report', 40, 80);
-    report.label = 'Bilan (? compl?ter)';
+    report.label = 'Bilan (à compléter)';
     nodes.push(src, report);
-    warnings.push('Impossible de g?n?rer un workflow pr?cis. Un brouillon a ?t? cr??.');
-    chips.push({ label: 'Brouillon cr??', status: 'warning', nodeId: src.id });
+    warnings.push('Impossible de générer un workflow précis. Un brouillon a été créé.');
+    chips.push({ label: 'Brouillon créé', status: 'warning', nodeId: src.id });
   }
 
   const edges = [] as WorkflowDefinition['edges'];
@@ -480,8 +480,8 @@ export function buildWorkflowFromPrompt(options: BuildWorkflowFromPromptOptions)
   const workflow: WorkflowDefinition = {
     id: `wf_prompt_${Date.now().toString(36)}`,
     name: suggestName(prompt, []),
-    description: prompt ? `G?n?r? depuis la commande : ${prompt}` : 'Workflow g?n?r? depuis une commande',
-    category: 'G?n?r?',
+    description: prompt ? `Généré depuis la commande : ${prompt}` : 'Workflow généré depuis une commande',
+    category: 'Généré',
     routingMode: 'bezier',
     nodes,
     edges,

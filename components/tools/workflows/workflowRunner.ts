@@ -1138,7 +1138,7 @@ async function executeSingleNode(
       const handles = input.handles;
 
       if (dryRun) {
-        const labels: Record<string, string> = { erase: 'Effacer', move: 'D?placer', copy: 'Copier', mirror: 'Miroir' };
+        const labels: Record<string, string> = { erase: 'Effacer', move: 'Déplacer', copy: 'Copier', mirror: 'Miroir' };
         const simCount = safeMode === 'copy' ? handles.length * Math.max(1, Number(cfg.copyCount || 1)) : handles.length;
         const simHandles = safeMode === 'copy'
           ? Array.from({ length: Math.max(1, simCount) }, (_, i) => `SIM_TR_${i + 1}`)
@@ -1157,13 +1157,13 @@ async function executeSingleNode(
             meta: { ...input.meta, simulated: true, transformMode: safeMode },
           },
           branchTaken: 'out',
-          message: `[Simulation] ${labels[safeMode] || safeMode} : ${handles.length} objet(s) source${safeMode === 'copy' ? `, ${simCount} copie(s) simul?e(s)` : ''}.`,
+          message: `[Simulation] ${labels[safeMode] || safeMode} : ${handles.length} objet(s) source${safeMode === 'copy' ? `, ${simCount} copie(s) simulée(s)` : ''}.`,
           processedCount: simCount,
         };
       }
 
       if (handles.length === 0) {
-        throw new Error('Aucune entit? ? transformer (flux amont vide).');
+        throw new Error('Aucune entité à transformer (flux amont vide).');
       }
 
       const res = await CADService.transformHandles({
@@ -1219,7 +1219,7 @@ async function executeSingleNode(
             meta: { ...input.meta, lastTransform: safeMode },
           };
 
-      const labels: Record<string, string> = { erase: 'Supprim?s', move: 'D?plac?s', copy: 'Copi?s', mirror: 'Miroir' };
+      const labels: Record<string, string> = { erase: 'Supprimés', move: 'Déplacés', copy: 'Copiés', mirror: 'Miroir' };
       const countOut = safeMode === 'erase'
         ? deletedHandles.length
         : (safeMode === 'copy' || (safeMode === 'mirror' && !Boolean(cfg.eraseSource))
@@ -1939,7 +1939,7 @@ async function executeSingleNode(
         return {
           output: input,
           branchTaken: 'out',
-          message: `[Simulation] Exporterait ${rows.length} ligne(s) vers ${cfg.format === 'csv' ? 'CSV' : 'Excel (.xlsx)'}${wantsCoordinates ? ' (coordonn?es)' : ''}.`,
+          message: `[Simulation] Exporterait ${rows.length} ligne(s) vers ${cfg.format === 'csv' ? 'CSV' : 'Excel (.xlsx)'}${wantsCoordinates ? ' (coordonnées)' : ''}.`,
           processedCount: rows.length,
         };
       }
@@ -1948,7 +1948,7 @@ async function executeSingleNode(
         return {
           output: input,
           branchTaken: 'out',
-          message: 'Aucune donn?e ? exporter.',
+          message: 'Aucune donnée à exporter.',
           processedCount: 0,
         };
       }
@@ -1970,7 +1970,7 @@ async function executeSingleNode(
       return {
         output: input,
         branchTaken: 'out',
-        message: `Fichier ${ext.toUpperCase()} t?l?charg? (${rows.length} ligne(s)${wantsCoordinates ? ', coordonn?es' : ''}).`,
+        message: `Fichier ${ext.toUpperCase()} téléchargé (${rows.length} ligne(s)${wantsCoordinates ? ', coordonnées' : ''}).`,
         processedCount: rows.length,
       };
     }
