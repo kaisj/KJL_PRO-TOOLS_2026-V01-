@@ -12,6 +12,7 @@ import BlockCounter from './components/tools/BlockCounter.tsx';
 import LayerManager from './components/tools/LayerManager.tsx';
 import BlockManager from './components/tools/BlockManager.tsx';
 import BatchProcessor from './components/tools/BatchProcessor.tsx';
+import WorkflowStudio from './components/tools/workflows/WorkflowStudio.tsx';
 import ExcelInteractiveProcessor from './components/tools/ExcelInteractiveProcessor.tsx';
 import BlockColorizer from './components/tools/block-colorizer/index.tsx';
 import AdvancedSearch from './components/tools/AdvancedSearch.tsx';
@@ -431,7 +432,7 @@ function App() {
         />
         
         <div className="flex-1 flex overflow-hidden relative">
-          <main className={`flex-1 overflow-auto custom-scrollbar bg-slate-50 dark:bg-slate-950 ${activeTool === 'preview' ? 'p-0' : 'p-8'}`}>
+          <main className={`flex-1 overflow-auto custom-scrollbar bg-slate-50 dark:bg-slate-950 ${activeTool === 'preview' || activeTool === 'workflows' ? 'p-0' : 'p-8'}`}>
             {/* Polyline Preview Container */}
             <div className={activeTool === 'preview' ? "w-full h-full flex flex-col" : "hidden"}>
               <div className="flex-1 relative">
@@ -443,8 +444,17 @@ function App() {
               </div>
             </div>
 
+            {/* Workflows Studio Container */}
+            <div className={activeTool === 'workflows' ? "w-full h-full flex flex-col" : "hidden"}>
+              <WorkflowStudio
+                activeFile={effectiveActiveFile}
+                isConnected={isConnected}
+                isActive={activeTool === 'workflows'}
+              />
+            </div>
+
             {/* Standard Dashboard and CAD Operations Layout */}
-            <div className={activeTool !== 'preview' ? "" : "hidden"}>
+            <div className={activeTool !== 'preview' && activeTool !== 'workflows' ? "" : "hidden"}>
               <ToolLayout title={activeTool === 'search' ? 'RECHERCHE AVANCÉE' : activeTool.toUpperCase()}>
                 <div className={activeTool === 'dashboard' ? "" : "hidden"}>
                   <Dashboard onNavigate={setActiveTool} />

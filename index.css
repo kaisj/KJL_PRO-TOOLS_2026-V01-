@@ -120,3 +120,23 @@ html.dark ::-webkit-scrollbar-thumb:hover {
 .glow-neon-green {
   text-shadow: 0 0 5px rgba(16, 185, 129, 0.6), 0 0 12px rgba(16, 185, 129, 0.85);
 }
+
+@keyframes kjl-wire-flow {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.kjl-wire-animated {
+  animation: kjl-wire-flow 0.75s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kjl-wire-animated {
+    animation: none;
+  }
+}
+
