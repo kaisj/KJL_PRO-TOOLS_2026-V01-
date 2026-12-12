@@ -32,6 +32,7 @@ import {
   getCatalogItem,
   WORKFLOW_NODE_CATALOG,
 } from './workflowTemplates';
+import { NODE_FLOW_CONTRACTS } from './workflowHelpData';
 import {
   NodeExecutionState,
   WorkflowEdge,
@@ -360,6 +361,12 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
   } | null>(null);
 
   const [hoveredInputNodeId, setHoveredInputNodeId] = useState<string | null>(null);
+  const [hoveredPortTip, setHoveredPortTip] = useState<{
+    nodeId: string;
+    portId: 'in' | 'out' | 'true' | 'false';
+    x: number;
+    y: number;
+  } | null>(null);
   const [quickAddMenu, setQuickAddMenu] = useState<{
     sourceNodeId: string;
     sourcePort: 'out' | 'true' | 'false';
@@ -368,6 +375,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
   } | null>(null);
 
   const nodeMap = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
+  const incomingNodeIds = useMemo(() => new Set(edges.map((e) => e.target)), [edges]);
 
   const toCanvasCoords = useCallback(
     (clientX: number, clientY: number) => {
@@ -614,6 +622,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
   return (
     <div
       ref={containerRef}
+      data-wf-help="canvas-graph"
       onWheel={handleWheel}
       onPointerDown={handleCanvasPointerDown}
       className={`relative w-full h-full overflow-hidden select-none bg-slate-50 dark:bg-slate-950 ${
@@ -899,12 +908,26 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
               {/* Input Port (left) */}
               {meta.hasInput && (
                 <div
-                  title="Entrée du flux"
+                  onMouseEnter={() =>
+                    setHoveredPortTip({
+                      nodeId: node.id,
+                      portId: 'in',
+                      x: node.x,
+                      y: node.y + 50,
+                    })
+                  }
+                  onMouseLeave={() =>
+                    setHoveredPortTip((curr) =>
+                      curr?.nodeId === node.id && curr?.portId === 'in' ? null : curr
+                    )
+                  }
                   style={{ top: 50 }}
-                  className={`absolute -left-2 -translate-y-1/2 w-3.5 h-3.5 rounded-full border-2 transition-transform ${
+                  className={`absolute -left-2 -translate-y-1/2 w-3.5 h-3.5 rounded-full border-2 transition-transform cursor-help ${
                     hoveredInputNodeId === node.id
                       ? 'scale-125 bg-emerald-500 border-white dark:border-slate-900'
-                      : 'bg-white dark:bg-slate-900 border-slate-400 dark:border-slate-600'
+                      : incomingNodeIds.has(node.id)
+                        ? 'bg-emerald-500/20 border-emerald-500'
+                        : 'bg-white dark:bg-slate-900 border-slate-400 dark:border-slate-600'
                   }`}
                 />
               )}
@@ -943,9 +966,23 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                     )}
                     <button
                       type="button"
-                      title={`Glisser pour connecter (${port.label})`}
+                      onMouseEnter={() => {
+                        const p = getPortPosition(node, port.id);
+                        setHoveredPortTip({
+                          nodeId: node.id,
+                          portId: port.id,
+                          x: p.x,
+                          y: p.y,
+                        });
+                      }}
+                      onMouseLeave={() =>
+                        setHoveredPortTip((curr) =>
+                          curr?.nodeId === node.id && curr?.portId === port.id ? null : curr
+                        )
+                      }
                       onPointerDown={(e) => {
                         e.stopPropagation();
+                        setHoveredPortTip(null);
                         const p = getPortPosition(node, port.id);
                         setWireDraft({
                           sourceId: node.id,
@@ -963,6 +1000,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                       title="Ajouter une étape connectée"
                       onPointerDown={(e) => {
                         e.stopPropagation();
+                        setHoveredPortTip(null);
                         const p = getPortPosition(node, port.id);
                         setQuickAddMenu({
                           sourceNodeId: node.id,
@@ -1135,6 +1173,49 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
             </div>
           </div>
         )}
+        {/* Live Port Flow-Contract Tooltip (Option 3) */}
+        {hoveredPortTip && !wireDraft && !quickAddMenu && (() => {
+          const hoveredNode = nodeMap.get(hoveredPortTip.nodeId);
+          if (!hoveredNode) return null;
+          const contract = NODE_FLOW_CONTRACTS[hoveredNode.type];
+          const isInput = hoveredPortTip.portId === 'in';
+          const isConnectedIn = incomingNodeIds.has(hoveredNode.id);
+          const portLabel =
+            hoveredPortTip.portId === 'in'
+              ? 'Port d’entrée'
+              : hoveredPortTip.portId === 'true'
+                ? 'Port Sortie · Oui'
+                : hoveredPortTip.portId === 'false'
+                  ? 'Port Sortie · Non'
+                  : 'Port de sortie';
+
+          return (
+            <div
+              style={{
+                left: isInput ? hoveredPortTip.x - 246 : hoveredPortTip.x + 16,
+                top: hoveredPortTip.y - 26,
+              }}
+              className="pointer-events-none absolute z-40 w-60 bg-slate-900 dark:bg-slate-800 text-white border border-slate-700 rounded-xl shadow-2xl p-2.5 space-y-1"
+            >
+              <p className="text-[10.5px] font-semibold text-emerald-400">
+                {portLabel} · {hoveredNode.label}
+              </p>
+              <p className="text-[11px] text-slate-200 leading-snug">
+                {isInput ? contract.inputs : contract.outputs}
+              </p>
+              {isInput && !isConnectedIn && (
+                <p className="text-[10px] text-amber-300 leading-snug">
+                  Non connecté — tirez un fil depuis une étape amont.
+                </p>
+              )}
+              {!isInput && (
+                <p className="text-[10px] font-mono text-slate-400">
+                  Glisser → relier · + → chaîner
+                </p>
+              )}
+            </div>
+          );
+        })()}
       </div>
 
       {/* Empty Canvas State */}
@@ -1153,6 +1234,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
 
       {/* Bottom-Left Canvas Controls */}
       <div
+        data-wf-help="canvas-controls"
         onPointerDown={(e) => e.stopPropagation()}
         className="absolute bottom-4 left-4 flex items-center gap-1.5 bg-white/95 dark:bg-slate-900/95 backdrop-blur border border-slate-200 dark:border-slate-800 rounded-xl p-1 shadow-sm"
       >
@@ -1211,6 +1293,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
       {/* Bottom-Right Mini-Map */}
       {nodes.length > 0 && (
         <div
+          data-wf-help="minimap"
           onPointerDown={(e) => {
             e.stopPropagation();
             const rect = e.currentTarget.getBoundingClientRect();

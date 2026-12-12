@@ -26,6 +26,12 @@ import { useToast } from '../../ToastContext';
 import { SelectableBlockItem } from '../BlockNameSelector';
 import { SelectableLayerItem } from '../LayerComboSelector';
 import WorkflowGraphCanvas from './WorkflowGraphCanvas';
+import {
+  WorkflowHelpButton,
+  WorkflowHotspotsOverlay,
+  WorkflowSpotlightTour,
+} from './WorkflowHelpSystem';
+import { HELP_TOUR_STEPS } from './workflowHelpData';
 import WorkflowInspector from './WorkflowInspector';
 import { revertWorkflowChanges, runWorkflowPipeline } from './workflowRunner';
 import {
@@ -123,10 +129,13 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
   );
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
 
-  // Palette & drawers
+  // Palette, drawers & interactive help
   const [showPalette, setShowPalette] = useState(true);
   const [showTemplateMenu, setShowTemplateMenu] = useState(false);
   const [showLogsDrawer, setShowLogsDrawer] = useState(false);
+  const [inspectHelpActive, setInspectHelpActive] = useState(false);
+  const [tourActive, setTourActive] = useState(false);
+  const [tourStep, setTourStep] = useState(0);
 
   // Execution state
   const [dryRun, setDryRun] = useState(false);
@@ -561,6 +570,29 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
     return { done, errors, total: workflow.nodes.length };
   }, [nodeStates, workflow.nodes.length]);
 
+  const handlePrepareTourStep = useCallback(
+    (stepIdx: number) => {
+      const step = HELP_TOUR_STEPS[stepIdx];
+      if (!step) return;
+      if (step.targetId === 'palette') setShowPalette(true);
+      if (step.requiresInspector && !selectedNodeId && workflow.nodes[0]) {
+        setSelectedNodeId(workflow.nodes[0].id);
+      }
+      if (step.requiresLogs) setShowLogsDrawer(true);
+    },
+    [selectedNodeId, workflow.nodes]
+  );
+
+  const handleQuickChainFromInspector = useCallback(
+    (sourceNodeId: string, nextType: WorkflowNodeType) => {
+      const src = workflow.nodes.find((n) => n.id === sourceNodeId);
+      const port: 'out' | 'true' | 'false' =
+        src?.type === 'logic_condition' ? 'true' : 'out';
+      handleQuickAddAfterNode(sourceNodeId, port, nextType);
+    },
+    [workflow.nodes]
+  );
+
   return (
     <div className="h-full w-full flex flex-col bg-slate-50 dark:bg-slate-950 overflow-hidden">
       {/* Top Studio Header */}
@@ -595,7 +627,7 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
         {/* Right Toolbar Actions */}
         <div className="flex items-center gap-2 flex-wrap">
           {/* Templates & Saved Dropdown */}
-          <div ref={templateMenuRef} className="relative">
+          <div ref={templateMenuRef} data-wf-help="templates" className="relative">
             <button
               type="button"
               onClick={() => setShowTemplateMenu((p) => !p)}
@@ -686,43 +718,48 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={handleSaveCurrentWorkflow}
-            title="Enregistrer ce workflow"
-            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-emerald-500 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap transition-colors"
-          >
-            <Save size={13} />
-            Sauvegarder
-          </button>
+          <div data-wf-help="save-share" className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleSaveCurrentWorkflow}
+              title="Enregistrer ce workflow"
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-emerald-500 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <Save size={13} />
+              Sauvegarder
+            </button>
 
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            title="Importer un fichier .kjlflow.json"
-            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-emerald-500 text-slate-600 dark:text-slate-300 transition-colors"
-          >
-            <Upload size={14} />
-          </button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".json,.kjlflow.json"
-            onChange={handleImportJson}
-            className="hidden"
-          />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              title="Importer un fichier .kjlflow.json"
+              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-emerald-500 text-slate-600 dark:text-slate-300 transition-colors"
+            >
+              <Upload size={14} />
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,.kjlflow.json"
+              onChange={handleImportJson}
+              className="hidden"
+            />
 
-          <button
-            type="button"
-            onClick={handleExportJson}
-            title="Exporter en JSON (.kjlflow.json)"
-            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-emerald-500 text-slate-600 dark:text-slate-300 transition-colors"
-          >
-            <Download size={14} />
-          </button>
+            <button
+              type="button"
+              onClick={handleExportJson}
+              title="Exporter en JSON (.kjlflow.json)"
+              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-emerald-500 text-slate-600 dark:text-slate-300 transition-colors"
+            >
+              <Download size={14} />
+            </button>
+          </div>
 
           {/* Dry-Run vs Real Mode Segmented Switch */}
-          <div className="flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+          <div
+            data-wf-help="exec-mode"
+            className="flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+          >
             <button
               type="button"
               onClick={() => setDryRun(true)}
@@ -748,26 +785,43 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
           </div>
 
           {/* Primary Execute / Stop CTA */}
-          {isRunning ? (
-            <button
-              type="button"
-              onClick={handleStopPipeline}
-              className="px-4 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors"
-            >
-              <Square size={13} />
-              Arrêter
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={handleRunPipeline}
-              disabled={workflow.nodes.length === 0}
-              className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shadow-sm disabled:opacity-50 transition-colors"
-            >
-              <Play size={13} />
-              {dryRun ? 'Simuler' : 'Exécuter'}
-            </button>
-          )}
+          <div data-wf-help="run-btn">
+            {isRunning ? (
+              <button
+                type="button"
+                onClick={handleStopPipeline}
+                className="px-4 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              >
+                <Square size={13} />
+                Arrêter
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleRunPipeline}
+                disabled={workflow.nodes.length === 0}
+                className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shadow-sm disabled:opacity-50 transition-colors"
+              >
+                <Play size={13} />
+                {dryRun ? 'Simuler' : 'Exécuter'}
+              </button>
+            )}
+          </div>
+
+          {/* Unified Interactive Help Widget */}
+          <WorkflowHelpButton
+            inspectHelpActive={inspectHelpActive}
+            tourActive={tourActive}
+            onToggleInspectHelp={() => {
+              setTourActive(false);
+              setInspectHelpActive((p) => !p);
+            }}
+            onStartTour={() => {
+              setInspectHelpActive(false);
+              setTourStep(0);
+              setTourActive(true);
+            }}
+          />
         </div>
       </header>
 
@@ -814,7 +868,10 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {/* Left Palette */}
         {showPalette && (
-          <aside className="w-60 shrink-0 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden">
+          <aside
+            data-wf-help="palette"
+            className="w-60 shrink-0 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden"
+          >
             <div className="px-3 py-2.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
               <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
                 Blocs de traitement
@@ -901,7 +958,10 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
           </div>
 
           {/* Bottom Execution Trace Drawer */}
-          <div className="shrink-0 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800">
+          <div
+            data-wf-help="logs-drawer"
+            className="shrink-0 bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800"
+          >
             <div className="px-4 py-2 flex items-center justify-between gap-3">
               <button
                 type="button"
@@ -992,10 +1052,24 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
             onUpdateNode={handleUpdateNode}
             onUpdateConfig={handleUpdateConfig}
             onDeleteNode={handleDeleteNode}
+            onQuickChainNext={handleQuickChainFromInspector}
             onClose={() => setSelectedNodeId(null)}
           />
         )}
       </div>
+
+      {/* Unified Interactive Help Overlays (Options 1 + 2) */}
+      <WorkflowHotspotsOverlay
+        active={inspectHelpActive}
+        onClose={() => setInspectHelpActive(false)}
+      />
+      <WorkflowSpotlightTour
+        active={tourActive}
+        stepIndex={tourStep}
+        onChangeStep={setTourStep}
+        onClose={() => setTourActive(false)}
+        onPrepareStep={handlePrepareTourStep}
+      />
     </div>
   );
 };

@@ -1,8 +1,10 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   AlertTriangle,
   Eye,
   EyeOff,
+  HelpCircle,
+  Plus,
   Sliders,
   Trash2,
   X,
@@ -10,8 +12,9 @@ import {
 import CadColorControl from '../../shared/CadColorControl';
 import BlockNameSelector, { SelectableBlockItem } from '../BlockNameSelector';
 import LayerComboSelector, { SelectableLayerItem } from '../LayerComboSelector';
+import { NODE_FLOW_CONTRACTS } from './workflowHelpData';
 import { getCatalogItem } from './workflowTemplates';
-import { NodeExecutionState, WorkflowNode } from './workflowTypes';
+import { NodeExecutionState, WorkflowNode, WorkflowNodeType } from './workflowTypes';
 
 interface WorkflowInspectorProps {
   node: WorkflowNode | null;
@@ -25,6 +28,7 @@ interface WorkflowInspectorProps {
   onUpdateNode: (nodeId: string, patch: Partial<WorkflowNode>) => void;
   onUpdateConfig: (nodeId: string, configPatch: Record<string, any>) => void;
   onDeleteNode: (nodeId: string) => void;
+  onQuickChainNext?: (sourceNodeId: string, nextType: WorkflowNodeType) => void;
   onClose: () => void;
 }
 
@@ -71,16 +75,23 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
   onUpdateNode,
   onUpdateConfig,
   onDeleteNode,
+  onQuickChainNext,
   onClose,
 }) => {
+  const [showFlowHelp, setShowFlowHelp] = useState(false);
+
   if (!node) return null;
 
   const meta = getCatalogItem(node.type);
+  const contract = NODE_FLOW_CONTRACTS[node.type];
   const cfg = node.config || {};
   const setCfg = (key: string, value: any) => onUpdateConfig(node.id, { [key]: value });
 
   return (
-    <aside className="w-80 xl:w-96 shrink-0 bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 flex flex-col h-full overflow-hidden">
+    <aside
+      data-wf-help="inspector"
+      className="w-80 xl:w-96 shrink-0 bg-white dark:bg-slate-900 border-l border-slate-200 dark:border-slate-800 flex flex-col h-full overflow-hidden"
+    >
       {/* Header */}
       <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
@@ -94,18 +105,88 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
             </p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          title="Fermer l’inspecteur"
-          className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-        >
-          <X size={15} />
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setShowFlowHelp((p) => !p)}
+            title="Afficher le contrat Entrée → Sortie et les enchaînements conseillés"
+            className={`p-1.5 rounded-lg transition-colors ${
+              showFlowHelp
+                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                : 'text-slate-400 hover:text-emerald-600 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <HelpCircle size={15} />
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            title="Fermer l’inspecteur"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            <X size={15} />
+          </button>
+        </div>
       </div>
 
       {/* Scrollable Body */}
       <div className="flex-1 overflow-y-auto p-4 space-y-5">
+        {showFlowHelp && contract && (
+          <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-emerald-500/30 space-y-2 text-[11px]">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                Contrat de flux · {meta.label}
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowFlowHelp(false)}
+                className="text-slate-400 hover:text-slate-600"
+              >
+                ×
+              </button>
+            </div>
+            <p className="text-slate-600 dark:text-slate-300">
+              <span className="font-semibold text-slate-800 dark:text-slate-100">Entrée : </span>
+              {contract.inputs}
+            </p>
+            <p className="text-slate-600 dark:text-slate-300">
+              <span className="font-semibold text-slate-800 dark:text-slate-100">Action : </span>
+              {contract.operation}
+            </p>
+            <p className="text-slate-600 dark:text-slate-300">
+              <span className="font-semibold text-slate-800 dark:text-slate-100">Sortie : </span>
+              {contract.outputs}
+            </p>
+            <p className="text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-200/70 dark:border-slate-800">
+              <span className="font-semibold text-slate-700 dark:text-slate-200">Conseil : </span>
+              {contract.tip}
+            </p>
+            {onQuickChainNext && contract.recommendedNext.length > 0 && (
+              <div className="pt-1.5 space-y-1">
+                <span className="block text-[10px] font-semibold text-slate-500">
+                  Enchaînements recommandés :
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {contract.recommendedNext.map((nextType) => {
+                    const nextMeta = getCatalogItem(nextType);
+                    return (
+                      <button
+                        key={nextType}
+                        type="button"
+                        onClick={() => onQuickChainNext(node.id, nextType)}
+                        className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 text-[10.5px] font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1 transition-colors"
+                      >
+                        <Plus size={11} className="text-emerald-500" />
+                        {nextMeta.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* General Identity */}
         <div className="space-y-3">
           <div>
