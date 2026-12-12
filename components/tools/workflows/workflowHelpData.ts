@@ -275,7 +275,7 @@ export const NODE_FLOW_CONTRACTS: Record<WorkflowNodeType, NodeFlowContract> = {
   action_transform_handles: {
     inputs: 'Attend des handles (ou entit?s) du flux amont.',
     operation: 'Applique une transformation param?trique (copier, d?placer, miroir, effacer) directement via l?API AutoCAD (sans prompts).',
-    outputs: 'Transmet les handles cr??s/modifi?s (ou vide si effacement) pour encha?ner le flux.',
+    outputs: 'Transmet les handles cr?s/modifi?s (ou vide si effacement) pour encha?ner le flux.',
     tip: 'Utilisez les coordonn?es DX/DY/DZ ou un axe miroir fixe pour des workflows reproductibles. Pour copier/coller interactif, utilisez plut?t le n?ud Commande AutoCAD.',
     recommendedNext: ['output_zoom_entities', 'output_export_excel', 'output_summary_report'],
   },

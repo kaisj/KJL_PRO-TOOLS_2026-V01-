@@ -419,7 +419,7 @@ export function buildWorkflowFromPrompt(options: BuildWorkflowFromPromptOptions)
 
     // Special case: "blocks \"Pt\"" but no source selected yet and previous became source_select from same sentence; avoid duplicate logic nodes
     if (best.kind === 'filter' && prevIntent && prevIntent.kind === 'filter' && !best.params.blockPattern && !best.params.layerPattern) {
-      chips.push({ label: `Ignor?: ${segment}`, status: 'warning', detail: 'Filtre redondant' });
+      chips.push({ label: `Ignor? : ${segment}`, status: 'warning', detail: 'Filtre redondant' });
       continue;
     }
 
@@ -480,7 +480,7 @@ export function buildWorkflowFromPrompt(options: BuildWorkflowFromPromptOptions)
   const workflow: WorkflowDefinition = {
     id: `wf_prompt_${Date.now().toString(36)}`,
     name: suggestName(prompt, []),
-    description: prompt ? `G?n?r? depuis la commande: ${prompt}` : 'Workflow g?n?r? depuis une commande',
+    description: prompt ? `G?n?r? depuis la commande : ${prompt}` : 'Workflow g?n?r? depuis une commande',
     category: 'G?n?r?',
     routingMode: 'bezier',
     nodes,

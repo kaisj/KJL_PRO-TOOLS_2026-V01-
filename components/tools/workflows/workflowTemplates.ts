@@ -137,7 +137,7 @@ export const CAD_COMMAND_PRESETS: CadCommandPreset[] = [
     argsText: '',
     selectionMode: 'pickfirst',
     outputCaptureMode: 'created',
-    description: 'D?compose les blocs/polylignes transmis et transmet les nouvelles entit?s cr??es.',
+    description: 'D?compose les blocs/polylignes transmis et transmet les nouvelles entit?s cr?es.',
     aliases: ['X', 'DECOMPOSER'],
     category: 'G?om?trie',
     risk: 'safe',

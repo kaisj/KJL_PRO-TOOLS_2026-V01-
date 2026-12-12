@@ -150,6 +150,7 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
   const [promptAddValidation, setPromptAddValidation] = useState(true);
   const [promptModeSimulation, setPromptModeSimulation] = useState(false);
   const [showPromptMapping, setShowPromptMapping] = useState(false);
+  const [selectedUnknownSegment, setSelectedUnknownSegment] = useState<string | null>(null);
   const [promptMappings, setPromptMappings] = useState<Array<{id:string; keywords:string; intent:string; nodeType:string; configJson:string; enabled:boolean}>>(() => {
     try {
       const raw = localStorage.getItem('kjl_wf_prompt_mappings_v1');
@@ -398,6 +399,26 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
     setPromptMappings(next);
     try { localStorage.setItem('kjl_wf_prompt_mappings_v1', JSON.stringify(next)); } catch {}
   };
+
+  const PROMPT_INTENT_OPTIONS: Array<{ value: string; label: string; nodeType: string; configJson?: string }> = [
+    { value: 'source_select', label: 'Source: S?lection AutoCAD', nodeType: 'source_select_cad' },
+    { value: 'source_query', label: 'Source: Requ?te entit?s DWG', nodeType: 'source_query_entities' },
+    { value: 'source_scan_blocks', label: 'Source: Scanner les blocs', nodeType: 'source_scan_blocks' },
+    { value: 'source_layers', label: 'Source: Lire calques / m?tr?', nodeType: 'source_fetch_layers' },
+    { value: 'filter', label: 'Logique: Filtrer contexte', nodeType: 'logic_filter' },
+    { value: 'condition', label: 'Logique: Condition / branche', nodeType: 'logic_condition' },
+    { value: 'pause', label: 'Logique: Validation manuelle', nodeType: 'logic_pause' },
+    { value: 'transform', label: 'Action: Transformer (copier/d?placer/miroir/effacer)', nodeType: 'action_transform_handles', configJson: '{"transformMode":"erase"}' },
+    { value: 'cleanup', label: 'Action: Nettoyage DWG', nodeType: 'action_drawing_cleanup' },
+    { value: 'purge_blocks', label: 'Action: Purger blocs inutilis?s', nodeType: 'action_purge_blocks' },
+    { value: 'replace_blocks', label: 'Action: Remplacer blocs', nodeType: 'action_replace_blocks' },
+    { value: 'cad_command', label: 'Action: Commande AutoCAD', nodeType: 'action_cad_command', configJson: '{"command":"_.LINE","selectionMode":"none"}' },
+    { value: 'zoom', label: 'Sortie: Zoom AutoCAD', nodeType: 'output_zoom_entities' },
+    { value: 'export', label: 'Sortie: Export Excel/CSV (coordonn?es)', nodeType: 'output_export_excel', configJson: '{"exportProfile":"coordinates","format":"xlsx"}' },
+    { value: 'cad_table', label: 'Sortie: Tableau AutoCAD', nodeType: 'output_cad_table' },
+    { value: 'summary', label: 'Sortie: Bilan / synth?se', nodeType: 'output_summary_report' },
+    { value: 'takeoff', label: 'Action: M?tr? & MLeaders', nodeType: 'action_sync_takeoff_mleaders' },
+  ];
 
   const handlePreviewPrompt = () => {
     const trimmed = promptText.trim();
@@ -1192,7 +1213,7 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
                 }
               }}
               rows={2}
-              placeholder='Tapez une suite d?actions... ex: s?lectionn?, blocks "Pt", export coordonn?es vers excel'
+              placeholder={"Tapez une suite d'actions... ex: s?lectionn?, blocks \"Pt\", export coordonn?es vers excel"}
               className="flex-1 min-w-0 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500 resize-y"
             />
             <div className="flex flex-col gap-2 shrink-0">
@@ -1230,23 +1251,55 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
           </div>
 
           {showPromptMapping && (
-            <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-white/90 dark:bg-slate-950/60 p-3 space-y-2">
-              <div className="flex items-center justify-between gap-2">
+            <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-white/90 dark:bg-slate-950/60 p-3 space-y-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div>
                   <p className="text-[11px] font-semibold text-slate-800 dark:text-slate-100">Mapping MVP (apprentissage des commandes texte)</p>
-                  <p className="text-[10px] text-slate-500">Ajoute des mots-cl?s et mappe-les vers une intention/n?ud. (Stock? localement)</p>
+                  <p className="text-[10px] text-slate-500">Clique un chip <span className="text-rose-500 font-medium">Non reconnu</span> puis assigne-lui une action. Les r?gles sont stock?es localement (MVP).</p>
                 </div>
                 <button type="button" onClick={() => persistPromptMappings([...promptMappings, { id:`map_${Date.now()}`, keywords:'', intent:'filter', nodeType:'logic_filter', configJson:'', enabled:true }])} className="px-2 py-1 rounded-md border border-emerald-300 text-[10px] text-emerald-700 hover:bg-emerald-50">+ R?gle</button>
               </div>
-              <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
-                {promptMappings.length === 0 && <p className="text-[10px] text-slate-400">Aucune r?gle personnalis?e. Ajoute par ex. mots-cl?s ?coordonn?es points? ? export.</p>}
+
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 p-2 space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <p className="text-[10px] text-slate-600 dark:text-slate-300">
+                    Segment s?lectionn? : <span className="font-semibold text-slate-800 dark:text-slate-100">{selectedUnknownSegment || 'Aucun (clique un chip rouge "Non reconnu")'}</span>
+                  </p>
+                  {selectedUnknownSegment && (
+                    <button type="button" onClick={() => setSelectedUnknownSegment(null)} className="text-[10px] text-slate-400 hover:text-slate-600">Effacer</button>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <select
+                    defaultValue="export"
+                    onChange={(e) => {
+                      if (!selectedUnknownSegment) return;
+                      const opt = PROMPT_INTENT_OPTIONS.find(o => o.value === e.target.value);
+                      if (!opt) return;
+                      const next = [...promptMappings, { id:`map_${Date.now()}`, keywords:selectedUnknownSegment, intent:opt.value, nodeType:opt.nodeType, configJson: opt.configJson || '', enabled:true }];
+                      persistPromptMappings(next);
+                      addToast(`R?gle ajout?e: "${selectedUnknownSegment}" ? ${opt.label}`, 'success');
+                      setSelectedUnknownSegment(null);
+                    }}
+                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-[10px] min-w-[280px]"
+                    disabled={!selectedUnknownSegment}
+                  >
+                    <option value="export">Assigner ?? (choisir une action)</option>
+                    {PROMPT_INTENT_OPTIONS.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+                  </select>
+                  <span className="text-[10px] text-slate-400">Astuce : tu peux ensuite modifier la r?gle (mots-cl?s / config JSON) ci-dessous.</span>
+                </div>
+              </div>
+
+              <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
+                {promptMappings.length === 0 && <p className="text-[10px] text-slate-400">Aucune r?gle personnalis?e. Ajoute par ex. mots-cl?s ?coordonn?es points? ? Export coordonn?es.</p>}
                 {promptMappings.map((m, idx) => (
                   <div key={m.id} className="grid grid-cols-12 gap-2 items-center">
-                    <input value={m.keywords} onChange={(e)=>{ const next=[...promptMappings]; next[idx]={...m, keywords:e.target.value}; persistPromptMappings(next); }} placeholder="mots-cl?s (ex: coordonn?es, xyz)" className="col-span-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-[10px]" />
-                    <select value={m.intent} onChange={(e)=>{ const next=[...promptMappings]; next[idx]={...m, intent:e.target.value}; persistPromptMappings(next); }} className="col-span-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-[10px]">
-                      {['source_select','source_query','source_scan_blocks','source_layers','filter','condition','pause','transform','cleanup','purge_blocks','replace_blocks','cad_command','zoom','export','summary','cad_table','takeoff'].map(v=> <option key={v} value={v}>{v}</option>)}
+                    <input value={m.keywords} onChange={(e)=>{ const next=[...promptMappings]; next[idx]={...m, keywords:e.target.value}; persistPromptMappings(next); }} placeholder="mots-cl?s (ex: coordonn?es, xyz, points)" className="col-span-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-[10px]" />
+                    <select value={m.intent} onChange={(e)=>{ const opt = PROMPT_INTENT_OPTIONS.find(o=>o.value===e.target.value); const next=[...promptMappings]; next[idx]={...m, intent:e.target.value, nodeType: opt?.nodeType || m.nodeType, configJson: m.configJson || opt?.configJson || '' }; persistPromptMappings(next); }} className="col-span-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-[10px]">
+                      {PROMPT_INTENT_OPTIONS.map(opt=> <option key={opt.value} value={opt.value}>{opt.label}</option>)}
                     </select>
-                    <input value={m.configJson} onChange={(e)=>{ const next=[...promptMappings]; next[idx]={...m, configJson:e.target.value}; persistPromptMappings(next); }} placeholder='config JSON (ex: {"exportProfile":"coordinates"})' className="col-span-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-[10px] font-mono" />
+                    <input value={m.configJson} onChange={(e)=>{ const next=[...promptMappings]; next[idx]={...m, configJson:e.target.value}; persistPromptMappings(next); }} placeholder='config JSON (ex: {"exportProfile":"coordinates"})' className="col-span-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-[10px] font-mono" />
                     <label className="col-span-1 text-[10px] inline-flex items-center gap-1"><input type="checkbox" checked={m.enabled !== false} onChange={(e)=>{ const next=[...promptMappings]; next[idx]={...m, enabled:e.target.checked}; persistPromptMappings(next); }} />Actif</label>
                     <button type="button" onClick={()=>persistPromptMappings(promptMappings.filter(x=>x.id!==m.id))} className="col-span-1 text-[10px] text-rose-500 hover:underline">Suppr.</button>
                   </div>
@@ -1268,7 +1321,15 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
                   <button
                     key={`${chip.label}-${idx}`}
                     type="button"
-                    onClick={() => chip.nodeId && setSelectedNodeId(chip.nodeId)}
+                    onClick={() => {
+                      if (chip.nodeId) { setSelectedNodeId(chip.nodeId); return; }
+                      if (chip.status === 'unknown') {
+                        const raw = (chip.detail || chip.label).replace(/^Non reconnu\s*:\s*/i, '').trim();
+                        setShowPromptMapping(true);
+                        setSelectedUnknownSegment(raw);
+                        addToast(`Segment non reconnu s?lectionn?: "${raw}". Choisis une action dans Mapping MVP.`, 'info');
+                      }
+                    }}
                     className={`px-2 py-1 rounded-md border text-[10px] ${
                       chip.status === 'ok'
                         ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-800'
