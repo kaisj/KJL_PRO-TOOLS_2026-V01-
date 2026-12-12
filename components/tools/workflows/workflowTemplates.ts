@@ -5,6 +5,87 @@ import type {
   WorkflowNodeType,
 } from './workflowTypes';
 
+export interface CadCommandPreset {
+  id: string;
+  label: string;
+  command: string;
+  argsText: string;
+  selectionMode: 'pickfirst' | 'none';
+  outputCaptureMode: 'created' | 'modified' | 'merged' | 'upstream';
+  description: string;
+}
+
+export const CAD_COMMAND_PRESETS: CadCommandPreset[] = [
+  {
+    id: 'explode_capture',
+    label: 'Exploser & capturer résultats',
+    command: '_.EXPLODE',
+    argsText: '',
+    selectionMode: 'pickfirst',
+    outputCaptureMode: 'created',
+    description: 'Décompose les blocs/polylignes transmis et transmet les nouvelles entités créées.',
+  },
+  {
+    id: 'purge_all',
+    label: 'Purge profonde (-PURGE All)',
+    command: '_.-PURGE',
+    argsText: 'A\n*\nN',
+    selectionMode: 'none',
+    outputCaptureMode: 'upstream',
+    description: 'Purge tous les éléments non référencés sans boîte de dialogue.',
+  },
+  {
+    id: 'pedit_join',
+    label: 'Joindre polylignes (PEDIT)',
+    command: '_.PEDIT',
+    argsText: 'M\n<SELECTION>\n<ENTER>\nJ\n0.01\n<ENTER>',
+    selectionMode: 'pickfirst',
+    outputCaptureMode: 'merged',
+    description: 'Assemble les lignes/arcs/polylignes du flux avec une tolérance de 0.01.',
+  },
+  {
+    id: 'regen_all',
+    label: 'Régénérer toutes les vues',
+    command: '_.REGENALL',
+    argsText: '',
+    selectionMode: 'none',
+    outputCaptureMode: 'upstream',
+    description: 'Force le recalcul graphique de tout le dessin AutoCAD.',
+  },
+  {
+    id: 'zoom_extents',
+    label: 'Zoom Étendu (_ZOOM E)',
+    command: '_.ZOOM',
+    argsText: '_E',
+    selectionMode: 'none',
+    outputCaptureMode: 'upstream',
+    description: 'Cadre la vue active sur l’ensemble des objets du modèle.',
+  },
+  {
+    id: 'qsave_dwg',
+    label: 'Enregistrer le DWG (QSAVE)',
+    command: '_.QSAVE',
+    argsText: '',
+    selectionMode: 'none',
+    outputCaptureMode: 'upstream',
+    description: 'Sauvegarde silencieuse du dessin actif sur disque.',
+  },
+];
+
+export const MODAL_COMMAND_WARNINGS: Record<string, string> = {
+  PURGE: '_.-PURGE',
+  HATCH: '_.-HATCH',
+  BHATCH: '_.-BHATCH',
+  INSERT: '_.-INSERT',
+  LAYER: '_.-LAYER',
+  BLOCK: '_.-BLOCK',
+  PLOT: '_.-PLOT',
+  WBLOCK: '_.-WBLOCK',
+  STYLE: '_.-STYLE',
+  DIMSTYLE: '_.-DIMSTYLE',
+  EXPORTPDF: '_.-EXPORT',
+};
+
 export const WORKFLOW_NODE_CATALOG: WorkflowCatalogItem[] = [
   // SOURCES
   {
@@ -182,6 +263,97 @@ export const WORKFLOW_NODE_CATALOG: WorkflowCatalogItem[] = [
       purgeOldBlocks: false,
     },
   },
+  {
+    type: 'action_cad_command',
+    category: 'action',
+    label: 'Commande AutoCAD',
+    shortDesc: 'Exécuter toute commande AutoCAD / LISP avec PickFirst & capture',
+    hasInput: true,
+    outputs: [{ id: 'out', label: 'Capturés' }],
+    defaultConfig: {
+      presetId: 'explode_capture',
+      command: '_.EXPLODE',
+      argsText: '',
+      selectionMode: 'pickfirst',
+      suppressDialogs: true,
+      bringToFront: false,
+      outputCaptureMode: 'created',
+      maxCaptured: 1000,
+    },
+  },
+  {
+    type: 'action_cad_script',
+    category: 'action',
+    label: 'Macro / Script LISP',
+    shortDesc: 'Enchaîner commandes ou AutoLISP avec variables {{...}}',
+    hasInput: true,
+    outputs: [{ id: 'out', label: 'Exécuté' }],
+    defaultConfig: {
+      scriptText: '_.REGENALL',
+      selectionMode: 'pickfirst',
+      suppressDialogs: true,
+      bringToFront: false,
+      outputCaptureMode: 'merged',
+    },
+  },
+  {
+    type: 'action_distribute_polyline',
+    category: 'action',
+    label: 'Calepiner Polyligne',
+    shortDesc: 'Distribuer un bloc le long de la polyligne du flux',
+    hasInput: true,
+    outputs: [{ id: 'out', label: 'Blocs créés' }],
+    defaultConfig: {
+      polylineHandle: '',
+      blockName: 'PT',
+      layer: 'KJL_CALEPINAGE',
+      mode: 'fixed_step',
+      step: 5,
+      count: 10,
+      scale: 1,
+      alignTangent: true,
+      includeStart: true,
+      includeEnd: true,
+      autoCreateBlock: true,
+      autoNumber: true,
+      attrTag: 'NUM',
+      startNumber: 1,
+      padding: 2,
+      numberPrefix: '',
+    },
+  },
+  {
+    type: 'action_sync_takeoff_mleaders',
+    category: 'action',
+    label: 'Métré & MLeaders',
+    shortDesc: 'Calculer les longueurs/surfaces par calque et synchroniser les repères',
+    hasInput: true,
+    outputs: [{ id: 'out', label: 'Métrés' }],
+    defaultConfig: {
+      unitScale: 1.0,
+      layerName: '',
+      syncMLeaders: true,
+    },
+  },
+  {
+    type: 'action_edit_attributes',
+    category: 'action',
+    label: 'Éditer Attributs',
+    shortDesc: 'Mettre à jour ou renuméroter les attributs des blocs du flux',
+    hasInput: true,
+    outputs: [{ id: 'out', label: 'Attributs MAJ' }],
+    defaultConfig: {
+      mode: 'renumber',
+      attributeTag: '',
+      value: '',
+      prefix: 'P-',
+      suffix: '',
+      startNumber: 1,
+      step: 1,
+      padDigits: 2,
+      sortMode: 'left_right',
+    },
+  },
 
   // LOGIC
   {
@@ -215,6 +387,19 @@ export const WORKFLOW_NODE_CATALOG: WorkflowCatalogItem[] = [
     },
   },
   {
+    type: 'logic_foreach',
+    category: 'logic',
+    label: 'Boucle Calque / Bloc',
+    shortDesc: 'Répéter la suite du pipeline pour chaque calque ou bloc du flux',
+    hasInput: true,
+    outputs: [{ id: 'out', label: 'Par élément' }],
+    defaultConfig: {
+      iterateBy: 'layer',
+      filterPattern: '',
+      maxIterations: 25,
+    },
+  },
+  {
     type: 'logic_pause',
     category: 'logic',
     label: 'Validation Manuelle',
@@ -236,6 +421,20 @@ export const WORKFLOW_NODE_CATALOG: WorkflowCatalogItem[] = [
     outputs: [],
     defaultConfig: {
       bringToFront: true,
+    },
+  },
+  {
+    type: 'output_cad_table',
+    category: 'output',
+    label: 'Tableau AutoCAD',
+    shortDesc: 'Insérer un tableau natif AutoCAD (Table) avec les données du flux',
+    hasInput: true,
+    outputs: [],
+    defaultConfig: {
+      title: 'Synthèse Workflow KJL',
+      headerName: 'Élément / Calque',
+      headerCount: 'Valeur / Qté',
+      headerType: 'Détail / Type',
     },
   },
   {
@@ -571,6 +770,123 @@ export const WORKFLOW_TEMPLATES: WorkflowDefinition[] = [
       { id: 'be1', source: 'b1', sourcePort: 'out', target: 'b2', targetPort: 'in' },
       { id: 'be2', source: 'b2', sourcePort: 'out', target: 'b3', targetPort: 'in' },
       { id: 'be3', source: 'b2', sourcePort: 'out', target: 'b4', targetPort: 'in' },
+    ],
+  },
+  {
+    id: 'tpl_hybrid_explode_standardize',
+    name: 'Hybride : Exploser + Capturer + Standardiser',
+    description:
+      'Interroge des blocs cibles, exécute _.EXPLODE dans AutoCAD en capturant les nouvelles entités créées puis les migre sur un calque normalisé.',
+    category: 'Hybride Commandes',
+    routingMode: 'bezier',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    isTemplate: true,
+    nodes: [
+      {
+        id: 'he1',
+        type: 'source_query_entities',
+        label: 'Blocs à décomposer',
+        x: 80,
+        y: 160,
+        onError: 'stop',
+        config: { layer: '*', entityType: 'BLOCK', blockName: '', maxResults: 300 },
+      },
+      {
+        id: 'he2',
+        type: 'logic_pause',
+        label: 'Confirmer explosion',
+        x: 420,
+        y: 160,
+        onError: 'stop',
+        config: { prompt: 'Confirmez la décomposition (EXPLODE) des blocs détectés.' },
+      },
+      {
+        id: 'he3',
+        type: 'action_cad_command',
+        label: '_.EXPLODE (Capture créés)',
+        x: 760,
+        y: 160,
+        onError: 'stop',
+        config: {
+          presetId: 'explode_capture',
+          command: '_.EXPLODE',
+          argsText: '',
+          selectionMode: 'pickfirst',
+          suppressDialogs: true,
+          bringToFront: false,
+          outputCaptureMode: 'created',
+          maxCaptured: 1000,
+        },
+      },
+      {
+        id: 'he4',
+        type: 'action_batch_modify',
+        label: 'Migrer entités créées',
+        x: 1100,
+        y: 160,
+        onError: 'stop',
+        config: {
+          layer: 'KJL_STANDARD',
+          newLayerColor: '3',
+          color: 'ByLayer',
+          linetype: 'ByLayer',
+          lineweight: 'ByLayer',
+          linetypeScale: '',
+        },
+      },
+    ],
+    edges: [
+      { id: 'hee1', source: 'he1', sourcePort: 'out', target: 'he2', targetPort: 'in' },
+      { id: 'hee2', source: 'he2', sourcePort: 'out', target: 'he3', targetPort: 'in' },
+      { id: 'hee3', source: 'he3', sourcePort: 'out', target: 'he4', targetPort: 'in' },
+    ],
+  },
+  {
+    id: 'tpl_hybrid_takeoff_table_excel',
+    name: 'Hybride : Métré + Tableau AutoCAD + Excel',
+    description:
+      'Calcule le métré des calques et synchronise les repères MLeader, insère un Tableau AutoCAD natif et exporte vers Excel.',
+    category: 'Métré & Livrables',
+    routingMode: 'bezier',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    isTemplate: true,
+    nodes: [
+      {
+        id: 'ht1',
+        type: 'action_sync_takeoff_mleaders',
+        label: 'Métré & Sync MLeaders',
+        x: 80,
+        y: 160,
+        onError: 'stop',
+        config: { unitScale: 1.0, layerName: '', syncMLeaders: true },
+      },
+      {
+        id: 'ht2',
+        type: 'output_cad_table',
+        label: 'Tableau Métré DWG',
+        x: 440,
+        y: 80,
+        onError: 'continue',
+        config: {
+          title: 'Métré Réseaux & Calques',
+          headerName: 'Calque',
+          headerCount: 'Longueur / Surface',
+          headerType: 'Objets',
+        },
+      },
+      {
+        id: 'ht3',
+        type: 'output_export_excel',
+        label: 'Export Métré (.xlsx)',
+        x: 440,
+        y: 260,
+        onError: 'continue',
+        config: { format: 'xlsx', filePrefix: 'Metre_Calques_DWG' },
+      },
+    ],
+    edges: [
+      { id: 'hte1', source: 'ht1', sourcePort: 'out', target: 'ht2', targetPort: 'in' },
+      { id: 'hte2', source: 'ht1', sourcePort: 'out', target: 'ht3', targetPort: 'in' },
     ],
   },
 ];

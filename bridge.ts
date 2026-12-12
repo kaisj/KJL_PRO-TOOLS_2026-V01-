@@ -680,6 +680,65 @@ export const CADService = {
   }) {
     return requestAPI("query_batch_objects", payload, 60000);
   },
+  async executeCadCommand(payload: {
+    command?: string;
+    args?: string[];
+    scriptLines?: string[];
+    handles?: string[];
+    selectionMode?: 'pickfirst' | 'none';
+    suppressDialogs?: boolean;
+    bringToFront?: boolean;
+    outputCaptureMode?: 'created' | 'modified' | 'merged' | 'upstream';
+    maxCaptured?: number;
+    timeoutMs?: number;
+  }): Promise<{
+    success: boolean;
+    command?: string;
+    selectionInjected?: number;
+    outputCaptureMode?: string;
+    createdCount?: number;
+    modifiedCount?: number;
+    lispLinesSent?: number;
+    createdHandles?: string[];
+    modifiedHandles?: string[];
+    count?: number;
+    items?: Array<Record<string, any>>;
+    error?: string;
+  }> {
+    return requestAPI("execute_cad_command", payload, 185000);
+  },
+  async getRecentCommands(): Promise<{
+    success: boolean;
+    commands?: Array<{
+      command: string;
+      document?: string;
+      layer?: string;
+      timestampMs?: number;
+    }>;
+  }> {
+    return requestAPI("get_recent_commands", {}, 15000);
+  },
+  async batchEditAttributes(payload: {
+    handles: string[];
+    attributeTag?: string;
+    mode: 'set' | 'renumber' | 'prefix_suffix';
+    value?: string;
+    prefix?: string;
+    suffix?: string;
+    startNumber?: number;
+    step?: number;
+    padDigits?: number;
+    sortMode?: 'none' | 'left_right' | 'top_bottom';
+  }): Promise<{
+    success: boolean;
+    updatedBlocks?: number;
+    updatedAttributes?: number;
+    count?: number;
+    items?: Array<Record<string, any>>;
+    error?: string;
+  }> {
+    return requestAPI("batch_edit_attributes", payload, 120000);
+  },
   async createImplantationTable(payload: {
     polylineHandle?: string;
     coords?: Array<{ x: number; y: number; z?: number }>;
@@ -795,7 +854,10 @@ export const CADService = {
   async getBlockHeatmap() {
     return requestAPI("get_block_heatmap", {}, 120000);
   },
-  async createCADTable(data: Record<string, unknown>, settings: Record<string, unknown>) {
+  async createCADTable(
+    data: Record<string, unknown> | Array<Record<string, unknown>>,
+    settings: Record<string, unknown>
+  ) {
     return requestAPI("create_cad_table", { data, settings });
   },
   async exportCounterExcel(data: Record<string, unknown>, settings: Record<string, unknown>) {

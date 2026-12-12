@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronUp,
+  Copy,
+  CopyPlus,
   Download,
   FilePlus2,
   FolderOpen,
@@ -15,9 +17,12 @@ import {
   Plus,
   RotateCcw,
   Save,
+  Search,
   Square,
+  Star,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { CADService } from '../../../bridge';
 import { readCachedJSON, writeCachedJSON } from '../../../utils/localCache';
@@ -132,6 +137,14 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
   // Palette, drawers & interactive help
   const [showPalette, setShowPalette] = useState(true);
   const [showTemplateMenu, setShowTemplateMenu] = useState(false);
+  const [menuSearch, setMenuSearch] = useState('');
+  const [saveAsModal, setSaveAsModal] = useState<{
+    source: WorkflowDefinition;
+    name: string;
+    category: string;
+    description: string;
+    isPinned: boolean;
+  } | null>(null);
   const [showLogsDrawer, setShowLogsDrawer] = useState(false);
   const [inspectHelpActive, setInspectHelpActive] = useState(false);
   const [tourActive, setTourActive] = useState(false);
@@ -274,9 +287,11 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
 
   const handleSaveCurrentWorkflow = () => {
     const isBuiltInTemplate = workflow.isTemplate;
-    const targetId = isBuiltInTemplate
-      ? `wf_${Date.now().toString(36)}`
-      : workflow.id || `wf_${Date.now().toString(36)}`;
+    if (isBuiltInTemplate) {
+      handleOpenSaveAsModal(workflow, false);
+      return;
+    }
+    const targetId = workflow.id || `wf_${Date.now().toString(36)}`;
 
     const toSave: WorkflowDefinition = {
       ...cloneWorkflow(workflow),
@@ -293,6 +308,116 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
     setWorkflow(toSave);
     writeCachedJSON(STORAGE_KEY, nextList);
     addToast(`Workflow « ${toSave.name} » enregistré.`, 'success');
+  };
+
+  const handleOpenSaveAsModal = (sourceDef: WorkflowDefinition = workflow, appendCopySuffix = true) => {
+    const baseName = sourceDef.name.trim() || 'Nouveau Pipeline CAD';
+    const nextName =
+      appendCopySuffix && !sourceDef.isTemplate ? `${baseName} (copie)` : baseName;
+    setSaveAsModal({
+      source: cloneWorkflow(sourceDef),
+      name: nextName,
+      category: sourceDef.category || 'Personnalisé',
+      description: sourceDef.description || '',
+      isPinned: Boolean(sourceDef.isPinned ?? true),
+    });
+    setShowTemplateMenu(false);
+  };
+
+  const handleConfirmSaveAs = (alsoExportJson = false) => {
+    if (!saveAsModal) return;
+    const cleanName = saveAsModal.name.trim();
+    if (!cleanName) {
+      addToast('Donnez un nom au pipeline avant de l’enregistrer.', 'warning');
+      return;
+    }
+
+    const newId = `wf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+    const savedCopy: WorkflowDefinition = {
+      ...cloneWorkflow(saveAsModal.source),
+      id: newId,
+      name: cleanName,
+      category: saveAsModal.category.trim() || 'Personnalisé',
+      description: saveAsModal.description.trim(),
+      isTemplate: false,
+      isPinned: saveAsModal.isPinned,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const nextList = [savedCopy, ...savedWorkflows];
+    setSavedWorkflows(nextList);
+    setWorkflow(savedCopy);
+    writeCachedJSON(STORAGE_KEY, nextList);
+    setSaveAsModal(null);
+    addToast(`Pipeline « ${cleanName} » enregistré sous votre bibliothèque réutilisable.`, 'success');
+
+    if (alsoExportJson) {
+      const blob = new Blob([JSON.stringify(savedCopy, null, 2)], {
+        type: 'application/json',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${cleanName.replace(/[^\w\-]+/g, '_') || 'workflow'}.kjlflow.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+  };
+
+  const handleTogglePinSavedWorkflow = (id: string) => {
+    const nextList = savedWorkflows.map((w) =>
+      w.id === id ? { ...w, isPinned: !w.isPinned } : w
+    );
+    setSavedWorkflows(nextList);
+    if (workflow.id === id) {
+      setWorkflow((prev) => ({ ...prev, isPinned: !prev.isPinned }));
+    }
+    writeCachedJSON(STORAGE_KEY, nextList);
+  };
+
+  const handleInsertSavedIntoCanvas = (snippet: WorkflowDefinition) => {
+    if (snippet.nodes.length === 0) return;
+    const minSrcX = Math.min(...snippet.nodes.map((n) => n.x));
+    const minSrcY = Math.min(...snippet.nodes.map((n) => n.y));
+    const maxCurrX =
+      workflow.nodes.length > 0 ? Math.max(...workflow.nodes.map((n) => n.x)) + 340 : 80;
+    const baseY = workflow.nodes.length > 0 ? Math.min(...workflow.nodes.map((n) => n.y)) : 140;
+
+    const idMap = new Map<string, string>();
+    const stamp = Date.now().toString(36);
+    const clonedNodes: WorkflowNode[] = snippet.nodes.map((n, idx) => {
+      const newId = `node_${stamp}_${idx}_${Math.random().toString(36).slice(2, 5)}`;
+      idMap.set(n.id, newId);
+      return {
+        ...n,
+        id: newId,
+        x: Math.round((maxCurrX + (n.x - minSrcX)) / 20) * 20,
+        y: Math.round((baseY + (n.y - minSrcY)) / 20) * 20,
+        config: { ...(n.config || {}) },
+      };
+    });
+
+    const clonedEdges: WorkflowEdge[] = snippet.edges
+      .filter((e) => idMap.has(e.source) && idMap.has(e.target))
+      .map((e, idx) => ({
+        ...e,
+        id: `edge_${stamp}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
+        source: idMap.get(e.source)!,
+        target: idMap.get(e.target)!,
+      }));
+
+    setWorkflow((prev) => ({
+      ...prev,
+      nodes: [...prev.nodes, ...clonedNodes],
+      edges: [...prev.edges, ...clonedEdges],
+      updatedAt: new Date().toISOString(),
+    }));
+    if (clonedNodes[0]) setSelectedNodeId(clonedNodes[0].id);
+    setShowTemplateMenu(false);
+    addToast(
+      `« ${snippet.name} » inséré dans le graphe (+${clonedNodes.length} étapes).`,
+      'success'
+    );
   };
 
   const handleDeleteSavedWorkflow = (id: string) => {
@@ -639,81 +764,164 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
             </button>
 
             {showTemplateMenu && (
-              <div className="absolute right-0 mt-1.5 w-80 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-2xl z-50 overflow-hidden">
-                <div className="px-3 py-2 bg-slate-50 dark:bg-slate-950 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                    Modèles prêts à l’emploi
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleNewBlankWorkflow}
-                    className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1"
-                  >
-                    <FilePlus2 size={12} />
-                    Vierge
-                  </button>
-                </div>
-                <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-60 overflow-y-auto">
-                  {WORKFLOW_TEMPLATES.map((tpl) => (
+              <div className="absolute right-0 mt-1.5 w-96 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-2xl z-50 overflow-hidden">
+                <div className="p-2.5 bg-slate-50 dark:bg-slate-950 border-b border-slate-100 dark:border-slate-800 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      Bibliothèque & Modèles réutilisables
+                    </span>
                     <button
-                      key={tpl.id}
                       type="button"
-                      onClick={() => loadWorkflowDefinition(tpl)}
-                      className="w-full px-3 py-2.5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
+                      onClick={handleNewBlankWorkflow}
+                      className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                          {tpl.name}
-                        </span>
-                        <span className="text-[10px] font-mono text-slate-400">
-                          {tpl.nodes.length} nœuds
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">
-                        {tpl.description}
-                      </p>
+                      <FilePlus2 size={12} />
+                      Nouveau vierge
                     </button>
-                  ))}
+                  </div>
+                  <div className="relative">
+                    <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      value={menuSearch}
+                      onChange={(e) => setMenuSearch(e.target.value)}
+                      placeholder="Filtrer par nom ou catégorie..."
+                      className="w-full pl-7 pr-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-800 dark:text-slate-200 focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
                 </div>
 
                 {savedWorkflows.length > 0 && (
                   <>
-                    <div className="px-3 py-2 bg-slate-50 dark:bg-slate-950 border-y border-slate-100 dark:border-slate-800">
+                    <div className="px-3 py-1.5 bg-slate-50/70 dark:bg-slate-950/70 border-b border-slate-100 dark:border-slate-800">
                       <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
                         Mes pipelines enregistrés ({savedWorkflows.length})
                       </span>
                     </div>
-                    <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-44 overflow-y-auto">
-                      {savedWorkflows.map((sw) => (
-                        <div
-                          key={sw.id}
-                          className="px-3 py-2 flex items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-slate-800/60"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => loadWorkflowDefinition(sw)}
-                            className="flex-1 min-w-0 text-left"
+                    <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-52 overflow-y-auto">
+                      {[...savedWorkflows]
+                        .sort((a, b) => Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned)))
+                        .filter((sw) => {
+                          const q = menuSearch.trim().toLowerCase();
+                          if (!q) return true;
+                          return (
+                            sw.name.toLowerCase().includes(q) ||
+                            (sw.category || '').toLowerCase().includes(q) ||
+                            (sw.description || '').toLowerCase().includes(q)
+                          );
+                        })
+                        .map((sw) => (
+                          <div
+                            key={sw.id}
+                            className="px-3 py-2 flex items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-slate-800/60"
                           >
-                            <p className="text-xs font-medium text-slate-800 dark:text-slate-100 truncate">
-                              {sw.name}
-                            </p>
-                            <p className="text-[10px] font-mono text-slate-400">
-                              {sw.nodes.length} étapes
-                            </p>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteSavedWorkflow(sw.id)}
-                            title="Supprimer"
-                            className="p-1 text-slate-400 hover:text-red-500"
-                          >
-                            <Trash2 size={12} />
-                          </button>
-                        </div>
-                      ))}
+                            <button
+                              type="button"
+                              onClick={() => loadWorkflowDefinition(sw)}
+                              className="flex-1 min-w-0 text-left"
+                            >
+                              <div className="flex items-center gap-1.5">
+                                {sw.isPinned && (
+                                  <Star size={11} className="text-amber-500 fill-amber-500 shrink-0" />
+                                )}
+                                <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                                  {sw.name}
+                                </p>
+                              </div>
+                              <p className="text-[10.5px] font-mono text-slate-400 truncate">
+                                {sw.category || 'Personnalisé'} · {sw.nodes.length} étapes
+                              </p>
+                            </button>
+                            <div className="flex items-center gap-0.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleTogglePinSavedWorkflow(sw.id)}
+                                title={sw.isPinned ? 'Retirer des favoris' : 'Épingler en favori'}
+                                className={`p-1 rounded transition-colors ${
+                                  sw.isPinned
+                                    ? 'text-amber-500 hover:bg-amber-500/10'
+                                    : 'text-slate-400 hover:text-amber-500'
+                                }`}
+                              >
+                                <Star size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleInsertSavedIntoCanvas(sw)}
+                                title="Réutiliser : insérer dans le graphe courant"
+                                className="p-1 rounded text-slate-400 hover:text-emerald-500"
+                              >
+                                <Plus size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleOpenSaveAsModal(sw, true)}
+                                title="Dupliquer / Sauvegarder sous…"
+                                className="p-1 rounded text-slate-400 hover:text-sky-500"
+                              >
+                                <Copy size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteSavedWorkflow(sw.id)}
+                                title="Supprimer"
+                                className="p-1 rounded text-slate-400 hover:text-red-500"
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
                     </div>
                   </>
                 )}
+
+                <div className="px-3 py-1.5 bg-slate-50/70 dark:bg-slate-950/70 border-y border-slate-100 dark:border-slate-800">
+                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    Modèles prêts à l’emploi ({WORKFLOW_TEMPLATES.length})
+                  </span>
+                </div>
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-56 overflow-y-auto">
+                  {WORKFLOW_TEMPLATES.filter((tpl) => {
+                    const q = menuSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      tpl.name.toLowerCase().includes(q) ||
+                      (tpl.category || '').toLowerCase().includes(q) ||
+                      (tpl.description || '').toLowerCase().includes(q)
+                    );
+                  }).map((tpl) => (
+                    <div
+                      key={tpl.id}
+                      className="px-3 py-2 flex items-start justify-between gap-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => loadWorkflowDefinition(tpl)}
+                        className="flex-1 min-w-0 text-left"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                            {tpl.name}
+                          </span>
+                          <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                            {tpl.nodes.length} nœuds
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">
+                          {tpl.description}
+                        </p>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleInsertSavedIntoCanvas(tpl)}
+                        title="Insérer ce modèle dans le graphe courant"
+                        className="p-1 mt-0.5 rounded text-slate-400 hover:text-emerald-500 shrink-0"
+                      >
+                        <Plus size={12} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>
@@ -722,11 +930,21 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
             <button
               type="button"
               onClick={handleSaveCurrentWorkflow}
-              title="Enregistrer ce workflow"
+              title="Enregistrer le pipeline actif"
               className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-emerald-500 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap transition-colors"
             >
               <Save size={13} />
               Sauvegarder
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleOpenSaveAsModal(workflow, true)}
+              title="Sauvegarder sous un nouveau nom pour réutiliser plus tard"
+              className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-sky-500 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <CopyPlus size={13} className="text-sky-500" />
+              Sauvegarder sous…
             </button>
 
             <button
@@ -1070,6 +1288,135 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
         onClose={() => setTourActive(false)}
         onPrepareStep={handlePrepareTourStep}
       />
+
+      {/* Save As Reusable Pipeline Modal */}
+      {saveAsModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[2px] flex items-center justify-center p-4"
+          onClick={() => setSaveAsModal(null)}
+        >
+          <div
+            className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <CopyPlus size={16} className="text-sky-500" />
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Sauvegarder sous un nouveau pipeline
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSaveAsModal(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                  Nom du pipeline réutilisable
+                </label>
+                <input
+                  autoFocus
+                  value={saveAsModal.name}
+                  onChange={(e) =>
+                    setSaveAsModal((prev) => (prev ? { ...prev, name: e.target.value } : null))
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleConfirmSaveAs(false);
+                    if (e.key === 'Escape') setSaveAsModal(null);
+                  }}
+                  placeholder="Ex: Standardisation VRD + Purge"
+                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                  Catégorie métier
+                </label>
+                <input
+                  list="kjl-workflow-categories"
+                  value={saveAsModal.category}
+                  onChange={(e) =>
+                    setSaveAsModal((prev) => (prev ? { ...prev, category: e.target.value } : null))
+                  }
+                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
+                />
+                <datalist id="kjl-workflow-categories">
+                  <option value="VRD & Réseaux" />
+                  <option value="Électricité & Blocs" />
+                  <option value="Livraison & Normes" />
+                  <option value="Métré & Tableaux" />
+                  <option value="Macros AutoCAD" />
+                  <option value="Personnalisé" />
+                </datalist>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                  Description / Usage prévu
+                </label>
+                <textarea
+                  rows={2}
+                  value={saveAsModal.description}
+                  onChange={(e) =>
+                    setSaveAsModal((prev) =>
+                      prev ? { ...prev, description: e.target.value } : null
+                    )
+                  }
+                  placeholder="Décrivez brièvement quand réutiliser ce pipeline..."
+                  className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={saveAsModal.isPinned}
+                  onChange={(e) =>
+                    setSaveAsModal((prev) =>
+                      prev ? { ...prev, isPinned: e.target.checked } : null
+                    )
+                  }
+                  className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                />
+                Épingler en favori en haut de « Modèles & Pipelines »
+              </label>
+            </div>
+
+            <div className="px-5 py-3.5 bg-slate-50 dark:bg-slate-950 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSaveAsModal(null)}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                onClick={() => handleConfirmSaveAs(true)}
+                className="px-3 py-1.5 rounded-lg border border-sky-300 dark:border-sky-700 text-xs font-medium text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-950/40 flex items-center gap-1.5"
+              >
+                <Download size={13} />
+                Enregistrer + JSON
+              </button>
+              <button
+                type="button"
+                onClick={() => handleConfirmSaveAs(false)}
+                className="px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5"
+              >
+                <Save size={13} />
+                Enregistrer
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

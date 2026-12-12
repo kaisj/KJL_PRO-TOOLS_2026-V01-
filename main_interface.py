@@ -1226,6 +1226,41 @@ def api_query_batch_objects():
     ))
 
 
+@app.route('/api/execute_cad_command', methods=['POST'])
+def api_execute_cad_command():
+    """Exécute une commande ou macro AutoCAD avec injection PickFirst et capture différentielle."""
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/execute_cad_command",
+        req_data,
+        timeout=185.0,
+        error_prefix="Exécution de la commande AutoCAD impossible",
+    ))
+
+
+@app.route('/api/get_recent_commands', methods=['GET', 'POST'])
+def api_get_recent_commands():
+    """Récupère les dernières commandes AutoCAD exécutées par l'utilisateur."""
+    return jsonify(cad_proxy(
+        "cad/get_recent_commands",
+        {},
+        timeout=15.0,
+        error_prefix="Lecture de l'historique des commandes AutoCAD impossible",
+    ))
+
+
+@app.route('/api/batch_edit_attributes', methods=['POST'])
+def api_batch_edit_attributes():
+    """Modifie ou renumérote en lot les attributs de blocs AutoCAD."""
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/batch_edit_attributes",
+        req_data,
+        timeout=120.0,
+        error_prefix="Édition des attributs AutoCAD impossible",
+    ))
+
+
 @app.route('/api/import_excel', methods=['POST'])
 def api_import_excel():
     """Importe des données depuis Excel/CSV ou JSON vers AutoCAD."""

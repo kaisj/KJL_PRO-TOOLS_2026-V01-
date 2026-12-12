@@ -6,6 +6,7 @@ import {
   Eraser,
   Eye,
   EyeOff,
+  FileCode2,
   FileSpreadsheet,
   Filter,
   GitBranch,
@@ -18,10 +19,16 @@ import {
   Palette,
   PauseCircle,
   Plus,
+  Repeat,
   Replace,
+  Route,
+  Ruler,
   Search,
   Sparkles,
   Spline,
+  Table2,
+  Tag,
+  Terminal,
   Trash2,
   Wand2,
   XCircle,
@@ -107,14 +114,28 @@ function getNodeIcon(type: WorkflowNodeType, size = 15) {
       return <Trash2 size={size} />;
     case 'action_replace_blocks':
       return <Replace size={size} />;
+    case 'action_cad_command':
+      return <Terminal size={size} />;
+    case 'action_cad_script':
+      return <FileCode2 size={size} />;
+    case 'action_distribute_polyline':
+      return <Route size={size} />;
+    case 'action_sync_takeoff_mleaders':
+      return <Ruler size={size} />;
+    case 'action_edit_attributes':
+      return <Tag size={size} />;
     case 'logic_filter':
       return <Filter size={size} />;
     case 'logic_condition':
       return <GitBranch size={size} />;
+    case 'logic_foreach':
+      return <Repeat size={size} />;
     case 'logic_pause':
       return <PauseCircle size={size} />;
     case 'output_zoom_entities':
       return <ZoomIn size={size} />;
+    case 'output_cad_table':
+      return <Table2 size={size} />;
     case 'output_export_excel':
       return <FileSpreadsheet size={size} />;
     case 'output_summary_report':
@@ -223,6 +244,42 @@ function summarizeNodeConfig(node: WorkflowNode): { text: string; swatch?: strin
       return {
         text: `Cible: ${c.targetBlockName || '(à définir)'}`,
       };
+    case 'action_cad_command':
+      return {
+        text: `${c.command || '_.CMD'} · ${c.outputCaptureMode || 'created'}`,
+      };
+    case 'action_cad_script': {
+      const lineCount = String(c.scriptText || '')
+        .split(/\r?\n/)
+        .filter((l) => l.trim()).length;
+      return {
+        text: `${lineCount} ligne(s) · ${c.outputCaptureMode || 'merged'}`,
+      };
+    }
+    case 'action_distribute_polyline':
+      return {
+        text: `${c.blockName || 'PT'} · ${
+          c.mode === 'equal_division'
+            ? `${c.count ?? 10} div.`
+            : c.mode === 'segment_midpoints'
+              ? 'Milieux'
+              : `Pas ${c.step ?? 5}`
+        }`,
+      };
+    case 'action_sync_takeoff_mleaders':
+      return {
+        text: `${c.layerName || 'Tous calques'} · ×${c.unitScale ?? 1}${c.syncMLeaders !== false ? ' + MLeaders' : ''}`,
+      };
+    case 'action_edit_attributes':
+      return {
+        text: `${
+          c.mode === 'set'
+            ? `= ${c.value || '…'}`
+            : c.mode === 'prefix_suffix'
+              ? `${c.prefix || ''}*${c.suffix || ''}`
+              : `Renum #${c.startNumber ?? 1}`
+        } · Tag ${c.attributeTag || '1er'}`,
+      };
     case 'logic_filter':
       return {
         text: `Bloc: ${c.blockPattern || '*'} · Calque: ${c.layerPattern || '*'}`,
@@ -240,10 +297,16 @@ function summarizeNodeConfig(node: WorkflowNode): { text: string; swatch?: strin
                 : '>';
       return { text: `Si total ${op} ${c.threshold ?? 0}` };
     }
+    case 'logic_foreach':
+      return {
+        text: `Pour chaque ${c.iterateBy === 'block' ? 'bloc' : 'calque'}${c.filterPattern ? ` (${c.filterPattern})` : ''}`,
+      };
     case 'logic_pause':
       return { text: 'Attente de confirmation opérateur' };
     case 'output_zoom_entities':
       return { text: 'Cadrage AutoCAD sur le résultat' };
+    case 'output_cad_table':
+      return { text: c.title || 'Tableau AutoCAD' };
     case 'output_export_excel':
       return {
         text: `${c.filePrefix || 'Export'}.${c.format === 'csv' ? 'csv' : 'xlsx'}`,

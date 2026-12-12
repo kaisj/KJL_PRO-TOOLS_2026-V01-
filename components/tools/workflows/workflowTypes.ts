@@ -14,12 +14,19 @@ export type WorkflowNodeType =
   | 'action_drawing_cleanup'
   | 'action_purge_blocks'
   | 'action_replace_blocks'
+  | 'action_cad_command'
+  | 'action_cad_script'
+  | 'action_distribute_polyline'
+  | 'action_sync_takeoff_mleaders'
+  | 'action_edit_attributes'
   | 'logic_condition'
   | 'logic_filter'
   | 'logic_pause'
+  | 'logic_foreach'
   | 'output_zoom_entities'
   | 'output_export_excel'
-  | 'output_summary_report';
+  | 'output_summary_report'
+  | 'output_cad_table';
 
 export type WorkflowPortId = 'in' | 'out' | 'true' | 'false';
 
@@ -52,6 +59,7 @@ export interface WorkflowDefinition {
   edges: WorkflowEdge[];
   updatedAt: string;
   isTemplate?: boolean;
+  isPinned?: boolean;
 }
 
 export type NodeRunStatus =

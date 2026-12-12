@@ -47,6 +47,7 @@ public sealed class BridgeRuntime
     private readonly HashSet<IntPtr> _hookedDbs = new();
     private readonly object _eventLock = new();
     private readonly HashSet<string> _activeCommands = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<object> _recentCommands = new();
     private int _activeSaveCount;
     private long _lastIdleRefreshTick;
     private int _activePort = PluginEntry.DefaultPort;
@@ -78,6 +79,14 @@ public sealed class BridgeRuntime
     }
 
     public BridgeSnapshot GetSnapshot() => _snapshot;
+
+    public List<object> GetRecentCommands()
+    {
+        lock (_eventLock)
+        {
+            return new List<object>(_recentCommands);
+        }
+    }
 
     public bool IsBusyOrSaving
     {
@@ -381,7 +390,37 @@ public sealed class BridgeRuntime
         lock (_eventLock)
         {
             if (!string.IsNullOrWhiteSpace(cmd))
+            {
                 _activeCommands.Remove(cmd);
+                var trimmed = cmd.Trim();
+                if (!trimmed.StartsWith("KJL_", StringComparison.OrdinalIgnoreCase) &&
+                    !trimmed.StartsWith("KJLBRIDGE", StringComparison.OrdinalIgnoreCase))
+                {
+                    var activeDoc = AcadApp.DocumentManager.MdiActiveDocument;
+                    var docName = "";
+                    var layerName = "";
+                    try
+                    {
+                        docName = activeDoc != null ? Path.GetFileName(activeDoc.Name) : "";
+                        layerName = activeDoc?.Database != null
+                            ? (AcadApp.GetSystemVariable("CLAYER")?.ToString() ?? "")
+                            : "";
+                    }
+                    catch { }
+
+                    _recentCommands.Insert(0, new
+                    {
+                        command = trimmed,
+                        document = docName,
+                        layer = layerName,
+                        timestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                    });
+                    if (_recentCommands.Count > 25)
+                    {
+                        _recentCommands.RemoveRange(25, _recentCommands.Count - 25);
+                    }
+                }
+            }
         }
         RefreshSnapshot();
     }

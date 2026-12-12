@@ -4361,4 +4361,456 @@ public sealed class CadDocumentOps
             return rows;
         });
     }
+
+    public Task<object> GetRecentCommandsAsync()
+    {
+        return Task.FromResult<object>(new
+        {
+            success = true,
+            commands = _runtime.GetRecentCommands()
+        });
+    }
+
+    public Task<object> ExecuteCadCommandAsync(JsonElement body)
+    {
+        string command = CadHelpers.GetString(body, "command").Trim();
+        string selectionMode = CadHelpers.GetString(body, "selectionMode", "pickfirst").Trim().ToLowerInvariant();
+        if (selectionMode is not ("pickfirst" or "none"))
+            selectionMode = "pickfirst";
+
+        bool suppressDialogs = CadHelpers.GetBool(body, "suppressDialogs", true);
+        bool bringToFront = CadHelpers.GetBool(body, "bringToFront", false);
+        string outputCaptureMode = CadHelpers.GetString(body, "outputCaptureMode", "created").Trim().ToLowerInvariant();
+        if (outputCaptureMode is not ("created" or "modified" or "merged" or "upstream"))
+            outputCaptureMode = "created";
+
+        int maxCaptured = CadHelpers.Clamp(CadHelpers.GetInt(body, "maxCaptured", 1000), 10, 5000);
+        int timeoutMs = CadHelpers.Clamp(CadHelpers.GetInt(body, "timeoutMs", 60000), 3000, 180000);
+
+        var argList = new List<string>();
+        if (body.TryGetProperty("args", out var argsEl) && argsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in argsEl.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String)
+                    argList.Add(item.GetString() ?? "");
+                else if (item.ValueKind != JsonValueKind.Null && item.ValueKind != JsonValueKind.Undefined)
+                    argList.Add(item.GetRawText());
+            }
+        }
+
+        var scriptLines = new List<string>();
+        if (body.TryGetProperty("scriptLines", out var scriptEl) && scriptEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in scriptEl.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String)
+                {
+                    var line = (item.GetString() ?? "").Trim();
+                    if (!string.IsNullOrEmpty(line))
+                        scriptLines.Add(line);
+                }
+            }
+        }
+
+        var handleList = new List<string>();
+        if (body.TryGetProperty("handles", out var handlesEl) && handlesEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in handlesEl.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String)
+                {
+                    var h = (item.GetString() ?? "").Trim();
+                    if (!string.IsNullOrEmpty(h))
+                        handleList.Add(h);
+                }
+            }
+        }
+
+        if (string.IsNullOrEmpty(command) && scriptLines.Count == 0)
+            throw new ApiException(400, "Spécifiez une commande AutoCAD ou un script à exécuter.");
+
+        return _runtime.ExecuteInCommandContextAsync<object>(doc =>
+        {
+            var db = doc.Database;
+            var ed = doc.Editor;
+
+            var upstreamIds = new List<ObjectId>();
+            var upstreamHandleSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (handleList.Count > 0)
+            {
+                using var resolveTr = db.TransactionManager.StartTransaction();
+                foreach (var h in handleList)
+                {
+                    if (CadHelpers.TryResolveHandle(db, h, out var oid) && !oid.IsNull && !oid.IsErased)
+                    {
+                        if (resolveTr.GetObject(oid, OpenMode.ForRead) is Entity ent && !ent.IsErased)
+                        {
+                            upstreamIds.Add(oid);
+                            upstreamHandleSet.Add(ent.Handle.ToString());
+                        }
+                    }
+                }
+                resolveTr.Commit();
+            }
+
+            if (selectionMode == "pickfirst" && upstreamIds.Count > 0)
+            {
+                ed.SetImpliedSelection(upstreamIds.ToArray());
+            }
+            else
+            {
+                ed.SetImpliedSelection(CadHelpers.EmptyArray<ObjectId>());
+            }
+
+            var createdIds = new List<ObjectId>();
+            var createdSet = new HashSet<ObjectId>();
+            var modifiedIds = new List<ObjectId>();
+            var modifiedSet = new HashSet<ObjectId>();
+
+            void OnObjectAppended(object? sender, ObjectEventArgs e)
+            {
+                if (e.DBObject is Entity ent && !ent.IsErased && createdSet.Add(ent.ObjectId))
+                {
+                    createdIds.Add(ent.ObjectId);
+                }
+            }
+
+            void OnObjectModified(object? sender, ObjectEventArgs e)
+            {
+                if (e.DBObject is Entity ent && !ent.IsErased && !createdSet.Contains(ent.ObjectId) && modifiedSet.Add(ent.ObjectId))
+                {
+                    modifiedIds.Add(ent.ObjectId);
+                }
+            }
+
+            object? prevFiledia = null;
+            object? prevCmddia = null;
+            object? prevCmdecho = null;
+            object? prevPickfirst = null;
+
+            try
+            {
+                if (suppressDialogs)
+                {
+                    try { prevFiledia = AcadApp.GetSystemVariable("FILEDIA"); AcadApp.SetSystemVariable("FILEDIA", 0); } catch { }
+                    try { prevCmddia = AcadApp.GetSystemVariable("CMDDIA"); AcadApp.SetSystemVariable("CMDDIA", 0); } catch { }
+                    try { prevCmdecho = AcadApp.GetSystemVariable("CMDECHO"); AcadApp.SetSystemVariable("CMDECHO", 0); } catch { }
+                }
+                if (selectionMode == "pickfirst")
+                {
+                    try { prevPickfirst = AcadApp.GetSystemVariable("PICKFIRST"); AcadApp.SetSystemVariable("PICKFIRST", 1); } catch { }
+                }
+
+                db.ObjectAppended += OnObjectAppended;
+                db.ObjectModified += OnObjectModified;
+
+                int lispLinesSent = 0;
+                if (scriptLines.Count > 0)
+                {
+                    foreach (var line in scriptLines)
+                    {
+                        if (line.StartsWith("("))
+                        {
+                            doc.SendStringToExecute(line + "\n", true, false, false);
+                            lispLinesSent++;
+                        }
+                        else
+                        {
+                            var tokens = ParseCadCommandTokens(line, upstreamIds);
+                            if (tokens.Count > 0)
+                            {
+                                ed.Command(tokens.ToArray());
+                            }
+                        }
+                    }
+                }
+                else if (command.StartsWith("("))
+                {
+                    doc.SendStringToExecute(command + "\n", true, false, false);
+                    lispLinesSent++;
+                }
+                else
+                {
+                    var tokens = new List<object> { command };
+                    foreach (var rawArg in argList)
+                    {
+                        var trimmedArg = rawArg.Trim();
+                        if (string.Equals(trimmedArg, "<ENTER>", StringComparison.OrdinalIgnoreCase))
+                        {
+                            tokens.Add("");
+                        }
+                        else if (string.Equals(trimmedArg, "<SELECTION>", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (upstreamIds.Count > 0)
+                                tokens.Add(upstreamIds.ToArray());
+                        }
+                        else
+                        {
+                            tokens.Add(rawArg);
+                        }
+                    }
+                    ed.Command(tokens.ToArray());
+                }
+
+                var finalIds = new List<ObjectId>();
+                var seenOut = new HashSet<ObjectId>();
+                void AddRangeUnique(IEnumerable<ObjectId> source)
+                {
+                    foreach (var oid in source)
+                    {
+                        if (finalIds.Count >= maxCaptured) break;
+                        if (!oid.IsNull && !oid.IsErased && seenOut.Add(oid))
+                            finalIds.Add(oid);
+                    }
+                }
+
+                if (outputCaptureMode == "created")
+                {
+                    AddRangeUnique(createdIds);
+                }
+                else if (outputCaptureMode == "modified")
+                {
+                    AddRangeUnique(modifiedIds);
+                    if (finalIds.Count == 0) AddRangeUnique(upstreamIds);
+                }
+                else if (outputCaptureMode == "merged")
+                {
+                    AddRangeUnique(createdIds);
+                    AddRangeUnique(modifiedIds);
+                    AddRangeUnique(upstreamIds);
+                }
+                else
+                {
+                    AddRangeUnique(upstreamIds);
+                }
+
+                var items = new List<object>();
+                var createdHandles = new List<string>();
+                var modifiedHandles = new List<string>();
+
+                using (var readTr = db.TransactionManager.StartTransaction())
+                {
+                    foreach (var cid in createdIds)
+                    {
+                        if (cid.IsNull || cid.IsErased) continue;
+                        if (readTr.GetObject(cid, OpenMode.ForRead) is Entity ent && !ent.IsErased)
+                            createdHandles.Add(ent.Handle.ToString());
+                    }
+                    foreach (var mid in modifiedIds)
+                    {
+                        if (mid.IsNull || mid.IsErased) continue;
+                        if (readTr.GetObject(mid, OpenMode.ForRead) is Entity ent && !ent.IsErased)
+                            modifiedHandles.Add(ent.Handle.ToString());
+                    }
+                    foreach (var fid in finalIds)
+                    {
+                        if (fid.IsNull || fid.IsErased) continue;
+                        if (readTr.GetObject(fid, OpenMode.ForRead) is Entity ent && !ent.IsErased)
+                            items.Add(DescribeBatchEntity(ent, readTr));
+                    }
+                    readTr.Commit();
+                }
+
+                return new
+                {
+                    success = true,
+                    command = scriptLines.Count > 0 ? $"SCRIPT({scriptLines.Count})" : command,
+                    selectionInjected = selectionMode == "pickfirst" ? upstreamIds.Count : 0,
+                    outputCaptureMode,
+                    createdCount = createdHandles.Count,
+                    modifiedCount = modifiedHandles.Count,
+                    lispLinesSent,
+                    createdHandles,
+                    modifiedHandles,
+                    count = items.Count,
+                    items
+                };
+            }
+            finally
+            {
+                try { db.ObjectAppended -= OnObjectAppended; } catch { }
+                try { db.ObjectModified -= OnObjectModified; } catch { }
+                if (prevFiledia != null) try { AcadApp.SetSystemVariable("FILEDIA", prevFiledia); } catch { }
+                if (prevCmddia != null) try { AcadApp.SetSystemVariable("CMDDIA", prevCmddia); } catch { }
+                if (prevCmdecho != null) try { AcadApp.SetSystemVariable("CMDECHO", prevCmdecho); } catch { }
+                if (prevPickfirst != null) try { AcadApp.SetSystemVariable("PICKFIRST", prevPickfirst); } catch { }
+            }
+        }, timeoutMs: timeoutMs, bringToFront: bringToFront);
+    }
+
+    private static List<object> ParseCadCommandTokens(string line, List<ObjectId> upstreamIds)
+    {
+        var tokens = new List<object>();
+        if (string.IsNullOrWhiteSpace(line)) return tokens;
+
+        var current = new System.Text.StringBuilder();
+        bool inQuotes = false;
+        for (int i = 0; i < line.Length; i++)
+        {
+            char ch = line[i];
+            if (ch == '"')
+            {
+                inQuotes = !inQuotes;
+                continue;
+            }
+            if (!inQuotes && char.IsWhiteSpace(ch))
+            {
+                if (current.Length > 0)
+                {
+                    AddParsedToken(tokens, current.ToString(), upstreamIds);
+                    current.Clear();
+                }
+                continue;
+            }
+            current.Append(ch);
+        }
+        if (current.Length > 0)
+            AddParsedToken(tokens, current.ToString(), upstreamIds);
+
+        return tokens;
+    }
+
+    private static void AddParsedToken(List<object> tokens, string raw, List<ObjectId> upstreamIds)
+    {
+        if (string.Equals(raw, "<ENTER>", StringComparison.OrdinalIgnoreCase) || raw == ";")
+        {
+            tokens.Add("");
+        }
+        else if (string.Equals(raw, "<SELECTION>", StringComparison.OrdinalIgnoreCase))
+        {
+            if (upstreamIds.Count > 0)
+                tokens.Add(upstreamIds.ToArray());
+        }
+        else
+        {
+            tokens.Add(raw);
+        }
+    }
+
+    public Task<object> BatchEditAttributesAsync(JsonElement body)
+    {
+        string attributeTag = CadHelpers.GetString(body, "attributeTag").Trim().ToUpperInvariant();
+        string mode = CadHelpers.GetString(body, "mode", "set").Trim().ToLowerInvariant();
+        if (mode is not ("set" or "renumber" or "prefix_suffix"))
+            mode = "set";
+
+        string value = CadHelpers.GetString(body, "value");
+        string prefix = CadHelpers.GetString(body, "prefix");
+        string suffix = CadHelpers.GetString(body, "suffix");
+        int startNumber = CadHelpers.GetInt(body, "startNumber", 1);
+        int step = CadHelpers.GetInt(body, "step", 1);
+        if (step == 0) step = 1;
+        int padDigits = CadHelpers.Clamp(CadHelpers.GetInt(body, "padDigits", 2), 1, 8);
+        string sortMode = CadHelpers.GetString(body, "sortMode", "left_right").Trim().ToLowerInvariant();
+
+        var handles = new List<string>();
+        if (body.TryGetProperty("handles", out var handlesEl) && handlesEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var h in handlesEl.EnumerateArray())
+            {
+                if (h.ValueKind == JsonValueKind.String)
+                {
+                    var s = (h.GetString() ?? "").Trim();
+                    if (!string.IsNullOrEmpty(s))
+                        handles.Add(s);
+                }
+            }
+        }
+
+        if (handles.Count == 0)
+            throw new ApiException(400, "Aucun handle de bloc transmis pour l'édition des attributs.");
+
+        return _runtime.InvokeOnCadThreadAsync<object>(doc =>
+        {
+            var db = doc.Database;
+            var blockRefs = new List<(BlockReference br, double x, double y)>();
+
+            using var tr = db.TransactionManager.StartTransaction();
+            foreach (var h in handles)
+            {
+                if (!CadHelpers.TryResolveHandle(db, h, out var oid) || oid.IsNull || oid.IsErased)
+                    continue;
+                if (tr.GetObject(oid, OpenMode.ForRead) is BlockReference br && !br.IsErased)
+                {
+                    blockRefs.Add((br, br.Position.X, br.Position.Y));
+                }
+            }
+
+            if (sortMode == "left_right")
+            {
+                blockRefs.Sort((a, b) =>
+                {
+                    int cx = a.x.CompareTo(b.x);
+                    return cx != 0 ? cx : b.y.CompareTo(a.y);
+                });
+            }
+            else if (sortMode == "top_bottom")
+            {
+                blockRefs.Sort((a, b) =>
+                {
+                    int cy = b.y.CompareTo(a.y);
+                    return cy != 0 ? cy : a.x.CompareTo(b.x);
+                });
+            }
+
+            int updatedBlocks = 0;
+            int updatedAttrs = 0;
+            int currentNumber = startNumber;
+            var items = new List<object>();
+
+            foreach (var (br, _, _) in blockRefs)
+            {
+                bool changedThisBlock = false;
+                string formattedNum = currentNumber.ToString().PadLeft(padDigits, '0');
+                string computedNumberText = $"{prefix}{formattedNum}{suffix}";
+
+                foreach (ObjectId attId in br.AttributeCollection)
+                {
+                    if (attId.IsNull || attId.IsErased) continue;
+                    if (tr.GetObject(attId, OpenMode.ForWrite) is not AttributeReference attRef || attRef.IsErased)
+                        continue;
+
+                    if (!string.IsNullOrEmpty(attributeTag) &&
+                        !string.Equals(attRef.Tag?.Trim(), attributeTag, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    string nextText = mode switch
+                    {
+                        "renumber" => computedNumberText,
+                        "prefix_suffix" => $"{prefix}{attRef.TextString}{suffix}",
+                        _ => value
+                    };
+
+                    attRef.TextString = nextText;
+                    attRef.RecordGraphicsModified(true);
+                    updatedAttrs++;
+                    changedThisBlock = true;
+                }
+
+                if (changedThisBlock)
+                {
+                    updatedBlocks++;
+                    if (mode == "renumber")
+                        currentNumber += step;
+                }
+                items.Add(DescribeBatchEntity(br, tr));
+            }
+
+            tr.Commit();
+            try { doc.Editor.Regen(); } catch { }
+            _runtime.RefreshSnapshot();
+
+            return new
+            {
+                success = true,
+                updatedBlocks,
+                updatedAttributes = updatedAttrs,
+                count = items.Count,
+                items
+            };
+        });
+    }
 }
