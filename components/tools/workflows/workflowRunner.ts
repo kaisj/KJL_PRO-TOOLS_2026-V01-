@@ -13,9 +13,15 @@ import {
   WorkflowRevertRecord,
 } from './workflowTypes';
 
+export interface WorkflowSimulationContext {
+  layers?: Array<{ name: string; color?: string; linetype?: string }>;
+  blocks?: Array<{ name: string; count?: number; type?: string }>;
+}
+
 export interface RunWorkflowCallbacks {
   dryRun: boolean;
   activeFile?: string;
+  simulationContext?: WorkflowSimulationContext;
   signal: AbortSignal;
   onNodeState: (nodeId: string, state: NodeExecutionState) => void;
   onEdgeState: (edgeId: string, status: 'idle' | 'active' | 'success' | 'skipped' | 'error') => void;
@@ -94,6 +100,11 @@ function mergePayloads(list: WorkflowPayload[]): WorkflowPayload {
     count,
     meta: mergedMeta,
   };
+}
+
+function processedCountSafe(res: any): number {
+  const n = Number(res?.count ?? res?.processed ?? 0);
+  return Number.isFinite(n) ? n : 0;
 }
 
 function parseListInput(raw: unknown): string[] {
@@ -411,6 +422,134 @@ function nowTimeLabel(): string {
   });
 }
 
+function buildSimulatedLayers(
+  simCtx?: WorkflowSimulationContext
+): Array<Record<string, any>> {
+  const realLayers = Array.isArray(simCtx?.layers) ? simCtx!.layers! : [];
+  if (realLayers.length > 0) {
+    return realLayers.slice(0, 12).map((l, idx) => ({
+      name: l.name,
+      layer: l.name,
+      color: l.color || '7',
+      linetype: l.linetype || 'Continuous',
+      visible: true,
+      totalLength: Number((45.5 * (idx + 1)).toFixed(2)),
+      totalArea: idx % 2 === 1 ? Number((18.25 * (idx + 1)).toFixed(2)) : 0,
+      entityCount: 6 + idx * 3,
+      count: 6 + idx * 3,
+    }));
+  }
+  return [
+    { name: '0', layer: '0', color: '7', linetype: 'Continuous', visible: true, totalLength: 145.5, totalArea: 0, entityCount: 14, count: 14 },
+    { name: 'KJL_VRD', layer: 'KJL_VRD', color: '3', linetype: 'Continuous', visible: true, totalLength: 320.0, totalArea: 42.5, entityCount: 22, count: 22 },
+    { name: 'KJL_ELEC', layer: 'KJL_ELEC', color: '1', linetype: 'DASHED', visible: true, totalLength: 88.2, totalArea: 0, entityCount: 9, count: 9 },
+  ];
+}
+
+function buildSimulatedBlocks(
+  simCtx?: WorkflowSimulationContext
+): Array<Record<string, any>> {
+  const realBlocks = Array.isArray(simCtx?.blocks) ? simCtx!.blocks! : [];
+  if (realBlocks.length > 0) {
+    return realBlocks.slice(0, 15).map((b, idx) => ({
+      name: b.name,
+      count: typeof b.count === 'number' && b.count > 0 ? b.count : 4 + idx * 2,
+      type: b.type || 'Static',
+    }));
+  }
+  return [
+    { name: 'VANNE_DN100', count: 12, type: 'Static' },
+    { name: 'REGARD_EP', count: 8, type: 'Dynamic' },
+    { name: 'LAMPE_LED', count: 5, type: 'Static' },
+  ];
+}
+
+function resolveSimulatedEntityType(filterType: string, idx: number): string {
+  switch (filterType) {
+    case 'BLOCK':
+      return 'BlockReference';
+    case 'POLYLINE':
+      return 'Polyline';
+    case 'LINE':
+      return 'Line';
+    case 'CIRCLE':
+      return 'Circle';
+    case 'ARC':
+      return 'Arc';
+    case 'TEXT':
+      return 'DBText';
+    case 'HATCH':
+      return 'Hatch';
+    case 'DIMENSION':
+      return 'AlignedDimension';
+    case 'MLEADER':
+      return 'MLeader';
+    default:
+      return ['Polyline', 'BlockReference', 'Line', 'DBText'][idx % 4];
+  }
+}
+
+function buildSimulatedEntities(
+  cfg: Record<string, any>,
+  simCtx?: WorkflowSimulationContext,
+  handlePrefix = 'SIM'
+): WorkflowEntitySnapshot[] {
+  const layerFilter = String(cfg.layer || '').trim();
+  const blockFilter = String(cfg.blockName || '').trim();
+  const typeFilter = String(cfg.entityType || 'ALL').trim().toUpperCase();
+  const maxResults = Math.max(1, Number(cfg.maxResults || 500));
+
+  const simLayers = buildSimulatedLayers(simCtx).map((l) => String(l.name));
+  const matchingLayers = layerFilter
+    ? simLayers.filter((l) =>
+        matchesWildcard(l, layerFilter, { multiPattern: true, allowOrKeyword: true })
+      )
+    : simLayers;
+  const targetLayers =
+    matchingLayers.length > 0
+      ? matchingLayers
+      : layerFilter && !/[*?,;]/.test(layerFilter)
+        ? [layerFilter]
+        : simLayers;
+
+  const simBlocks = buildSimulatedBlocks(simCtx).map((b) => String(b.name));
+  const matchingBlocks = blockFilter
+    ? simBlocks.filter((b) =>
+        matchesWildcard(b, blockFilter, { multiPattern: true, allowOrKeyword: true })
+      )
+    : simBlocks;
+  const targetBlocks =
+    matchingBlocks.length > 0
+      ? matchingBlocks
+      : blockFilter && !/[*?,;]/.test(blockFilter)
+        ? [blockFilter]
+        : simBlocks;
+
+  const sampleCount = Math.min(maxResults, Math.max(3, Math.min(6, targetLayers.length * 2)));
+  const entities: WorkflowEntitySnapshot[] = [];
+  for (let i = 0; i < sampleCount; i++) {
+    const entityType = blockFilter
+      ? 'BlockReference'
+      : resolveSimulatedEntityType(typeFilter, i);
+    const layer = targetLayers[i % targetLayers.length] || '0';
+    const blockName =
+      entityType === 'BlockReference'
+        ? targetBlocks[i % targetBlocks.length] || 'PT_SIM_01'
+        : null;
+    entities.push({
+      handle: `${handlePrefix}_${101 + i}`,
+      entityType,
+      layer,
+      color: 'ByLayer',
+      linetype: 'Continuous',
+      lineweight: 'ByLayer',
+      linetypeScale: 1,
+      blockName,
+    });
+  }
+  return entities;
+}
+
 async function executeSingleNode(
   node: WorkflowNode,
   input: WorkflowPayload,
@@ -428,11 +567,24 @@ async function executeSingleNode(
   switch (node.type) {
     case 'source_query_entities': {
       if (dryRun) {
+        const entities = buildSimulatedEntities(cfg, callbacks.simulationContext, 'SIM_Q');
+        const handles = entities.map((e) => e.handle);
+        const blockNames = Array.from(
+          new Set(entities.map((e) => e.blockName).filter((b): b is string => Boolean(b)))
+        );
         return {
-          output: { ...input, meta: { ...input.meta, queriedLayer: cfg.layer || '*' } },
+          output: {
+            ...emptyPayload(),
+            handles,
+            entities,
+            blockNames,
+            summaryRows: entities,
+            count: entities.length,
+            meta: { ...input.meta, simulated: true, queriedLayer: cfg.layer || '*' },
+          },
           branchTaken: 'out',
-          message: `[Simulation] Requête DWG prête (calque: ${cfg.layer || 'Tous'}, type: ${cfg.entityType || 'ALL'})`,
-          processedCount: input.count,
+          message: `[Simulation] ${entities.length} entité(s) virtuelle(s) générée(s) (calque: ${cfg.layer || 'Tous'}, type: ${cfg.entityType || 'ALL'}).`,
+          processedCount: entities.length,
         };
       }
       const res = await CADService.queryBatchObjects({
@@ -481,11 +633,24 @@ async function executeSingleNode(
 
     case 'source_select_cad': {
       if (dryRun) {
+        const entities = buildSimulatedEntities({ maxResults: 3 }, callbacks.simulationContext, 'SIM_SEL');
+        const handles = entities.map((e) => e.handle);
+        const blockNames = Array.from(
+          new Set(entities.map((e) => e.blockName).filter((b): b is string => Boolean(b)))
+        );
         return {
-          output: input,
+          output: {
+            ...emptyPayload(),
+            handles,
+            entities,
+            blockNames,
+            summaryRows: entities,
+            count: handles.length,
+            meta: { ...input.meta, simulated: true },
+          },
           branchTaken: 'out',
-          message: '[Simulation] Demanderait une sélection interactive dans AutoCAD.',
-          processedCount: 0,
+          message: `[Simulation] ${handles.length} objet(s) sélectionné(s) virtuellement dans AutoCAD.`,
+          processedCount: handles.length,
         };
       }
       const res = await CADService.selectBatchObjects();
@@ -521,11 +686,26 @@ async function executeSingleNode(
 
     case 'source_scan_blocks': {
       if (dryRun) {
+        const blocks = buildSimulatedBlocks(callbacks.simulationContext);
+        const blockNames = Array.from(
+          new Set(blocks.map((b) => String(b.name || '')).filter(Boolean))
+        );
+        const totalInstances = blocks.reduce(
+          (acc, b) => acc + Number(b.count ?? 1),
+          0
+        );
         return {
-          output: input,
+          output: {
+            ...emptyPayload(),
+            blocks,
+            blockNames,
+            summaryRows: blocks,
+            count: totalInstances || blockNames.length,
+            meta: { ...input.meta, simulated: true },
+          },
           branchTaken: 'out',
-          message: `[Simulation] Scannerait tous les blocs du dessin${cfg.includeXrefs ? ' (XRefs incluses)' : ''}.`,
-          processedCount: 0,
+          message: `[Simulation] ${blockNames.length} définition(s) · ${totalInstances} occurrence(s) virtuelle(s)${cfg.includeXrefs ? ' (XRefs incluses)' : ''}.`,
+          processedCount: totalInstances || blockNames.length,
         };
       }
       const raw = await CADService.scanBlocks({ includeXrefs: Boolean(cfg.includeXrefs) });
@@ -558,11 +738,23 @@ async function executeSingleNode(
 
     case 'source_fetch_layers': {
       if (dryRun) {
+        const scale = Number(cfg.unitScale || 1);
+        const layers = buildSimulatedLayers(callbacks.simulationContext).map((l) => ({
+          ...l,
+          totalLength: Number((Number(l.totalLength || 0) * scale).toFixed(2)),
+          totalArea: Number((Number(l.totalArea || 0) * scale * scale).toFixed(2)),
+        }));
         return {
-          output: input,
+          output: {
+            ...emptyPayload(),
+            layers,
+            summaryRows: layers,
+            count: layers.length,
+            meta: { ...input.meta, simulated: true },
+          },
           branchTaken: 'out',
-          message: '[Simulation] Chargerait la liste des calques AutoCAD.',
-          processedCount: 0,
+          message: `[Simulation] ${layers.length} calque(s) simulé(s)${cfg.includeTakeoff !== false ? ` (métré ×${scale})` : ''}.`,
+          processedCount: layers.length,
         };
       }
       const layersRaw = await CADService.fetchLayers();
@@ -650,11 +842,14 @@ async function executeSingleNode(
     }
 
     case 'action_create_layer': {
-      const name = String(cfg.layerName || '').trim();
+      const name = interpolateWorkflowVars(String(cfg.layerName || ''), input, activeFile).trim();
       if (!name) throw new Error('Nom de calque manquant.');
       if (dryRun) {
         return {
-          output: input,
+          output: {
+            ...input,
+            layers: [...input.layers, { name, color: cfg.color || '7' }],
+          },
           branchTaken: 'out',
           message: `[Simulation] Créerait / mettrait à jour le calque « ${name} » (couleur ${cfg.color || '7'}).`,
           processedCount: 1,
@@ -685,11 +880,32 @@ async function executeSingleNode(
 
     case 'action_batch_modify': {
       const handles = input.handles;
+      const targetLayer = String(cfg.layer || '').trim() || undefined;
+      const targetColor = String(cfg.color || '').trim() || undefined;
+      const targetLinetype = String(cfg.linetype || '').trim() || undefined;
+      const targetLineweight = String(cfg.lineweight || '').trim() || undefined;
+      const ltScaleNum = Number.parseFloat(String(cfg.linetypeScale || '').replace(',', '.'));
+      const targetLtScale = Number.isFinite(ltScaleNum) && ltScaleNum > 0 ? ltScaleNum : undefined;
+
+      const updatedSnapshots = input.entities.map((e) => ({
+        ...e,
+        layer: targetLayer || e.layer,
+        color: targetColor || e.color,
+        linetype: targetLinetype || e.linetype,
+        lineweight: targetLineweight || e.lineweight,
+        linetypeScale: targetLtScale ?? e.linetypeScale,
+      }));
+
       if (dryRun) {
         return {
-          output: input,
+          output: {
+            ...input,
+            entities: updatedSnapshots,
+            summaryRows: updatedSnapshots.length > 0 ? updatedSnapshots : input.summaryRows,
+            count: handles.length,
+          },
           branchTaken: 'out',
-          message: `[Simulation] Modifierait ${handles.length} objet(s) → calque=${cfg.layer || 'inchangé'}, couleur=${cfg.color || 'inchangée'}.`,
+          message: `[Simulation] Modifierait ${handles.length} objet(s) → calque=${targetLayer || 'inchangé'}, couleur=${targetColor || 'inchangée'}.`,
           processedCount: handles.length,
         };
       }
@@ -710,22 +926,25 @@ async function executeSingleNode(
         });
       }
 
-      const ltScaleNum = Number.parseFloat(String(cfg.linetypeScale || '').replace(',', '.'));
       const res = await CADService.batchProcessObjects({
         handles,
-        layer: String(cfg.layer || '').trim() || undefined,
+        layer: targetLayer,
         newLayerColor: String(cfg.newLayerColor || '').trim() || undefined,
-        color: String(cfg.color || '').trim() || undefined,
-        linetype: String(cfg.linetype || '').trim() || undefined,
-        lineweight: String(cfg.lineweight || '').trim() || undefined,
-        linetypeScale: Number.isFinite(ltScaleNum) && ltScaleNum > 0 ? ltScaleNum : undefined,
+        color: targetColor,
+        linetype: targetLinetype,
+        lineweight: targetLineweight,
+        linetypeScale: targetLtScale,
       });
 
       const processed = Number(res?.processed ?? handles.length);
+      const apiResults = Array.isArray(res?.results) ? res.results : [];
+      const mergedEntities =
+        apiResults.length > 0 ? mapApiItemsToSnapshots(apiResults) : updatedSnapshots;
       return {
         output: {
           ...input,
-          summaryRows: Array.isArray(res?.results) ? res.results : input.summaryRows,
+          entities: mergedEntities,
+          summaryRows: apiResults.length > 0 ? apiResults : input.summaryRows,
           count: processed,
         },
         branchTaken: 'out',
@@ -811,11 +1030,37 @@ async function executeSingleNode(
 
     case 'action_drawing_cleanup': {
       if (dryRun) {
+        const simReport = {
+          success: true,
+          duplicatesRemoved: cfg.overkill !== false ? 3 : 0,
+          linesMerged: cfg.overkill !== false ? 2 : 0,
+          emptyRemoved: cfg.purgeEmpty !== false ? 1 : 0,
+          verticesCleaned: cfg.overkill !== false ? 4 : 0,
+          totalPurged: cfg.purge !== false ? 5 : 0,
+        };
+        const simTotal =
+          simReport.duplicatesRemoved +
+          simReport.linesMerged +
+          simReport.emptyRemoved +
+          simReport.verticesCleaned +
+          simReport.totalPurged;
+        const simRows = [
+          { Metrique: 'Doublons supprimés (simulé)', Valeur: simReport.duplicatesRemoved },
+          { Metrique: 'Lignes fusionnées (simulé)', Valeur: simReport.linesMerged },
+          { Metrique: 'Objets vides supprimés (simulé)', Valeur: simReport.emptyRemoved },
+          { Metrique: 'Sommets nettoyés (simulé)', Valeur: simReport.verticesCleaned },
+          { Metrique: 'Éléments purgés (simulé)', Valeur: simReport.totalPurged },
+        ];
         return {
-          output: input,
+          output: {
+            ...input,
+            cleanupReport: simReport,
+            summaryRows: [...input.summaryRows, ...simRows],
+            count: simTotal,
+          },
           branchTaken: 'out',
-          message: '[Simulation] Exécuterait Audit + Overkill + Purge profonde sur le DWG actif.',
-          processedCount: 0,
+          message: `[Simulation] Exécuterait Audit + Overkill + Purge profonde (~${simTotal} élément(s) estimé(s)).`,
+          processedCount: simTotal,
         };
       }
       const res = await CADService.runDrawingCleanup({
@@ -859,11 +1104,13 @@ async function executeSingleNode(
 
     case 'action_purge_blocks': {
       if (dryRun || cfg.previewOnly) {
-        const msg = dryRun
-          ? '[Simulation] Analyserait / purgerait les blocs inutilisés.'
-          : 'Aperçu des blocs purgeables effectué.';
         if (dryRun) {
-          return { output: input, branchTaken: 'out', message: msg, processedCount: 0 };
+          return {
+            output: { ...input, count: 2 },
+            branchTaken: 'out',
+            message: `[Simulation] ${cfg.previewOnly ? 'Listerait' : 'Purgerait'} ~2 définition(s) de blocs inutilisée(s).`,
+            processedCount: 2,
+          };
         }
         const prev = await CADService.previewPurgeBlocks();
         const count = Array.isArray(prev?.blocks) ? prev.blocks.length : Number(prev?.count ?? 0);
@@ -881,6 +1128,108 @@ async function executeSingleNode(
         branchTaken: 'out',
         message: `${purgedCount} bloc(s) inutilisé(s) purgé(s).`,
         processedCount: purgedCount,
+      };
+    }
+
+    case 'action_transform_handles': {
+      const mode = String(cfg.transformMode || 'copy').trim().toLowerCase();
+      const allowed = new Set(['erase', 'move', 'copy', 'mirror']);
+      const safeMode = (allowed.has(mode) ? mode : 'copy') as 'erase' | 'move' | 'copy' | 'mirror';
+      const handles = input.handles;
+
+      if (dryRun) {
+        const labels: Record<string, string> = { erase: 'Effacer', move: 'D?placer', copy: 'Copier', mirror: 'Miroir' };
+        const simCount = safeMode === 'copy' ? handles.length * Math.max(1, Number(cfg.copyCount || 1)) : handles.length;
+        const simHandles = safeMode === 'copy'
+          ? Array.from({ length: Math.max(1, simCount) }, (_, i) => `SIM_TR_${i + 1}`)
+          : handles;
+        const simEntities = safeMode === 'erase'
+          ? []
+          : (input.entities.length > 0 ? input.entities : buildSimulatedEntities({ maxResults: Math.max(1, simCount) }, callbacks.simulationContext, 'SIM_TR'))
+              .slice(0, Math.max(1, simCount))
+              .map((e, i) => ({ ...e, handle: simHandles[i] || e.handle }));
+        return {
+          output: {
+            ...input,
+            handles: safeMode === 'erase' ? [] : simHandles,
+            entities: simEntities,
+            count: safeMode === 'erase' ? 0 : simEntities.length,
+            meta: { ...input.meta, simulated: true, transformMode: safeMode },
+          },
+          branchTaken: 'out',
+          message: `[Simulation] ${labels[safeMode] || safeMode} : ${handles.length} objet(s) source${safeMode === 'copy' ? `, ${simCount} copie(s) simul?e(s)` : ''}.`,
+          processedCount: simCount,
+        };
+      }
+
+      if (handles.length === 0) {
+        throw new Error('Aucune entit? ? transformer (flux amont vide).');
+      }
+
+      const res = await CADService.transformHandles({
+        handles,
+        mode: safeMode,
+        dx: Number(cfg.dx ?? 0),
+        dy: Number(cfg.dy ?? 0),
+        dz: Number(cfg.dz ?? 0),
+        baseX: Number(cfg.baseX ?? 0),
+        baseY: Number(cfg.baseY ?? 0),
+        baseZ: Number(cfg.baseZ ?? 0),
+        toX: Number(cfg.toX ?? 0),
+        toY: Number(cfg.toY ?? 0),
+        toZ: Number(cfg.toZ ?? 0),
+        useDestinationPoint: Boolean(cfg.useDestinationPoint),
+        axisP1X: Number(cfg.axisP1X ?? 0),
+        axisP1Y: Number(cfg.axisP1Y ?? 0),
+        axisP2X: Number(cfg.axisP2X ?? 0),
+        axisP2Y: Number(cfg.axisP2Y ?? 1000),
+        eraseSource: safeMode === 'mirror' ? Boolean(cfg.eraseSource) : safeMode === 'erase',
+        copyCount: Math.max(1, Number(cfg.copyCount ?? 1)),
+      });
+
+      if (!res?.success) {
+        throw new Error(res?.error || 'Transformation AutoCAD impossible.');
+      }
+
+      const outEntities = mapApiItemsToSnapshots(res.items);
+      const outHandles = Array.isArray(res.handles) ? res.handles.filter(Boolean) : outEntities.map(e => e.handle);
+      const createdHandles = Array.isArray(res.createdHandles) ? res.createdHandles.filter(Boolean) : [];
+      const modifiedHandles = Array.isArray(res.modifiedHandles) ? res.modifiedHandles.filter(Boolean) : [];
+      const deletedHandles = Array.isArray(res.deletedHandles) ? res.deletedHandles.filter(Boolean) : [];
+
+      if (createdHandles.length > 0) {
+        callbacks.onRevertRecord({
+          nodeId: node.id,
+          nodeLabel: node.label,
+          snapshots: [],
+          createdHandles,
+        });
+      }
+
+      const nextPayload = safeMode === 'erase'
+        ? { ...input, handles: [], entities: [], blockNames: [], count: 0 }
+        : {
+            ...input,
+            handles: outHandles.length > 0 ? outHandles : (safeMode === 'move' ? modifiedHandles : input.handles),
+            entities: outEntities.length > 0 ? outEntities : input.entities,
+            blockNames: outEntities.length > 0
+              ? Array.from(new Set(outEntities.map(e => e.blockName).filter((b): b is string => Boolean(b))))
+              : input.blockNames,
+            count: (outHandles.length > 0 ? outHandles : (outEntities.length > 0 ? outEntities : input.entities)).length,
+            meta: { ...input.meta, lastTransform: safeMode },
+          };
+
+      const labels: Record<string, string> = { erase: 'Supprim?s', move: 'D?plac?s', copy: 'Copi?s', mirror: 'Miroir' };
+      const countOut = safeMode === 'erase'
+        ? deletedHandles.length
+        : (safeMode === 'copy' || (safeMode === 'mirror' && !Boolean(cfg.eraseSource))
+          ? createdHandles.length
+          : (modifiedHandles.length || processedCountSafe(res)));
+      return {
+        output: nextPayload,
+        branchTaken: 'out',
+        message: `${labels[safeMode] || safeMode} : ${countOut} objet(s) (source: ${Number(res.processed ?? handles.length)}).`,
+        processedCount: countOut,
       };
     }
 
@@ -926,10 +1275,23 @@ async function executeSingleNode(
       if (!command) {
         throw new Error('Précisez le nom de la commande AutoCAD à exécuter.');
       }
-      const args = String(cfg.argsText ?? '')
-        .split(/\r?\n/)
-        .map((line) => interpolateWorkflowVars(line, input, activeFile))
-        .filter((line, idx, arr) => line.length > 0 || (arr.length > 1 && idx < arr.length - 1));
+      const rawArgs = String(cfg.argsText ?? '').split(/\r?\n/);
+      const args = rawArgs
+        .flatMap((line) => {
+          const interpolated = interpolateWorkflowVars(line, input, activeFile);
+          // Allow compact syntax: "A;*;N" on one line.
+          if (interpolated.includes(';') && !interpolated.includes('<') && !interpolated.includes('{{')) {
+            return interpolated.split(';').map((part) => part.trim());
+          }
+          return [interpolated];
+        })
+        .map((line) => {
+          const trimmed = line.trim();
+          if (trimmed === '' || trimmed.toUpperCase() === '<ENTER>' || trimmed === '?') return '';
+          if (trimmed.toUpperCase() === '<SELECTION>') return '__KJL_SELECTION__';
+          return line;
+        })
+        .filter((line, idx, arr) => !(line === '__KJL_SELECTION__') && (line.length > 0 || (arr.length > 1 && idx < arr.length - 1)));
 
       const selectionMode: 'pickfirst' | 'none' =
         cfg.selectionMode === 'none' ? 'none' : 'pickfirst';
@@ -941,11 +1303,44 @@ async function executeSingleNode(
 
       if (dryRun) {
         const previewCmd = [command, ...args.map((a) => (a === '' ? '<ENTER>' : a))].join(' ');
+        if (outputCaptureMode === 'upstream') {
+          return {
+            output: input,
+            branchTaken: 'out',
+            message: `[Simulation] Exécuterait « ${previewCmd} » (PickFirst: ${selectionMode === 'pickfirst' ? input.handles.length : 0} obj · Capture: upstream).`,
+            processedCount: input.count,
+          };
+        }
+        const simCaptured: WorkflowEntitySnapshot[] =
+          outputCaptureMode === 'created'
+            ? (input.entities.length > 0 ? input.entities : buildSimulatedEntities({ maxResults: 3 }, callbacks.simulationContext, 'SIM_CMD')).map(
+                (e, idx) => ({
+                  ...e,
+                  handle: `SIM_NEW_${201 + idx}`,
+                  entityType: /EXPLODE/i.test(command) ? 'Polyline' : e.entityType || 'Line',
+                  blockName: /EXPLODE/i.test(command) ? null : e.blockName,
+                })
+              )
+            : input.entities.length > 0
+              ? input.entities
+              : buildSimulatedEntities({ maxResults: 3 }, callbacks.simulationContext, 'SIM_CMD');
+        const simHandles = simCaptured.map((e) => e.handle);
+        const simBlockNames = Array.from(
+          new Set(simCaptured.map((e) => e.blockName).filter((b): b is string => Boolean(b)))
+        );
         return {
-          output: input,
+          output: {
+            ...emptyPayload(),
+            handles: simHandles,
+            entities: simCaptured,
+            blockNames: simBlockNames,
+            summaryRows: simCaptured,
+            count: simCaptured.length,
+            meta: { ...input.meta, simulated: true, lastCommand: command },
+          },
           branchTaken: 'out',
-          message: `[Simulation] Exécuterait « ${previewCmd} » (PickFirst: ${selectionMode === 'pickfirst' ? input.handles.length : 0} obj · Capture: ${outputCaptureMode}).`,
-          processedCount: input.handles.length,
+          message: `[Simulation] Exécuterait « ${previewCmd} » (PickFirst: ${selectionMode === 'pickfirst' ? input.handles.length : 0} obj · ${simCaptured.length} entité(s) simulée(s) en sortie).`,
+          processedCount: simCaptured.length,
         };
       }
 
@@ -1019,11 +1414,33 @@ async function executeSingleNode(
       ) as 'created' | 'modified' | 'merged' | 'upstream';
 
       if (dryRun) {
+        if (outputCaptureMode === 'upstream') {
+          return {
+            output: input,
+            branchTaken: 'out',
+            message: `[Simulation] Exécuterait ${scriptLines.length} ligne(s) : ${scriptLines.slice(0, 3).join(' | ')}`,
+            processedCount: scriptLines.length,
+          };
+        }
+        const simCaptured =
+          input.entities.length > 0
+            ? input.entities
+            : buildSimulatedEntities({ maxResults: 3 }, callbacks.simulationContext, 'SIM_SCR');
         return {
-          output: input,
+          output: {
+            ...emptyPayload(),
+            handles: simCaptured.map((e) => e.handle),
+            entities: simCaptured,
+            blockNames: Array.from(
+              new Set(simCaptured.map((e) => e.blockName).filter((b): b is string => Boolean(b)))
+            ),
+            summaryRows: simCaptured,
+            count: simCaptured.length,
+            meta: { ...input.meta, simulated: true, scriptLinesCount: scriptLines.length },
+          },
           branchTaken: 'out',
-          message: `[Simulation] Exécuterait ${scriptLines.length} ligne(s) : ${scriptLines.slice(0, 3).join(' | ')}`,
-          processedCount: scriptLines.length,
+          message: `[Simulation] Exécuterait ${scriptLines.length} ligne(s) : ${scriptLines.slice(0, 3).join(' | ')} (${simCaptured.length} entité(s) en sortie).`,
+          processedCount: simCaptured.length,
         };
       }
 
@@ -1081,11 +1498,26 @@ async function executeSingleNode(
       const layer = interpolateWorkflowVars(String(cfg.layer || 'KJL_CALEPINAGE'), input, activeFile);
 
       if (dryRun) {
+        const simCount = cfg.mode === 'equal_division' ? Math.max(1, Number(cfg.count || 5)) : 5;
+        const simEntities: WorkflowEntitySnapshot[] = Array.from({ length: Math.min(simCount, 10) }, (_, idx) => ({
+          handle: `SIM_DIST_${301 + idx}`,
+          entityType: 'BlockReference',
+          layer,
+          blockName,
+        }));
         return {
-          output: input,
+          output: {
+            ...emptyPayload(),
+            handles: simEntities.map((e) => e.handle),
+            entities: simEntities,
+            blockNames: [blockName],
+            summaryRows: simEntities,
+            count: simEntities.length,
+            meta: { ...input.meta, simulated: true, polylineHandle: polylineHandle || 'SIM_POLY' },
+          },
           branchTaken: 'out',
-          message: `[Simulation] Répartirait le bloc « ${blockName} » sur la polyligne ${polylineHandle || '(amont)'} (calque ${layer}).`,
-          processedCount: 1,
+          message: `[Simulation] Répartirait ${simEntities.length} bloc(s) « ${blockName} » sur ${polylineHandle || '(polyligne amont)'} (calque ${layer}).`,
+          processedCount: simEntities.length,
         };
       }
 
@@ -1149,11 +1581,49 @@ async function executeSingleNode(
       const syncMLeaders = cfg.syncMLeaders !== false;
 
       if (dryRun) {
+        const simRaw: Array<Record<string, any>> = buildSimulatedLayers(callbacks.simulationContext).map((r) => ({
+          ...r,
+          totalLength: Number((Number(r.totalLength || 0) * unitScale).toFixed(2)),
+          totalArea: Number((Number(r.totalArea || 0) * unitScale * unitScale).toFixed(2)),
+        }));
+        const simFiltered = layerFilter
+          ? simRaw.filter((r) =>
+              matchesWildcard(String(r.layer || r.name || ''), layerFilter, {
+                multiPattern: true,
+                allowOrKeyword: true,
+              })
+            )
+          : simRaw;
+        const simTableRows = simFiltered.map((r) => {
+          const name = String(r.layer || r.name || '0');
+          const totalLen = Number(r.totalLength ?? 0);
+          const totalArea = Number(r.totalArea ?? 0);
+          const objCount = Number(r.entityCount ?? 0);
+          const metricLabel =
+            totalLen > 0 && totalArea > 0
+              ? `L=${totalLen.toFixed(2)} | S=${totalArea.toFixed(2)}`
+              : totalLen > 0
+                ? `L=${totalLen.toFixed(2)}`
+                : totalArea > 0
+                  ? `S=${totalArea.toFixed(2)}`
+                  : `${objCount} obj.`;
+          return {
+            ...r,
+            name,
+            count: metricLabel,
+            type: `${objCount} entité(s)`,
+          };
+        });
         return {
-          output: input,
+          output: {
+            ...input,
+            layers: simFiltered,
+            summaryRows: simTableRows,
+            count: simFiltered.length,
+          },
           branchTaken: 'out',
-          message: `[Simulation] Calculerait le métré par calque (échelle ×${unitScale})${syncMLeaders ? ' + synchronisation MLeaders' : ''}.`,
-          processedCount: input.layers.length,
+          message: `[Simulation] Calculerait le métré sur ${simFiltered.length} calque(s) (échelle ×${unitScale})${syncMLeaders ? ' + synchronisation MLeaders' : ''}.`,
+          processedCount: simFiltered.length,
         };
       }
 
@@ -1177,7 +1647,7 @@ async function executeSingleNode(
       if (syncMLeaders) {
         try {
           const syncRes = await CADService.syncTakeoffMLeaders(layerFilter || undefined, unitScale);
-          syncedCount = Number(syncRes?.updatedCount ?? syncRes?.synced ?? 0);
+          syncedCount = Number(syncRes?.updatedCount ?? syncRes?.updated ?? syncRes?.synced ?? 0);
         } catch {
           // MLeader sync is optional if none exist yet
         }
@@ -1302,7 +1772,7 @@ async function executeSingleNode(
 
       const normalizedRows = rawRows.slice(0, 500).map((r: any, idx: number) => ({
         name: String(
-          r?.name ?? r?.layer ?? r?.blockName ?? r?.handle ?? `Ligne ${idx + 1}`
+          r?.name ?? r?.blockName ?? (r?.handle ? `${r?.entityType || 'Entité'} (${r.handle})` : r?.layer) ?? `Ligne ${idx + 1}`
         ),
         count: String(
           r?.count ?? r?.total ?? r?.entityType ?? r?.totalLength ?? '1'
@@ -1513,6 +1983,8 @@ export async function runWorkflowPipeline(
   const loopHandledNodes = new Set<string>();
   let hasFatalError = false;
   let aborted = false;
+  let logSeq = 0;
+  const nextLogId = (prefix: string) => `${prefix}_${Date.now()}_${++logSeq}`;
 
   for (const nodeId of order) {
     if (loopHandledNodes.has(nodeId)) {
@@ -1595,14 +2067,31 @@ export async function runWorkflowPipeline(
 
     // Subgraph For-Each Loop Orchestration
     if (node.type === 'logic_foreach') {
-      const downstreamIds = new Set<string>();
+      const reachable = new Set<string>();
       const bfs: string[] = (outgoing.get(nodeId) || []).map((e) => e.target);
       while (bfs.length > 0) {
         const nextId = bfs.shift()!;
-        if (downstreamIds.has(nextId)) continue;
-        downstreamIds.add(nextId);
+        if (nextId === nodeId || reachable.has(nextId)) continue;
+        reachable.add(nextId);
         for (const e of outgoing.get(nextId) || []) {
           bfs.push(e.target);
+        }
+      }
+
+      // Exclude convergence nodes that also receive an edge from outside {nodeId} U loopBody
+      const loopBodyIds = new Set<string>(reachable);
+      let changed = true;
+      while (changed) {
+        changed = false;
+        for (const candId of Array.from(loopBodyIds)) {
+          const candIn = incoming.get(candId) || [];
+          const hasExternalIn = candIn.some(
+            (e) => e.source !== nodeId && !loopBodyIds.has(e.source)
+          );
+          if (hasExternalIn) {
+            loopBodyIds.delete(candId);
+            changed = true;
+          }
         }
       }
 
@@ -1627,7 +2116,7 @@ export async function runWorkflowPipeline(
           output: inputPayload,
         });
         callbacks.onLog({
-          id: `${nodeId}_${Date.now()}`,
+          id: nextLogId(nodeId),
           timestamp: nowTimeLabel(),
           nodeId,
           nodeLabel: node.label,
@@ -1644,8 +2133,12 @@ export async function runWorkflowPipeline(
         continue;
       }
 
-      downstreamIds.forEach((dId) => loopHandledNodes.add(dId));
-      const subOrder = order.filter((id) => downstreamIds.has(id));
+      loopBodyIds.forEach((dId) => loopHandledNodes.add(dId));
+      const subOrder = order.filter((id) => loopBodyIds.has(id));
+      const subOutputsHistory = new Map<string, WorkflowPayload[]>();
+      const subTotalProcessed = new Map<string, number>();
+      const subRanAtLeastOnce = new Set<string>();
+      const subLastSuccessEdge = new Set<string>();
 
       for (const e of outgoing.get(nodeId) || []) {
         edgeState.set(e.id, 'success');
@@ -1670,6 +2163,13 @@ export async function runWorkflowPipeline(
         };
         outputs.set(nodeId, iterPayload);
 
+        // Reset internal loop-body edge states for this iteration
+        for (const subId of subOrder) {
+          for (const e of outgoing.get(subId) || []) {
+            edgeState.delete(e.id);
+          }
+        }
+
         for (const subId of subOrder) {
           if (callbacks.signal.aborted || hasFatalError) {
             aborted = callbacks.signal.aborted;
@@ -1683,6 +2183,13 @@ export async function runWorkflowPipeline(
               edgeState.set(e.id, 'skipped');
               callbacks.onEdgeState(e.id, 'skipped');
             }
+            if (!subRanAtLeastOnce.has(subId)) {
+              callbacks.onNodeState(subId, {
+                nodeId: subId,
+                status: 'skipped',
+                message: 'Branche non empruntée',
+              });
+            }
             continue;
           }
 
@@ -1692,9 +2199,20 @@ export async function runWorkflowPipeline(
 
           if (subNode.disabled) {
             outputs.set(subId, subInput);
+            subRanAtLeastOnce.add(subId);
+            if (!subOutputsHistory.has(subId)) subOutputsHistory.set(subId, []);
+            subOutputsHistory.get(subId)!.push(subInput);
+            callbacks.onNodeState(subId, {
+              nodeId: subId,
+              status: 'skipped',
+              message: 'Nœud désactivé (contourné)',
+              output: subInput,
+            });
             for (const e of outgoing.get(subId) || []) {
-              edgeState.set(e.id, e.sourcePort === 'false' ? 'skipped' : 'success');
-              callbacks.onEdgeState(e.id, e.sourcePort === 'false' ? 'skipped' : 'success');
+              const st = e.sourcePort === 'false' ? 'skipped' : 'success';
+              edgeState.set(e.id, st);
+              if (st === 'success') subLastSuccessEdge.add(e.id);
+              callbacks.onEdgeState(e.id, st);
             }
             continue;
           }
@@ -1702,7 +2220,10 @@ export async function runWorkflowPipeline(
           const subStarted = performance.now();
           callbacks.onNodeState(subId, {
             nodeId: subId,
-            status: 'running',
+            status:
+              subNode.type === 'logic_pause' && !callbacks.dryRun
+                ? 'waiting_confirm'
+                : 'running',
             startedAt: subStarted,
           });
 
@@ -1710,18 +2231,24 @@ export async function runWorkflowPipeline(
             const subRes = await executeSingleNode(subNode, subInput, callbacks);
             const subDuration = Math.round(performance.now() - subStarted);
             outputs.set(subId, subRes.output);
+            subRanAtLeastOnce.add(subId);
+            if (!subOutputsHistory.has(subId)) subOutputsHistory.set(subId, []);
+            subOutputsHistory.get(subId)!.push(subRes.output);
+            const accumCount = (subTotalProcessed.get(subId) || 0) + subRes.processedCount;
+            subTotalProcessed.set(subId, accumCount);
+
             callbacks.onNodeState(subId, {
               nodeId: subId,
               status: 'success',
               startedAt: subStarted,
               durationMs: subDuration,
-              processedCount: subRes.processedCount,
+              processedCount: accumCount,
               message: `[${gIdx + 1}/${groups.length} · ${grp.key}] ${subRes.message}`,
               output: subRes.output,
               branchTaken: subRes.branchTaken,
             });
             callbacks.onLog({
-              id: `${subId}_${gIdx}_${Date.now()}`,
+              id: nextLogId(`${subId}_${gIdx}`),
               timestamp: nowTimeLabel(),
               nodeId: subId,
               nodeLabel: `${subNode.label} [${grp.key}]`,
@@ -1737,11 +2264,13 @@ export async function runWorkflowPipeline(
                   ? e.sourcePort === subRes.branchTaken
                   : e.sourcePort === 'out';
               edgeState.set(e.id, okBranch ? 'success' : 'skipped');
+              if (okBranch) subLastSuccessEdge.add(e.id);
               callbacks.onEdgeState(e.id, okBranch ? 'success' : 'skipped');
             }
           } catch (subErr: unknown) {
             const subDuration = Math.round(performance.now() - subStarted);
             const errMsg = subErr instanceof Error ? subErr.message : String(subErr);
+            subRanAtLeastOnce.add(subId);
             callbacks.onNodeState(subId, {
               nodeId: subId,
               status: 'error',
@@ -1751,7 +2280,7 @@ export async function runWorkflowPipeline(
               message: errMsg,
             });
             callbacks.onLog({
-              id: `${subId}_${gIdx}_${Date.now()}`,
+              id: nextLogId(`${subId}_${gIdx}`),
               timestamp: nowTimeLabel(),
               nodeId: subId,
               nodeLabel: `${subNode.label} [${grp.key}]`,
@@ -1762,38 +2291,75 @@ export async function runWorkflowPipeline(
             });
             if (subNode.onError === 'continue') {
               outputs.set(subId, subInput);
+              if (!subOutputsHistory.has(subId)) subOutputsHistory.set(subId, []);
+              subOutputsHistory.get(subId)!.push(subInput);
               for (const e of outgoing.get(subId) || []) {
                 edgeState.set(e.id, 'success');
+                subLastSuccessEdge.add(e.id);
                 callbacks.onEdgeState(e.id, 'success');
               }
             } else {
               hasFatalError = true;
+              for (const e of outgoing.get(subId) || []) {
+                edgeState.set(e.id, 'error');
+                callbacks.onEdgeState(e.id, 'error');
+              }
               break;
             }
           }
         }
+        if (callbacks.signal.aborted || hasFatalError) {
+          aborted = callbacks.signal.aborted;
+          break;
+        }
         completedIterations++;
       }
 
+      // Restore merged outputs & post-loop edge states for any downstream convergence node
+      for (const subId of subOrder) {
+        const hist = subOutputsHistory.get(subId);
+        if (hist && hist.length > 0) {
+          outputs.set(subId, mergePayloads(hist));
+        }
+        if (!subRanAtLeastOnce.has(subId) && (aborted || hasFatalError)) {
+          callbacks.onNodeState(subId, {
+            nodeId: subId,
+            status: 'skipped',
+            message: 'Non exécuté',
+          });
+        }
+        for (const e of outgoing.get(subId) || []) {
+          if (!loopBodyIds.has(e.target) && subLastSuccessEdge.has(e.id)) {
+            edgeState.set(e.id, 'success');
+            callbacks.onEdgeState(e.id, 'success');
+          }
+        }
+      }
+
       const totalLoopMs = Math.round(performance.now() - startedAt);
+      const loopStatus = hasFatalError ? 'error' : aborted ? 'skipped' : 'success';
+      const loopMsg = aborted
+        ? `Boucle interrompue : ${completedIterations}/${groups.length} groupe(s) traité(s).`
+        : `Boucle terminée : ${completedIterations}/${groups.length} groupe(s) traité(s).`;
+
       callbacks.onNodeState(nodeId, {
         nodeId,
-        status: hasFatalError ? 'error' : 'success',
+        status: loopStatus,
         startedAt,
         durationMs: totalLoopMs,
         processedCount: completedIterations,
-        message: `Boucle terminée : ${completedIterations}/${groups.length} groupe(s) traité(s).`,
+        message: loopMsg,
         output: inputPayload,
       });
       callbacks.onLog({
-        id: `${nodeId}_summary_${Date.now()}`,
+        id: nextLogId(`${nodeId}_summary`),
         timestamp: nowTimeLabel(),
         nodeId,
         nodeLabel: node.label,
-        status: hasFatalError ? 'error' : 'success',
+        status: loopStatus,
         durationMs: totalLoopMs,
         count: completedIterations,
-        message: `Itération sur ${completedIterations}/${groups.length} groupe(s) terminée.`,
+        message: loopMsg,
         isDryRun: callbacks.dryRun,
       });
       continue;
@@ -1822,7 +2388,7 @@ export async function runWorkflowPipeline(
       });
 
       callbacks.onLog({
-        id: `${nodeId}_${Date.now()}`,
+        id: nextLogId(nodeId),
         timestamp: nowTimeLabel(),
         nodeId,
         nodeLabel: node.label,
@@ -1867,7 +2433,7 @@ export async function runWorkflowPipeline(
       });
 
       callbacks.onLog({
-        id: `${nodeId}_${Date.now()}`,
+        id: nextLogId(nodeId),
         timestamp: nowTimeLabel(),
         nodeId,
         nodeLabel: node.label,
@@ -1900,6 +2466,19 @@ export async function revertWorkflowChanges(records: WorkflowRevertRecord[]): Pr
   let restoredTotal = 0;
   for (let i = records.length - 1; i >= 0; i--) {
     const rec = records[i];
+
+    // 1) Undo created entities (e.g. copy/mirror transform)
+    const created = (rec.createdHandles || []).filter(Boolean);
+    if (created.length > 0) {
+      try {
+        const del = await CADService.deleteHandles(created);
+        restoredTotal += Number(del?.deletedCount ?? created.length);
+      } catch {
+        // continue; property restore may still be possible
+      }
+    }
+
+    // 2) Restore previous properties
     // Group by original properties to minimize batch API calls
     const groups = new Map<
       string,
@@ -1927,14 +2506,18 @@ export async function revertWorkflowChanges(records: WorkflowRevertRecord[]): Pr
     }
 
     for (const g of groups.values()) {
-      const res = await CADService.batchProcessObjects({
-        handles: g.handles,
-        layer: g.layer,
-        color: g.color,
-        linetype: g.linetype,
-        lineweight: g.lineweight,
-      });
-      restoredTotal += Number(res?.processed ?? g.handles.length);
+      try {
+        const res = await CADService.batchProcessObjects({
+          handles: g.handles,
+          layer: g.layer,
+          color: g.color,
+          linetype: g.linetype,
+          lineweight: g.lineweight,
+        });
+        restoredTotal += Number(res?.updatedCount ?? g.handles.length);
+      } catch {
+        // ignore group failure and continue
+      }
     }
   }
   return restoredTotal;

@@ -422,6 +422,7 @@ internal sealed class BridgeHttpHost
                 "/cad/create_texts" => await _docOps.CreateTextsAsync(body),
                 "/cad/sync_excel_entities" => await _docOps.SyncExcelEntitiesAsync(body),
                 "/cad/delete_handles" => await _docOps.DeleteHandlesAsync(body),
+                "/cad/transform_handles" => await _docOps.TransformHandlesAsync(body),
                 "/cad/get_polylines" => await _docOps.GetPolylinesAsync(),
                 "/cad/select_polyline" => await _docOps.SelectPolylineAsync(),
                 "/cad/check_polyline_modified" => await _docOps.CheckPolylineModifiedAsync(),
@@ -553,11 +554,9 @@ public sealed class PluginCommands
         );
     }
 
-#if ACAD2015
     [CommandMethod("KJL_EXEC_CMD", CommandFlags.Modal | CommandFlags.NoHistory)]
     public void ExecuteQueuedCommandWork()
     {
         PluginEntry.Runtime?.DrainCommandContextQueue();
     }
-#endif
 }

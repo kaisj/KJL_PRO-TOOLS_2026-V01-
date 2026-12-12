@@ -1463,6 +1463,19 @@ def api_delete_handles():
     ))
 
 
+
+@app.route('/api/transform_handles', methods=['POST'])
+def api_transform_handles():
+    """Transforme des entit?s AutoCAD (copy/move/mirror/erase/rotate/scale) via handles."""
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/transform_handles",
+        req_data,
+        timeout=120.0,
+        error_prefix="Transformation AutoCAD impossible",
+    ))
+
+
 @app.route('/api/export_excel', methods=['POST'])
 def api_export_excel():
     """Exporte des données AutoCAD vers Excel (.xlsx) ou CSV."""

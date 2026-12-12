@@ -91,6 +91,7 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
   >([]);
   const [isListeningCommands, setIsListeningCommands] = useState(false);
   const [listenFeedback, setListenFeedback] = useState<string | null>(null);
+  const [presetSearch, setPresetSearch] = useState('');
 
   if (!node) return null;
 
@@ -669,7 +670,7 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
             </label>
           )}
 
-          {node.type === 'action_replace_blocks' && (
+                    {node.type === 'action_replace_blocks' && (
             <>
               <div>
                 <label className="block text-[11px] text-slate-500 mb-1">
@@ -679,22 +680,21 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                   rows={2}
                   value={String(cfg.sourceBlockNamesText || '')}
                   onChange={(e) => setCfg('sourceBlockNamesText', e.target.value)}
-                  placeholder="Noms séparés par virgule ou vide"
-                  className={`${inputClass} font-mono`}
+                  placeholder="BLOC_A, BLOC_B"
+                  className={inputClass}
                 />
               </div>
-              <div>
-                <label className="block text-[11px] text-slate-500 mb-1">Bloc cible</label>
-                <BlockNameSelector
-                  value={String(cfg.targetBlockName || '')}
-                  onChange={(v) => setCfg('targetBlockName', v)}
-                  blocks={drawingBlocks}
-                  onRefresh={onRefreshBlocks}
-                  isRefreshing={isRefreshingContext}
-                  inputClassName={inputClass}
-                  placeholder="Sélectionner le bloc cible..."
-                />
-              </div>
+
+              <BlockNameSelector
+                label="Bloc cible de remplacement"
+                placeholder="Nom exact du bloc cible"
+                value={String(cfg.targetBlockName || '')}
+                onChange={(name) => setCfg('targetBlockName', name)}
+                blocks={drawingBlocks}
+                onRefreshBlocks={onRefreshBlocks}
+                isRefreshing={isRefreshingContext}
+              />
+
               <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
                 <input
                   type="checkbox"
@@ -709,17 +709,114 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                   checked={cfg.preserveRotation !== false}
                   onChange={(e) => setCfg('preserveRotation', e.target.checked)}
                 />
-                Conserver la rotation & échelle
+                Conserver la rotation & ?chelle
               </label>
             </>
           )}
 
-          {node.type === 'action_cad_command' && (
+          {node.type === 'action_transform_handles' && (
+            <>
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">Action</label>
+                <select
+                  value={String(cfg.transformMode || 'copy')}
+                  onChange={(e) => setCfg('transformMode', e.target.value)}
+                  className={inputClass}
+                >
+                  <option value="copy">Copier (dupliquer)</option>
+                  <option value="move">D?placer</option>
+                  <option value="mirror">Miroir</option>
+                  <option value="erase">Effacer</option>
+                </select>
+                <p className="mt-1 text-[10px] text-slate-400">
+                  Action param?trique (sans prompts AutoCAD) appliqu?e aux handles du flux.
+                </p>
+              </div>
+
+              {(String(cfg.transformMode || 'copy') === 'move' || String(cfg.transformMode || 'copy') === 'copy') && (
+                <>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-[11px] text-slate-500 mb-1">DX</label>
+                      <input type="number" value={Number(cfg.dx ?? 0)} onChange={(e) => setCfg('dx', Number(e.target.value))} className={inputClass} />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-500 mb-1">DY</label>
+                      <input type="number" value={Number(cfg.dy ?? 0)} onChange={(e) => setCfg('dy', Number(e.target.value))} className={inputClass} />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-500 mb-1">DZ</label>
+                      <input type="number" value={Number(cfg.dz ?? 0)} onChange={(e) => setCfg('dz', Number(e.target.value))} className={inputClass} />
+                    </div>
+                  </div>
+
+                  {String(cfg.transformMode || 'copy') === 'copy' && (
+                    <div>
+                      <label className="block text-[11px] text-slate-500 mb-1">Nombre de copies</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={200}
+                        value={Number(cfg.copyCount ?? 1)}
+                        onChange={(e) => setCfg('copyCount', Math.max(1, Number(e.target.value) || 1))}
+                        className={inputClass}
+                      />
+                      <p className="mt-1 text-[10px] text-slate-400">Chaque copie est d?cal?e de DX/DY/DZ (x1, x2, ...).</p>
+                    </div>
+                  )}
+                </>
+              )}
+
+              {String(cfg.transformMode || 'copy') === 'mirror' && (
+                <>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] text-slate-500 mb-1">Axe P1 X</label>
+                      <input type="number" value={Number(cfg.axisP1X ?? 0)} onChange={(e) => setCfg('axisP1X', Number(e.target.value))} className={inputClass} />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-500 mb-1">Axe P1 Y</label>
+                      <input type="number" value={Number(cfg.axisP1Y ?? 0)} onChange={(e) => setCfg('axisP1Y', Number(e.target.value))} className={inputClass} />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-500 mb-1">Axe P2 X</label>
+                      <input type="number" value={Number(cfg.axisP2X ?? 0)} onChange={(e) => setCfg('axisP2X', Number(e.target.value))} className={inputClass} />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-slate-500 mb-1">Axe P2 Y</label>
+                      <input type="number" value={Number(cfg.axisP2Y ?? 1000)} onChange={(e) => setCfg('axisP2Y', Number(e.target.value))} className={inputClass} />
+                    </div>
+                  </div>
+                  <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(cfg.eraseSource)}
+                      onChange={(e) => setCfg('eraseSource', e.target.checked)}
+                    />
+                    Supprimer la source (?quivalent "Oui" ? "Effacer objets source ?")
+                  </label>
+                </>
+              )}
+
+              {String(cfg.transformMode || 'copy') === 'erase' && (
+                <div className="p-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[11px] text-amber-700 dark:text-amber-300">
+                  Cette action supprimera les entit?s du flux. Utilisez une validation manuelle avant si n?cessaire.
+                </div>
+              )}
+            </>
+          )}
+{node.type === 'action_cad_command' && (
             <>
               <div>
                 <label className="block text-[11px] text-slate-500 mb-1">
-                  Recette prête à l’emploi
+                  Recette pr?te ? l'emploi (commande + sous-commandes)
                 </label>
+                <input
+                  value={presetSearch}
+                  onChange={(e) => setPresetSearch(e.target.value)}
+                  placeholder="Rechercher (ex: copier, move, MI, -PURGE...)"
+                  className={`${inputClass} mb-2`}
+                />
                 <select
                   value={String(cfg.presetId || 'custom')}
                   onChange={(e) => {
@@ -738,18 +835,50 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                   }}
                   className={inputClass}
                 >
-                  <option value="custom">Commande personnalisée…</option>
-                  {CAD_COMMAND_PRESETS.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.label}
-                    </option>
-                  ))}
+                  <option value="custom">Commande personnalis?e?</option>
+                  {CAD_COMMAND_PRESETS
+                    .filter((p) => {
+                      const q = presetSearch.trim().toLowerCase();
+                      if (!q) return true;
+                      const hay = [p.label, p.command, p.description, p.category || '', ...(p.aliases || [])]
+                        .join(' ')
+                        .toLowerCase();
+                      return hay.includes(q);
+                    })
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {(p.category ? `[${p.category}] ` : '') + p.label}
+                      </option>
+                    ))}
                 </select>
                 {(() => {
                   const activePreset = CAD_COMMAND_PRESETS.find((p) => p.id === cfg.presetId);
-                  return activePreset ? (
-                    <p className="mt-1 text-[10.5px] text-slate-400">{activePreset.description}</p>
-                  ) : null;
+                  if (!activePreset) return null;
+                  const riskLabel =
+                    activePreset.risk === 'destructive'
+                      ? 'Destructif'
+                      : activePreset.risk === 'interactive'
+                        ? 'Interactif'
+                        : 'S?r';
+                  const riskClass =
+                    activePreset.risk === 'destructive'
+                      ? 'bg-red-100 text-red-700 dark:bg-red-950/40 dark:text-red-300'
+                      : activePreset.risk === 'interactive'
+                        ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300'
+                        : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300';
+                  return (
+                    <div className="mt-1.5 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${riskClass}`}>{riskLabel}</span>
+                        {activePreset.aliases?.length ? (
+                          <span className="text-[10px] text-slate-400">
+                            Alias: <span className="font-mono">{activePreset.aliases.join(', ')}</span>
+                          </span>
+                        ) : null}
+                      </div>
+                      <p className="text-[10.5px] text-slate-400">{activePreset.description}</p>
+                    </div>
+                  );
                 })()}
               </div>
 
@@ -844,22 +973,49 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
 
               <div>
                 <label className="block text-[11px] text-slate-500 mb-1">
-                  Arguments ligne par ligne (optionnel)
+                  Sous-commandes / arguments (1 ligne = 1 réponse AutoCAD)
                 </label>
                 <textarea
-                  rows={4}
+                  rows={5}
                   value={String(cfg.argsText || '')}
                   onChange={(e) =>
                     onUpdateConfig(node.id, { presetId: 'custom', argsText: e.target.value })
                   }
-                  placeholder={'Ex:\nM\n<SELECTION>\n<ENTER>\nJ\n0.01'}
+                  placeholder={'Ex:\nA\n*\nN\n\nOu:\nM\n<SELECTION>\n<ENTER>\nJ\n0.01\n<ENTER>'}
                   className={`${inputClass} font-mono`}
                 />
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  {[
+                    { label: '<SELECTION>', value: '<SELECTION>' },
+                    { label: '<ENTER>', value: '<ENTER>' },
+                    { label: '{{layer}}', value: '{{layer}}' },
+                    { label: '{{loopItem}}', value: '{{loopItem}}' },
+                    { label: '{{count}}', value: '{{count}}' },
+                    { label: '*', value: '*' },
+                    { label: 'A', value: 'A' },
+                    { label: 'Y', value: 'Y' },
+                    { label: 'N', value: 'N' },
+                  ].map((token) => (
+                    <button
+                      key={token.label}
+                      type="button"
+                      onClick={() => {
+                        const current = String(cfg.argsText || '');
+                        const sep = current.length === 0 || current.endsWith('\n') ? '' : '\n';
+                        onUpdateConfig(node.id, {
+                          presetId: 'custom',
+                          argsText: `${current}${sep}${token.value}`,
+                        });
+                      }}
+                      className="px-1.5 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:border-emerald-500 text-[10px] font-mono text-slate-600 dark:text-slate-300"
+                      title={`Ajouter ${token.label}`}
+                    >
+                      {token.label}
+                    </button>
+                  ))}
+                </div>
                 <p className="mt-1 text-[10px] text-slate-400">
-                  Tokens : <code className="font-mono">&lt;SELECTION&gt;</code> (flux amont),{' '}
-                  <code className="font-mono">&lt;ENTER&gt;</code>,{' '}
-                  <code className="font-mono">{'{{layer}}'}</code>,{' '}
-                  <code className="font-mono">{'{{loopItem}}'}</code>
+                  Composez une commande + sous-commandes : chaque ligne est envoyée dans l&apos;ordre (ex. <code className="font-mono">-PURGE</code> → <code className="font-mono">A</code> → <code className="font-mono">*</code> → <code className="font-mono">N</code>).
                 </p>
               </div>
 

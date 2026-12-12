@@ -1018,6 +1018,44 @@ export const CADService = {
   }> {
     return requestAPI("delete_handles", { handles }, 60000);
   },
+  async transformHandles(payload: {
+    handles: string[];
+    mode: 'erase' | 'move' | 'copy' | 'mirror' | 'rotate' | 'scale';
+    dx?: number;
+    dy?: number;
+    dz?: number;
+    baseX?: number;
+    baseY?: number;
+    baseZ?: number;
+    toX?: number;
+    toY?: number;
+    toZ?: number;
+    useDestinationPoint?: boolean;
+    axisP1X?: number;
+    axisP1Y?: number;
+    axisP1Z?: number;
+    axisP2X?: number;
+    axisP2Y?: number;
+    axisP2Z?: number;
+    eraseSource?: boolean;
+    copyCount?: number;
+    angleDeg?: number;
+    scaleFactor?: number;
+  }): Promise<{
+    success: boolean;
+    mode?: string;
+    processed?: number;
+    count?: number;
+    handles?: string[];
+    createdHandles?: string[];
+    modifiedHandles?: string[];
+    deletedHandles?: string[];
+    notFound?: string[];
+    items?: Array<Record<string, any>>;
+    error?: string;
+  }> {
+    return requestAPI("transform_handles", payload, 120000);
+  },
   async exportExcelData(type: 'all' | 'layers' | 'blocks' | 'coordinates', format: 'xlsx' | 'csv') {
     return requestFileAPI("export_excel", { type, format }, 120000);
   },

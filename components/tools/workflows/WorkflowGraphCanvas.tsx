@@ -15,10 +15,12 @@ import {
   Maximize2,
   Minus,
   MousePointerClick,
+  Copy,
   Network,
   Palette,
   PauseCircle,
   Plus,
+  Move,
   Repeat,
   Replace,
   Route,
@@ -58,6 +60,7 @@ interface ViewportState {
 }
 
 interface WorkflowGraphCanvasProps {
+  workflowId?: string;
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
   routingMode: 'bezier' | 'orthogonal';
@@ -114,6 +117,8 @@ function getNodeIcon(type: WorkflowNodeType, size = 15) {
       return <Trash2 size={size} />;
     case 'action_replace_blocks':
       return <Replace size={size} />;
+    case 'action_transform_handles':
+      return <Copy size={size} />;
     case 'action_cad_command':
       return <Terminal size={size} />;
     case 'action_cad_script':
@@ -376,6 +381,7 @@ function buildWirePath(
 }
 
 const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
+  workflowId,
   nodes,
   edges,
   routingMode,
@@ -453,10 +459,13 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
   );
 
   const hasAutoFittedRef = useRef(false);
+  const nodesRef = useRef(nodes);
+  nodesRef.current = nodes;
 
   const fitToView = useCallback(() => {
     const el = containerRef.current;
-    if (!el || nodes.length === 0) {
+    const currentNodes = nodesRef.current;
+    if (!el || currentNodes.length === 0) {
       setViewport({ x: 40, y: 40, zoom: 0.95 });
       return;
     }
@@ -468,7 +477,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
     let minY = Infinity;
     let maxX = -Infinity;
     let maxY = -Infinity;
-    nodes.forEach((n) => {
+    currentNodes.forEach((n) => {
       minX = Math.min(minX, n.x);
       minY = Math.min(minY, n.y);
       maxX = Math.max(maxX, n.x + NODE_WIDTH);
@@ -482,7 +491,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
     const y = (rect.height - (maxY - minY) * zoom) / 2 - minY * zoom;
     hasAutoFittedRef.current = true;
     setViewport({ x, y, zoom });
-  }, [nodes]);
+  }, []);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -504,10 +513,15 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
     };
   }, [fitToView]);
 
+  useEffect(() => {
+    if (!workflowId) return;
+    hasAutoFittedRef.current = false;
+    const timer = setTimeout(() => fitToView(), 40);
+    return () => clearTimeout(timer);
+  }, [workflowId, fitToView]);
+
   const viewportRef = useRef(viewport);
   viewportRef.current = viewport;
-  const nodesRef = useRef(nodes);
-  nodesRef.current = nodes;
   const wireDraftRef = useRef(wireDraft);
   wireDraftRef.current = wireDraft;
   const hoveredInputRef = useRef(hoveredInputNodeId);
@@ -1187,6 +1201,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
         {quickAddMenu && (
           <div
             onPointerDown={(e) => e.stopPropagation()}
+            onWheel={(e) => e.stopPropagation()}
             style={{ left: quickAddMenu.x, top: quickAddMenu.y }}
             className="absolute z-40 w-64 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-2xl overflow-hidden"
           >

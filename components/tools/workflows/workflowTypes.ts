@@ -14,6 +14,7 @@ export type WorkflowNodeType =
   | 'action_drawing_cleanup'
   | 'action_purge_blocks'
   | 'action_replace_blocks'
+  | 'action_transform_handles'
   | 'action_cad_command'
   | 'action_cad_script'
   | 'action_distribute_polyline'
@@ -98,6 +99,7 @@ export interface WorkflowRevertRecord {
   nodeId: string;
   nodeLabel: string;
   snapshots: WorkflowEntitySnapshot[];
+  createdHandles?: string[];
 }
 
 export interface NodeExecutionState {
