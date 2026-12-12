@@ -18,6 +18,8 @@ import {
   RotateCcw,
   Save,
   Search,
+  Sparkles,
+  CornerDownLeft,
   Square,
   Star,
   Trash2,
@@ -45,6 +47,11 @@ import {
   WORKFLOW_NODE_CATALOG,
   WORKFLOW_TEMPLATES,
 } from './workflowTemplates';
+import {
+  appendWorkflowIntoExisting,
+  buildWorkflowFromPrompt,
+  type WorkflowPromptPreview,
+} from './workflowPromptParser';
 import {
   NodeExecutionState,
   WorkflowDefinition,
@@ -138,6 +145,10 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
   const [showPalette, setShowPalette] = useState(true);
   const [showTemplateMenu, setShowTemplateMenu] = useState(false);
   const [menuSearch, setMenuSearch] = useState('');
+  const [promptText, setPromptText] = useState('');
+  const [promptPreview, setPromptPreview] = useState<WorkflowPromptPreview | null>(null);
+  const [promptAddValidation, setPromptAddValidation] = useState(true);
+  const [promptModeSimulation, setPromptModeSimulation] = useState(false);
   const [saveAsModal, setSaveAsModal] = useState<{
     source: WorkflowDefinition;
     name: string;
@@ -373,6 +384,54 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
       setWorkflow((prev) => ({ ...prev, isPinned: !prev.isPinned }));
     }
     writeCachedJSON(STORAGE_KEY, nextList);
+  };
+
+  const handlePreviewPrompt = () => {
+    const trimmed = promptText.trim();
+    if (!trimmed) {
+      addToast('Saisissez une commande de workflow ? analyser.', 'warning');
+      return;
+    }
+    const preview = buildWorkflowFromPrompt({
+      prompt: trimmed,
+      addValidationBeforeDestructive: promptAddValidation,
+      currentWorkflow: workflow,
+    });
+    setPromptPreview(preview);
+    if (preview.warnings.length > 0) addToast(`Aper?u g?n?r? avec ${preview.warnings.length} avertissement(s).`, 'warning');
+    else addToast('Aper?u du workflow g?n?r?.', 'success');
+  };
+
+  const applyGeneratedWorkflow = (mode: 'replace' | 'insert') => {
+    const trimmed = promptText.trim();
+    if (!trimmed) {
+      addToast('Saisissez une commande de workflow.', 'warning');
+      return;
+    }
+    const preview = buildWorkflowFromPrompt({
+      prompt: trimmed,
+      addValidationBeforeDestructive: promptAddValidation,
+      currentWorkflow: workflow,
+    });
+    setPromptPreview(preview);
+
+    if (mode === 'replace') {
+      setWorkflow(preview.workflow);
+      setSelectedNodeId(preview.workflow.nodes[0]?.id || null);
+      setSelectedEdgeId(null);
+      resetExecutionVisuals();
+      setRunLogs([]);
+      setRevertRecords([]);
+    } else {
+      const merged = appendWorkflowIntoExisting(workflow, preview.workflow);
+      setWorkflow(merged);
+      const insertedId = merged.nodes[merged.nodes.length - preview.workflow.nodes.length]?.id || null;
+      setSelectedNodeId(insertedId);
+      setSelectedEdgeId(null);
+    }
+
+    if (promptModeSimulation) setDryRun(true);
+    addToast(mode === 'replace' ? 'Workflow g?n?r? depuis la commande.' : 'Workflow g?n?r? et ins?r? dans le graphe.', 'success');
   };
 
   const handleInsertSavedIntoCanvas = (snippet: WorkflowDefinition) => {
@@ -620,6 +679,10 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
       const result = await runWorkflowPipeline(workflow, {
         dryRun,
         activeFile,
+        simulationContext: {
+          layers: drawingLayers,
+          blocks: drawingBlocks,
+        },
         signal: controller.signal,
         onNodeState: (nodeId, state) => {
           setNodeStates((prev) => ({ ...prev, [nodeId]: state }));
@@ -1082,6 +1145,109 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
         </div>
       )}
 
+      {/* Prompt-to-workflow command bar */}
+      <div className="shrink-0 border-b border-slate-200 dark:border-slate-800 bg-gradient-to-r from-emerald-50/70 via-white to-white dark:from-emerald-950/20 dark:via-slate-900 dark:to-slate-900 px-4 py-2.5">
+        <div className="flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-2 min-w-0">
+              <Sparkles size={14} className="text-emerald-500 shrink-0" />
+              <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">Commande workflow (texte ? graphe)</p>
+              <span className="text-[11px] text-slate-400 hidden md:inline">Ex: s?lectionn?, blocks "Pt", export coordonn?es vers excel</span>
+            </div>
+            <div className="flex items-center gap-3 text-[11px] text-slate-600 dark:text-slate-300">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input type="checkbox" checked={promptAddValidation} onChange={(e) => setPromptAddValidation(e.target.checked)} />
+                Validation avant actions risqu?es
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                <input type="checkbox" checked={promptModeSimulation} onChange={(e) => setPromptModeSimulation(e.target.checked)} />
+                Passer en simulation
+              </label>
+            </div>
+          </div>
+
+          <div className="flex items-stretch gap-2">
+            <textarea
+              value={promptText}
+              onChange={(e) => setPromptText(e.target.value)}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  applyGeneratedWorkflow('replace');
+                }
+              }}
+              rows={2}
+              placeholder='Tapez une suite d?actions... ex: s?lectionn?, blocks "Pt", export coordonn?es vers excel'
+              className="flex-1 min-w-0 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500 resize-y"
+            />
+            <div className="flex flex-col gap-2 shrink-0">
+              <button type="button" onClick={handlePreviewPrompt} className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-emerald-500 text-xs font-medium text-slate-700 dark:text-slate-200">Aper?u</button>
+              <div className="flex gap-2">
+                <button type="button" onClick={() => applyGeneratedWorkflow('insert')} className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-emerald-500 text-xs font-medium text-slate-700 dark:text-slate-200">Ins?rer</button>
+                <button type="button" onClick={() => applyGeneratedWorkflow('replace')} className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5">
+                  <CornerDownLeft size={13} /> G?n?rer
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-[10px] text-slate-400">Exemples:</span>
+            {[
+              's?lectionn?, blocks "Pt", export coordonn?es vers excel',
+              'scanner blocs, filtrer "Borne*", exporter excel',
+              's?lectionn?, effacer',
+              'requ?te entit?s calque 0, modifier propri?t?s calque KJL_STANDARD, zoom',
+            ].map((ex) => (
+              <button
+                key={ex}
+                type="button"
+                onClick={() => { setPromptText(ex); setPromptPreview(buildWorkflowFromPrompt({ prompt: ex, addValidationBeforeDestructive: promptAddValidation, currentWorkflow: workflow })); }}
+                className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-950/50 hover:border-emerald-400 text-[10px] text-slate-600 dark:text-slate-300"
+                title={ex}
+              >
+                {ex.length > 52 ? ex.slice(0, 52) + '?' : ex}
+              </button>
+            ))}
+          </div>
+
+          {promptPreview && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-950/50 p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[11px] font-medium text-slate-700 dark:text-slate-200">
+                  Aper?u: {promptPreview.workflow.nodes.length} ?tape(s) ? {promptPreview.recognizedCount} reconnue(s)
+                </p>
+                <button type="button" onClick={() => setPromptPreview(null)} className="text-[10px] text-slate-400 hover:text-slate-600">Masquer</button>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {promptPreview.chips.map((chip, idx) => (
+                  <button
+                    key={`${chip.label}-${idx}`}
+                    type="button"
+                    onClick={() => chip.nodeId && setSelectedNodeId(chip.nodeId)}
+                    className={`px-2 py-1 rounded-md border text-[10px] ${
+                      chip.status === 'ok'
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-800'
+                        : chip.status === 'warning'
+                          ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/30 dark:text-amber-300 dark:border-amber-800'
+                          : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/30 dark:text-rose-300 dark:border-rose-800'
+                    }`}
+                    title={chip.detail || chip.label}
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
+              {promptPreview.warnings.length > 0 && (
+                <div className="text-[10px] text-amber-700 dark:text-amber-300 space-y-0.5">
+                  {promptPreview.warnings.slice(0, 4).map((w, i) => <div key={i}>? {w}</div>)}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
       {/* Main Split IDE Area */}
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {/* Left Palette */}
@@ -1149,6 +1315,7 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
         <div className="flex-1 flex flex-col min-w-0 min-h-0">
           <div className="flex-1 relative min-h-0">
             <WorkflowGraphCanvas
+              workflowId={workflow.id}
               nodes={workflow.nodes}
               edges={workflow.edges}
               routingMode={workflow.routingMode || 'bezier'}

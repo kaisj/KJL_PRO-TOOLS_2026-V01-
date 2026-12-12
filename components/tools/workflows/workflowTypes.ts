@@ -61,6 +61,8 @@ export interface WorkflowDefinition {
   updatedAt: string;
   isTemplate?: boolean;
   isPinned?: boolean;
+  generatedFromPrompt?: string;
+  generatedAt?: string;
 }
 
 export type NodeRunStatus =

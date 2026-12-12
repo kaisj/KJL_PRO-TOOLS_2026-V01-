@@ -1856,7 +1856,7 @@ async function executeSingleNode(
     }
 
     case 'output_export_excel': {
-      const rows =
+      const sourceRows =
         input.summaryRows.length > 0
           ? input.summaryRows
           : input.entities.length > 0
@@ -1867,11 +1867,75 @@ async function executeSingleNode(
                 ? input.layers
                 : input.handles.map((h) => ({ Handle: h }));
 
+      const exportProfile = String(cfg.exportProfile || 'auto').trim().toLowerCase();
+      const wantsCoordinates = exportProfile === 'coordinates' || /coord/i.test(String(cfg.filePrefix || ''));
+
+      let rows: Array<Record<string, any>> = sourceRows;
+      if (wantsCoordinates) {
+        const asNum = (v: unknown) => {
+          const n = Number(v);
+          return Number.isFinite(n) ? n : undefined;
+        };
+        const pick = (obj: any, keys: string[]) => {
+          for (const k of keys) {
+            if (obj && obj[k] !== undefined && obj[k] !== null && obj[k] !== '') return obj[k];
+          }
+          return undefined;
+        };
+
+        let coordIndex = new Map<string, { x?: number; y?: number; z?: number; name?: string; layer?: string }>();
+        if (!dryRun) {
+          try {
+            const pts = await CADService.getBlockInsertionPoints({ includeXrefs: false });
+            const list = Array.isArray(pts) ? pts : (Array.isArray((pts as any)?.items) ? (pts as any).items : []);
+            for (const p of list as any[]) {
+              const handle = String(p?.handle || p?.Handle || '').trim().toUpperCase();
+              if (!handle) continue;
+              coordIndex.set(handle, {
+                x: asNum(p?.x ?? p?.X ?? p?.position?.x),
+                y: asNum(p?.y ?? p?.Y ?? p?.position?.y),
+                z: asNum(p?.z ?? p?.Z ?? p?.position?.z),
+                name: String(p?.name || p?.blockName || p?.BlockName || ''),
+                layer: String(p?.layer || p?.Layer || ''),
+              });
+            }
+          } catch {
+            // keep best-effort export without coordinates enrichment
+          }
+        }
+
+        rows = sourceRows.map((r: any, idx: number) => {
+          const handle = String(pick(r, ['handle', 'Handle', 'HANDLE', 'id']) || '').trim();
+          const key = handle.toUpperCase();
+          const fromIdx = coordIndex.get(key);
+          const x = asNum(pick(r, ['x', 'X', 'posX', 'positionX', 'east', 'Easting']));
+          const y = asNum(pick(r, ['y', 'Y', 'posY', 'positionY', 'north', 'Northing']));
+          const z = asNum(pick(r, ['z', 'Z', 'posZ', 'positionZ', 'elevation', 'Elevation']));
+          return {
+            Index: idx + 1,
+            Handle: handle || '',
+            Type: String(pick(r, ['entityType', 'type', 'Type']) || (fromIdx ? 'BlockReference' : '')),
+            Bloc: String(pick(r, ['blockName', 'name', 'Bloc', 'Name']) || fromIdx?.name || ''),
+            Calque: String(pick(r, ['layer', 'Layer', 'Calque']) || fromIdx?.layer || ''),
+            X: x ?? fromIdx?.x ?? '',
+            Y: y ?? fromIdx?.y ?? '',
+            Z: z ?? fromIdx?.z ?? '',
+          };
+        });
+
+        if (rows.length === 0 && input.handles.length > 0) {
+          rows = input.handles.map((h, idx) => {
+            const info = coordIndex.get(h.toUpperCase());
+            return { Index: idx + 1, Handle: h, Type: info ? 'BlockReference' : '', Bloc: info?.name || '', Calque: info?.layer || '', X: info?.x ?? '', Y: info?.y ?? '', Z: info?.z ?? '' };
+          });
+        }
+      }
+
       if (dryRun) {
         return {
           output: input,
           branchTaken: 'out',
-          message: `[Simulation] Exporterait ${rows.length} ligne(s) vers ${cfg.format === 'csv' ? 'CSV' : 'Excel (.xlsx)'}.`,
+          message: `[Simulation] Exporterait ${rows.length} ligne(s) vers ${cfg.format === 'csv' ? 'CSV' : 'Excel (.xlsx)'}${wantsCoordinates ? ' (coordonn?es)' : ''}.`,
           processedCount: rows.length,
         };
       }
@@ -1880,20 +1944,20 @@ async function executeSingleNode(
         return {
           output: input,
           branchTaken: 'out',
-          message: 'Aucune donnée à exporter.',
+          message: 'Aucune donn?e ? exporter.',
           processedCount: 0,
         };
       }
 
       const prefixRaw = interpolateWorkflowVars(
-        String(cfg.filePrefix || 'KJL_Workflow_Export'),
+        String(cfg.filePrefix || (wantsCoordinates ? 'KJL_Coordonnees_Export' : 'KJL_Workflow_Export')),
         input,
         activeFile
       );
       const prefix = prefixRaw.replace(/[^\w\-]+/g, '_');
       const ws = XLSX.utils.json_to_sheet(rows);
       const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, 'Workflow_CAD');
+      XLSX.utils.book_append_sheet(wb, ws, wantsCoordinates ? 'Coordonnees' : 'Workflow_CAD');
       const ext = cfg.format === 'csv' ? 'csv' : 'xlsx';
       XLSX.writeFile(wb, `${prefix}_${new Date().toISOString().slice(0, 10)}.${ext}`, {
         bookType: ext,
@@ -1902,7 +1966,7 @@ async function executeSingleNode(
       return {
         output: input,
         branchTaken: 'out',
-        message: `Fichier ${ext.toUpperCase()} téléchargé (${rows.length} ligne(s)).`,
+        message: `Fichier ${ext.toUpperCase()} t?l?charg? (${rows.length} ligne(s)${wantsCoordinates ? ', coordonn?es' : ''}).`,
         processedCount: rows.length,
       };
     }
