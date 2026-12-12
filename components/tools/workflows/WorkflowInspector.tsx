@@ -93,6 +93,42 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
   const [listenFeedback, setListenFeedback] = useState<string | null>(null);
   const [presetSearch, setPresetSearch] = useState('');
 
+  const parsePgpAliases = (text: string) => {
+    const out: Array<{ alias: string; command: string }> = [];
+    for (const rawLine of text.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith(';')) continue;
+      // Typical: CP, *COPY, 0 or AL, *ALIGN
+      const m = line.match(/^([A-Za-z0-9$?_-]+)\s*,\s*\*?([A-Za-z0-9._-]+)/);
+      if (!m) continue;
+      const alias = m[1].toUpperCase();
+      const command = m[2].toUpperCase();
+      if (!alias || !command) continue;
+      // Ignore OS command section entries that are not AutoCAD command aliases style
+      if (['DEL','DIR','SH','SHELL','START','TYPE','EXPLORER','COPY','ASSOC','CLS','CMD'].includes(alias) && !line.includes('*')) continue;
+      out.push({ alias, command });
+    }
+    // dedupe by alias
+    const seen = new Set<string>();
+    return out.filter((x) => (seen.has(x.alias) ? false : (seen.add(x.alias), true)));
+  };
+
+  const handleImportPgp = async (file: File) => {
+    try {
+      const text = await file.text();
+      const aliases = parsePgpAliases(text);
+      if (aliases.length === 0) {
+        setListenFeedback('Aucun alias PGP d?tect? dans ce fichier.');
+        return;
+      }
+      // Store on node config so it can be reused while editing this node.
+      onUpdateConfig(node!.id, { pgpAliases: aliases, pgpAliasFileName: file.name });
+      setListenFeedback(`${aliases.length} alias import?s depuis ${file.name}.`);
+    } catch {
+      setListenFeedback('Impossible de lire le fichier .pgp.');
+    }
+  };
+
   if (!node) return null;
 
   const meta = getCatalogItem(node.type);
@@ -808,9 +844,29 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
 {node.type === 'action_cad_command' && (
             <>
               <div>
-                <label className="block text-[11px] text-slate-500 mb-1">
-                  Recette pr?te ? l'emploi (commande + sous-commandes)
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="block text-[11px] text-slate-500">
+                    Recette pr?te ? l'emploi (commande + sous-commandes)
+                  </label>
+                  <label className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:border-emerald-500 text-[10.5px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
+                    <input
+                      type="file"
+                      accept=".pgp,text/plain"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) void handleImportPgp(f);
+                        e.currentTarget.value = '';
+                      }}
+                    />
+                    Importer .pgp
+                  </label>
+                </div>
+                {Array.isArray(cfg.pgpAliases) && cfg.pgpAliases.length > 0 && (
+                  <p className="mb-1 text-[10px] text-slate-400">
+                    Alias PGP charg?s: {cfg.pgpAliases.length}{cfg.pgpAliasFileName ? ` (${String(cfg.pgpAliasFileName)})` : ''}
+                  </p>
+                )}
                 <input
                   value={presetSearch}
                   onChange={(e) => setPresetSearch(e.target.value)}
@@ -905,9 +961,30 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                   onChange={(e) =>
                     onUpdateConfig(node.id, { presetId: 'custom', command: e.target.value })
                   }
-                  placeholder="Ex: _.EXPLODE, _.-PURGE, _.PEDIT"
+                  placeholder="Ex: _.EXPLODE, _.-PURGE, _.PEDIT (ou alias: CP, MI, D...)"
                   className={`${inputClass} font-mono`}
                 />
+                {(() => {
+                  const cmd = String(cfg.command || '').trim().replace(/^\*?_?\.?/,'').toUpperCase();
+                  const pgp = Array.isArray(cfg.pgpAliases) ? (cfg.pgpAliases as Array<{alias:string;command:string}>) : [];
+                  const matches = pgp.filter((a) => a.alias === cmd || a.command === cmd).slice(0, 6);
+                  if (matches.length === 0) return null;
+                  return (
+                    <div className="mt-1.5 flex flex-wrap gap-1">
+                      {matches.map((m) => (
+                        <button
+                          key={`${m.alias}-${m.command}`}
+                          type="button"
+                          onClick={() => onUpdateConfig(node.id, { presetId: 'custom', command: `_.${m.command}` })}
+                          className="px-1.5 py-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:border-emerald-500 text-[10px] text-slate-600 dark:text-slate-300"
+                          title={`Appliquer ${m.command} (alias ${m.alias})`}
+                        >
+                          <span className="font-mono">{m.alias}</span> ? <span className="font-mono">{m.command}</span>
+                        </button>
+                      ))}
+                    </div>
+                  );
+                })()}
                 {modalWarningAlternative && (
                   <div className="mt-1.5 p-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-[10.5px] text-amber-800 dark:text-amber-300 flex items-start justify-between gap-2">
                     <span>
