@@ -248,8 +248,12 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                   onRefresh={onRefreshLayers}
                   isRefreshing={isRefreshingContext}
                   showNewBadge={false}
-                  placeholder="Ex: 0 ou * (tous)"
+                  allowCreate={false}
+                  placeholder="Ex: *ssl_*, *vrd ou * (tous)"
                 />
+                <p className="mt-1 text-[10px] text-slate-400 font-mono">
+                  Jokers : *xx*, *xx, xx*, ? · Multi : *a*, *b* ou *a* ou *b*
+                </p>
               </div>
               <div>
                 <label className="block text-[11px] text-slate-500 mb-1">Type d’entité</label>
@@ -276,7 +280,7 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                   onRefresh={onRefreshBlocks}
                   isRefreshing={isRefreshingContext}
                   inputClassName={inputClass}
-                  placeholder="Tous ou nom / motif *"
+                  placeholder="Ex: *PT*, VANNE_* ou vide"
                 />
               </div>
               <div>
@@ -675,23 +679,23 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
             <>
               <div>
                 <label className="block text-[11px] text-slate-500 mb-1">
-                  Filtre nom de bloc (jokers * ?)
+                  Filtre nom de bloc (jokers * ?, séparateurs , ; ou)
                 </label>
                 <input
                   value={String(cfg.blockPattern || '')}
                   onChange={(e) => setCfg('blockPattern', e.target.value)}
-                  placeholder="Ex: PT_* ou *"
+                  placeholder="Ex: PT_*, *VANNE* ou *a* ou *b*"
                   className={`${inputClass} font-mono`}
                 />
               </div>
               <div>
                 <label className="block text-[11px] text-slate-500 mb-1">
-                  Filtre calque (jokers * ?)
+                  Filtre calque (jokers * ?, séparateurs , ; ou)
                 </label>
                 <input
                   value={String(cfg.layerPattern || '')}
                   onChange={(e) => setCfg('layerPattern', e.target.value)}
-                  placeholder="Ex: ELEC_* ou *"
+                  placeholder="Ex: *ssl_*, *elec* ou VRD_*"
                   className={`${inputClass} font-mono`}
                 />
               </div>

@@ -6,11 +6,37 @@
  * - `*n*` : contient "n" (équivalent explicite)
  * - `a*b` : commence par "a" et se termine par "b"
  * - `?`   : remplace exactement 1 caractère
+ * - Multi-motifs : `*elec*, *vrd*, PT_*` (séparés par `,`, `;`, `|` ou ` ou `)
  */
+
+export interface WildcardMatchOptions {
+  caseSensitive?: boolean;
+  exactWithoutWildcard?: boolean;
+  multiPattern?: boolean;
+  allowOrKeyword?: boolean;
+}
 
 export function hasWildcards(pattern: string | null | undefined): boolean {
   if (!pattern) return false;
   return pattern.includes('*') || pattern.includes('?');
+}
+
+export function splitWildcardPatterns(
+  pattern: string | null | undefined,
+  options: { multiPattern?: boolean; allowOrKeyword?: boolean } = {}
+): string[] {
+  const q = (pattern ?? '').trim();
+  if (!q) return [];
+  const { multiPattern = true, allowOrKeyword = false } = options;
+  if (!multiPattern) return [q];
+
+  const splitter = allowOrKeyword ? /\s*(?:[,;|]|\s+(?:ou|or)\s+)\s*/i : /\s*[,;|]\s*/;
+  const parts = q
+    .split(splitter)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  return parts.length > 0 ? parts : [q];
 }
 
 export function buildWildcardRegex(
@@ -27,18 +53,12 @@ export function buildWildcardRegex(
   return new RegExp(source, flags);
 }
 
-export function matchesWildcard(
-  text: string | null | undefined,
-  pattern: string | null | undefined,
-  options: { caseSensitive?: boolean; exactWithoutWildcard?: boolean } = {}
+function matchesSinglePattern(
+  target: string,
+  q: string,
+  caseSensitive: boolean,
+  exactWithoutWildcard: boolean
 ): boolean {
-  const q = (pattern ?? '').trim();
-  if (!q) return true;
-  if (text == null) return false;
-
-  const target = String(text);
-  const { caseSensitive = false, exactWithoutWildcard = false } = options;
-
   if (!hasWildcards(q)) {
     if (exactWithoutWildcard) {
       return caseSensitive
@@ -53,10 +73,35 @@ export function matchesWildcard(
   return buildWildcardRegex(q, { caseSensitive, anchored: true }).test(target);
 }
 
+export function matchesWildcard(
+  text: string | null | undefined,
+  pattern: string | null | undefined,
+  options: WildcardMatchOptions = {}
+): boolean {
+  const q = (pattern ?? '').trim();
+  if (!q) return true;
+  if (text == null) return false;
+
+  const target = String(text);
+  const {
+    caseSensitive = false,
+    exactWithoutWildcard = false,
+    multiPattern = !exactWithoutWildcard,
+    allowOrKeyword = false,
+  } = options;
+
+  const tokens = splitWildcardPatterns(q, { multiPattern, allowOrKeyword });
+  if (tokens.length === 0) return true;
+
+  return tokens.some((token) =>
+    matchesSinglePattern(target, token, caseSensitive, exactWithoutWildcard)
+  );
+}
+
 export function matchesAnyWildcard(
   candidates: Array<string | null | undefined>,
   pattern: string | null | undefined,
-  options: { caseSensitive?: boolean; exactWithoutWildcard?: boolean } = {}
+  options: WildcardMatchOptions = {}
 ): boolean {
   const q = (pattern ?? '').trim();
   if (!q) return true;

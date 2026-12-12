@@ -183,11 +183,20 @@ function filterPayload(input: WorkflowPayload, config: Record<string, any>): Wor
   const minBlockCount = Number(config.minBlockCount ?? 0);
 
   const filteredEntities = input.entities.filter((e) => {
-    if (layerPattern && !matchesWildcard(e.layer || '', layerPattern)) return false;
+    if (
+      layerPattern &&
+      !matchesWildcard(e.layer || '', layerPattern, { multiPattern: true, allowOrKeyword: true })
+    ) {
+      return false;
+    }
     if (entityType !== 'ALL' && e.entityType && !e.entityType.toUpperCase().includes(entityType)) {
       return false;
     }
-    if (blockPattern && e.blockName && !matchesWildcard(e.blockName, blockPattern)) {
+    if (
+      blockPattern &&
+      e.blockName &&
+      !matchesWildcard(e.blockName, blockPattern, { multiPattern: true, allowOrKeyword: true })
+    ) {
       return false;
     }
     if (blockPattern && !e.blockName) return false;
@@ -197,8 +206,19 @@ function filterPayload(input: WorkflowPayload, config: Record<string, any>): Wor
   const filteredBlocks = input.blocks.filter((b) => {
     const name = String(b.name || b.blockName || '');
     const countVal = Number(b.count ?? b.total ?? 1);
-    if (blockPattern && !matchesWildcard(name, blockPattern)) return false;
-    if (layerPattern && b.layer && !matchesWildcard(String(b.layer), layerPattern)) return false;
+    if (
+      blockPattern &&
+      !matchesWildcard(name, blockPattern, { multiPattern: true, allowOrKeyword: true })
+    ) {
+      return false;
+    }
+    if (
+      layerPattern &&
+      b.layer &&
+      !matchesWildcard(String(b.layer), layerPattern, { multiPattern: true, allowOrKeyword: true })
+    ) {
+      return false;
+    }
     if (Number.isFinite(minBlockCount) && minBlockCount > 0 && countVal < minBlockCount) return false;
     return true;
   });
@@ -211,7 +231,11 @@ function filterPayload(input: WorkflowPayload, config: Record<string, any>): Wor
   const blockNames =
     filteredBlocks.length > 0
       ? Array.from(new Set(filteredBlocks.map((b) => String(b.name || b.blockName || '')).filter(Boolean)))
-      : input.blockNames.filter((n) => !blockPattern || matchesWildcard(n, blockPattern));
+      : input.blockNames.filter(
+          (n) =>
+            !blockPattern ||
+            matchesWildcard(n, blockPattern, { multiPattern: true, allowOrKeyword: true })
+        );
 
   const count =
     filteredEntities.length > 0
@@ -268,7 +292,11 @@ async function executeSingleNode(
         blockName: String(cfg.blockName || '').trim() || undefined,
         maxResults: Number(cfg.maxResults || 500),
       });
-      const entitiesRaw = Array.isArray(res?.entities) ? res.entities : [];
+      const entitiesRaw = Array.isArray(res?.items)
+        ? res.items
+        : Array.isArray(res?.entities)
+          ? res.entities
+          : [];
       const entities: WorkflowEntitySnapshot[] = entitiesRaw.map((e: any) => ({
         handle: String(e.handle || ''),
         entityType: String(e.entityType || ''),
@@ -295,7 +323,9 @@ async function executeSingleNode(
           count: entities.length,
         },
         branchTaken: 'out',
-        message: `${entities.length} entité(s) trouvée(s) dans AutoCAD.`,
+        message: res?.truncated
+          ? `${entities.length} entité(s) chargée(s) sur ${res.totalMatched} correspondances dans AutoCAD.`
+          : `${entities.length} entité(s) trouvée(s) dans AutoCAD.`,
         processedCount: entities.length,
       };
     }
@@ -310,7 +340,11 @@ async function executeSingleNode(
         };
       }
       const res = await CADService.selectBatchObjects();
-      const entitiesRaw = Array.isArray(res?.entities) ? res.entities : [];
+      const entitiesRaw = Array.isArray(res?.items)
+        ? res.items
+        : Array.isArray(res?.entities)
+          ? res.entities
+          : [];
       const entities: WorkflowEntitySnapshot[] = entitiesRaw.map((e: any) => ({
         handle: String(e.handle || ''),
         entityType: String(e.entityType || ''),

@@ -25,6 +25,7 @@ import { readCachedJSON, writeCachedJSON } from '../../utils/localCache';
 import { workspaceStore } from '../../utils/workspaceStore';
 import LayerComboSelector, { SelectableLayerItem } from './LayerComboSelector';
 import CadColorControl from '../shared/CadColorControl';
+import { matchesWildcard } from '../../utils/wildcardMatch';
 
 interface BatchProcessorProps {
   activeFile?: string;
@@ -346,14 +347,15 @@ const BatchProcessor: React.FC<BatchProcessorProps> = ({
   );
 
   const filteredTargets = useMemo(() => {
-    const q = tableFilter.trim().toLowerCase();
+    const q = tableFilter.trim();
     if (!q) return targets;
+    const opts = { multiPattern: true, allowOrKeyword: true };
     return targets.filter(
       (t) =>
-        t.handle.toLowerCase().includes(q) ||
-        t.entityType.toLowerCase().includes(q) ||
-        t.layer.toLowerCase().includes(q) ||
-        (t.blockName && t.blockName.toLowerCase().includes(q))
+        matchesWildcard(t.handle, q, opts) ||
+        matchesWildcard(t.entityType, q, opts) ||
+        matchesWildcard(t.layer, q, opts) ||
+        (t.blockName ? matchesWildcard(t.blockName, q, opts) : false)
     );
   }, [targets, tableFilter]);
 
@@ -548,7 +550,8 @@ const BatchProcessor: React.FC<BatchProcessorProps> = ({
                   onChange={setQueryLayer}
                   layers={drawingLayers}
                   showNewBadge={false}
-                  placeholder="Tous (*)"
+                  allowCreate={false}
+                  placeholder="Ex: *ssl_*, *vrd ou *"
                   inputClassName="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-2.5 py-1.5 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
                 />
               </div>
@@ -576,7 +579,7 @@ const BatchProcessor: React.FC<BatchProcessorProps> = ({
                   type="text"
                   value={queryBlockName}
                   onChange={(e) => setQueryBlockName(e.target.value)}
-                  placeholder="Ex: PT*"
+                  placeholder="Ex: PT*, *VANNE"
                   className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-2.5 py-1.5 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
                 />
               </div>

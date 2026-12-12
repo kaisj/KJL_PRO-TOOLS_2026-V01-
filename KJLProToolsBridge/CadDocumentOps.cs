@@ -2886,8 +2886,8 @@ public sealed class CadDocumentOps
 
                     if (!string.IsNullOrEmpty(layerFilter))
                     {
-                        bool matchesLayer = CadHelpers.MatchesWildcard(displayLayer, layerFilter)
-                            || (isXref && CadHelpers.MatchesWildcard(rawLayer, layerFilter));
+                        bool matchesLayer = CadHelpers.MatchesWildcardList(displayLayer, layerFilter)
+                            || (isXref && CadHelpers.MatchesWildcardList(rawLayer, layerFilter));
                         if (!matchesLayer) continue;
                     }
 
@@ -3750,7 +3750,7 @@ public sealed class CadDocumentOps
                 if (tr.GetObject(entId, OpenMode.ForRead) is not Entity ent || ent.IsErased)
                     continue;
 
-                if (!string.IsNullOrEmpty(layerFilter) && !CadHelpers.MatchesWildcard(ent.Layer, layerFilter))
+                if (!string.IsNullOrEmpty(layerFilter) && !CadHelpers.MatchesWildcardList(ent.Layer, layerFilter))
                     continue;
 
                 if (!MatchesBatchEntityType(ent, typeFilter))
@@ -3761,7 +3761,7 @@ public sealed class CadDocumentOps
                     if (ent is not BlockReference br)
                         continue;
                     var effective = CadHelpers.GetEffectiveBlockName(br, tr, out _);
-                    if (!CadHelpers.MatchesWildcard(effective, blockFilter))
+                    if (!CadHelpers.MatchesWildcardList(effective, blockFilter))
                         continue;
                 }
 

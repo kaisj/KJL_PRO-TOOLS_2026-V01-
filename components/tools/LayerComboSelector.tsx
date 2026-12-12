@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { ChevronDown, RefreshCw, Search, Layers, Plus } from 'lucide-react';
 import { aciHex } from '../../utils/blockHighlightColors';
+import { hasWildcards, matchesWildcard, splitWildcardPatterns } from '../../utils/wildcardMatch';
 
 export interface SelectableLayerItem {
   name: string;
@@ -19,6 +20,7 @@ interface LayerComboSelectorProps {
   placeholder?: string;
   inputClassName?: string;
   showNewBadge?: boolean;
+  allowCreate?: boolean;
 }
 
 function resolveLayerColor(color?: string): string {
@@ -41,10 +43,13 @@ const LayerComboSelector: React.FC<LayerComboSelectorProps> = ({
   placeholder = 'Nom du calque (existant ou nouveau)...',
   inputClassName = '',
   showNewBadge = true,
+  allowCreate,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [filterByInput, setFilterByInput] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+
+  const canCreateNewLayer = allowCreate ?? showNewBadge;
 
   useEffect(() => {
     const onOutsideClick = (ev: MouseEvent) => {
@@ -72,15 +77,21 @@ const LayerComboSelector: React.FC<LayerComboSelectorProps> = ({
   }, [layers]);
 
   const trimmed = value.trim();
+  const isPatternExpression =
+    hasWildcards(trimmed) ||
+    splitWildcardPatterns(trimmed, { multiPattern: true, allowOrKeyword: true }).length > 1;
+
   const isExistingLayer = useMemo(
     () => normalizedLayers.some((l) => l.name.toLowerCase() === trimmed.toLowerCase()),
     [normalizedLayers, trimmed]
   );
 
   const filteredLayers = useMemo(() => {
-    const q = filterByInput ? trimmed.toLowerCase() : '';
+    const q = filterByInput ? trimmed : '';
     if (!q) return normalizedLayers;
-    return normalizedLayers.filter((l) => l.name.toLowerCase().includes(q));
+    return normalizedLayers.filter((l) =>
+      matchesWildcard(l.name, q, { multiPattern: true, allowOrKeyword: true })
+    );
   }, [normalizedLayers, trimmed, filterByInput]);
 
   return (
@@ -90,7 +101,7 @@ const LayerComboSelector: React.FC<LayerComboSelectorProps> = ({
           <input
             value={value}
             onFocus={() => {
-              setFilterByInput(false);
+              setFilterByInput(Boolean(trimmed && isPatternExpression));
               setIsOpen(true);
             }}
             onChange={(e) => {
@@ -122,7 +133,7 @@ const LayerComboSelector: React.FC<LayerComboSelectorProps> = ({
                     {filteredLayers.length} calque{filteredLayers.length > 1 ? 's' : ''}
                   </span>
                 </div>
-                {filterByInput && trimmed && (
+                {filterByInput && trimmed ? (
                   <button
                     type="button"
                     onClick={() => setFilterByInput(false)}
@@ -130,11 +141,15 @@ const LayerComboSelector: React.FC<LayerComboSelectorProps> = ({
                   >
                     Tout voir
                   </button>
+                ) : (
+                  <span className="text-[10px] font-mono text-slate-400 truncate">
+                    *xx* · , ; ou
+                  </span>
                 )}
               </div>
 
               <div className="max-h-52 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/60">
-                {trimmed && !isExistingLayer && (
+                {canCreateNewLayer && trimmed && !isExistingLayer && !isPatternExpression && (
                   <button
                     type="button"
                     onClick={() => {
@@ -149,6 +164,19 @@ const LayerComboSelector: React.FC<LayerComboSelectorProps> = ({
                       Utiliser « {trimmed} » (nouveau calque)
                     </span>
                   </button>
+                )}
+
+                {filteredLayers.length === 0 && (
+                  <div className="px-3 py-3 text-center space-y-1">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Aucun calque correspondant à « {trimmed} ».
+                    </p>
+                    {!canCreateNewLayer && (
+                      <p className="text-[10px] font-mono text-slate-400">
+                        Astuce : *mot*, mot*, *mot ou *a*, *b*
+                      </p>
+                    )}
+                  </div>
                 )}
 
                 {filteredLayers.map((layer) => {

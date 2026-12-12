@@ -576,6 +576,28 @@ public static class CadHelpers
         return Regex.IsMatch(target, regexPattern, options);
     }
 
+    public static bool MatchesWildcardList(
+        string? candidate,
+        string? patternList,
+        bool caseSensitive = false)
+    {
+        if (string.IsNullOrWhiteSpace(patternList)) return true;
+        if (candidate == null) return false;
+
+        var tokens = Regex.Split(patternList.Trim(), @"\s*(?:[,;|]|\s+(?:ou|or)\s+)\s*", RegexOptions.IgnoreCase);
+        bool anyNonEmpty = false;
+        foreach (var raw in tokens)
+        {
+            var token = raw.Trim();
+            if (string.IsNullOrEmpty(token)) continue;
+            anyNonEmpty = true;
+            if (MatchesWildcard(candidate, token, caseSensitive))
+                return true;
+        }
+
+        return !anyNonEmpty || MatchesWildcard(candidate, patternList, caseSensitive);
+    }
+
     public static string GetString(JsonElement obj, string key, string fallback = "")
     {
         if (obj.ValueKind != JsonValueKind.Object) return fallback;

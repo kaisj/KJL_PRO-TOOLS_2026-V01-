@@ -47,7 +47,9 @@ const BlockNameSelector: React.FC<BlockNameSelectorProps> = ({
   const filteredBlocks = useMemo(() => {
     const q = filterByInput ? value.trim() : '';
     if (!q) return blocks;
-    return blocks.filter((b) => matchesWildcard(b.name, q));
+    return blocks.filter((b) =>
+      matchesWildcard(b.name, q, { multiPattern: true, allowOrKeyword: true })
+    );
   }, [blocks, value, filterByInput]);
 
   return (
@@ -56,7 +58,7 @@ const BlockNameSelector: React.FC<BlockNameSelectorProps> = ({
         <input
           value={value}
           onFocus={() => {
-            setFilterByInput(false);
+            setFilterByInput(value.includes('*') || value.includes('?') || /[,;|]|\s+ou\s+/i.test(value));
             setIsOpen(true);
           }}
           onChange={(e) => {
@@ -82,20 +84,24 @@ const BlockNameSelector: React.FC<BlockNameSelectorProps> = ({
         {isOpen && (
           <div className="absolute left-0 right-0 mt-1.5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-2xl shadow-2xl z-50 overflow-hidden min-w-[260px]">
             <div className="px-3 py-2 bg-slate-50 dark:bg-slate-950/70 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-[9px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              <div className="flex items-center gap-1.5 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
                 <Search size={11} className="text-emerald-500" />
-                <span>
+                <span className="tabular-nums">
                   {filteredBlocks.length} bloc{filteredBlocks.length > 1 ? 's' : ''} du dessin
                 </span>
               </div>
-              {filterByInput && value.trim() && (
+              {filterByInput && value.trim() ? (
                 <button
                   type="button"
                   onClick={() => setFilterByInput(false)}
-                  className="text-[9px] font-bold text-emerald-600 dark:text-emerald-400 hover:underline"
+                  className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 hover:underline"
                 >
                   Tout voir
                 </button>
+              ) : (
+                <span className="text-[10px] font-mono text-slate-400">
+                  *xx* · , ; ou
+                </span>
               )}
             </div>
 
