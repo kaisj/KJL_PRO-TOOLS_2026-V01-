@@ -12,30 +12,8 @@ import { useToast } from '../ToastContext';
 import { readCachedJSON, writeCachedJSON } from '../../utils/localCache';
 import { workspaceStore } from '../../utils/workspaceStore';
 import { useColorManager } from '../shared/ColorManagerContext';
-import RgbColorPicker from '../shared/RgbColorPicker';
 import { matchesWildcard } from '../../utils/wildcardMatch';
-
-// Generate the standard AutoCAD ACI palette (255 colors)
-const generateACI = () => {
-  const colors = [];
-  // 1-9 Standard
-  const standards = ['#FF0000', '#FFFF00', '#00FF00', '#00FFFF', '#0000FF', '#FF00FF', '#FFFFFF', '#808080', '#C0C0C0'];
-  colors.push(...standards);
-  // 10-249 (Hue variations)
-  for (let i = 10; i <= 249; i++) {
-    const hue = Math.floor(((i - 10) / 240) * 360);
-    const sat = 50 + (i % 50);
-    const light = 30 + (i % 40);
-    colors.push(`hsl(${hue}, ${sat}%, ${light}%)`);
-  }
-  // 250-255 (Grays)
-  for (let i = 250; i <= 255; i++) {
-    const gray = Math.floor(255 - ((i - 250) / 5) * 200);
-    colors.push(`rgb(${gray},${gray},${gray})`);
-  }
-  return colors;
-};
-const ACI_PALETTE = generateACI();
+import { aciHex } from '../../utils/blockHighlightColors';
 
 interface LayerManagerProps {
   activeFile?: string;
@@ -43,7 +21,7 @@ interface LayerManagerProps {
 
 const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
   const { addToast } = useToast();
-  const { rgb, setRgb } = useColorManager();
+  const { openColorPicker } = useColorManager();
   const [layers, setLayers] = useState<LayerData[]>([]);
   const [linetypes, setLinetypes] = useState<string[]>([]);
   const localLinetypesRef = useRef<string[]>([]);
@@ -55,19 +33,11 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
     description: '', isPlottable: true, isFrozen: false, isLocked: false, visible: true
   });
   
-  const [showColorPicker, setShowColorPicker] = useState(false);
-  const [colorTab, setColorTab] = useState<'aci' | 'rgb'>('aci');
   const fileInputRef = useRef<HTMLInputElement>(null);
   const csvInputRef = useRef<HTMLInputElement>(null);
   const hydratedLayersRef = useRef<LayerData[] | null>(null);
 
   const cacheKeyLayers = useMemo(() => `kjl_opt_layers_${activeFile || 'default'}`, [activeFile]);
-
-  useEffect(() => {
-    if (showColorPicker && colorTab === 'rgb') {
-      setForm((current) => ({ ...current, color: rgb }));
-    }
-  }, [colorTab, rgb, showColorPicker]);
 
   const fetchLayers = async (forceFresh = false): Promise<boolean> => {
     if (!activeFile) {
@@ -211,14 +181,7 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
     return result;
   }, [layers, searchQuery, sortConfig]);
 
-  const getColorDisplay = (color: string) => {
-    if (color.startsWith('#') || color.startsWith('rgb') || color.startsWith('hsl')) return color;
-    const index = parseInt(color);
-    if (!isNaN(index) && index >= 1 && index <= 255) {
-      return ACI_PALETTE[index - 1];
-    }
-    return '#FFFFFF';
-  };
+  const getColorDisplay = (color: string) => aciHex(color || '7');
 
   const handleLoadLinFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -375,10 +338,39 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
             <div className="grid grid-cols-2 gap-4">
               <div className="space-y-1.5">
                 <label className={labelClass}>Color (ACI/RGB)</label>
-                <div className="relative group cursor-pointer" onClick={() => setShowColorPicker(!showColorPicker)}>
-                   <div className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 rounded-sm border border-slate-200" style={{ backgroundColor: getColorDisplay(form.color) }} />
+                <div
+                  className="relative group cursor-pointer"
+                  onClick={() =>
+                    openColorPicker({
+                      value: form.color || '7',
+                      title: form.name ? `Couleur du calque « ${form.name} »` : 'Couleur du calque',
+                      allowByLayerByBlock: false,
+                      onSelect: (nextColor) => {
+                        setForm((current) => ({ ...current, color: nextColor }));
+                        if (form.name.trim()) {
+                          const exists = layers.some(
+                            (l) => l.name.toLowerCase() === form.name.trim().toLowerCase()
+                          );
+                          if (exists) {
+                            const updatedLayers = layers.map((l) =>
+                              l.name.toLowerCase() === form.name.trim().toLowerCase()
+                                ? { ...l, color: nextColor }
+                                : l
+                            );
+                            setLayers(updatedLayers);
+                            CADService.applyLayers(updatedLayers).catch((err) =>
+                              console.warn('Failed to apply layer color:', err)
+                            );
+                          }
+                        }
+                      },
+                    })
+                  }
+                  title="Cliquer pour ouvrir la palette de couleurs ACI / RGB"
+                >
+                   <div className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 rounded-sm border border-slate-200 dark:border-slate-700" style={{ backgroundColor: getColorDisplay(form.color) }} />
                    <input type="text" value={form.color} readOnly className={`${inputClass} cursor-pointer`} />
-                   <Palette size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                   <Palette size={14} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 group-hover:text-emerald-500 transition-colors" />
                 </div>
               </div>
               <div className="space-y-1.5">
@@ -394,123 +386,6 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
                 </div>
               </div>
             </div>
-
-            {/* Inline dynamic color selector (replaces modal window) */}
-            {showColorPicker && (
-              <div className="bg-slate-50 dark:bg-slate-950 p-4 rounded-2xl border border-slate-150 dark:border-slate-805 space-y-4 animate-in slide-in-from-top-2 duration-200">
-                <div className="flex items-center justify-between border-b border-slate-200/50 dark:border-slate-800 pb-2">
-                  <span className="text-[10px] font-black text-slate-600 dark:text-slate-350 uppercase tracking-widest">Select Layer Color</span>
-                  <button 
-                    type="button"
-                    onClick={() => setShowColorPicker(false)} 
-                    className="text-slate-400 hover:text-red-500 p-0.5 rounded-lg transition-colors"
-                  >
-                    <X size={14} />
-                  </button>
-                </div>
-                
-                {/* Selector Mode Tabs */}
-                <div className="flex bg-slate-200/50 dark:bg-slate-900 border border-slate-300/40 dark:border-slate-800 p-0.5 rounded-xl text-[9px] font-black uppercase">
-                  <button 
-                    type="button" 
-                    onClick={() => setColorTab('aci')}
-                    className={`flex-1 py-1.5 rounded-lg text-center transition-all ${colorTab === 'aci' ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm' : 'text-slate-450 hover:text-slate-750 dark:hover:text-slate-300'}`}
-                  >
-                    ACI Index
-                  </button>
-                  <button 
-                    type="button" 
-                    onClick={() => setColorTab('rgb')}
-                    className={`flex-1 py-1.5 rounded-lg text-center transition-all ${colorTab === 'rgb' ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm' : 'text-slate-450 hover:text-slate-750 dark:hover:text-slate-300'}`}
-                  >
-                    True Color
-                  </button>
-                </div>
-
-                {colorTab === 'aci' ? (
-                  <div className="space-y-3">
-                    <div className="flex justify-between items-center px-1">
-                      <span className="text-[8px] font-black text-slate-400 uppercase tracking-wider">AutoCAD Color Index</span>
-                      <span className="text-[9px] font-black text-emerald-500 font-mono">Index: {form.color}</span>
-                    </div>
-
-                    {/* Standard colors block (1-9) */}
-                    <div className="flex gap-1 bg-slate-100 dark:bg-slate-900 p-1.5 rounded-xl border border-slate-200/60 dark:border-slate-850 justify-between">
-                      {ACI_PALETTE.slice(0, 9).map((color, i) => (
-                        <div 
-                          key={i} 
-                          onClick={() => setForm({...form, color: (i + 1).toString()})}
-                          className={`w-6 h-6 rounded cursor-pointer hover:scale-115 hover:-translate-y-0.5 transition-all ${form.color === (i + 1).toString() ? 'ring-2 ring-emerald-500 scale-105 shadow-sm' : 'border border-slate-300 dark:border-slate-700'}`}
-                          style={{ backgroundColor: color }}
-                          title={`Standard Color ${i + 1}`}
-                        />
-                      ))}
-                    </div>
-
-                    {/* Dense scrollable grid of index colors */}
-                    <div className="bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-850 rounded-xl p-2 max-h-36 overflow-y-auto custom-scrollbar">
-                      <div className="grid grid-cols-12 gap-1.5">
-                        {ACI_PALETTE.slice(9, 249).map((color, i) => {
-                          const indexStr = (i + 10).toString();
-                          return (
-                            <div 
-                              key={i + 9} 
-                              onClick={() => setForm({...form, color: indexStr})}
-                              className={`w-full pt-[100%] rounded-sm cursor-pointer hover:scale-125 transition-all ${form.color === indexStr ? 'ring-2 ring-emerald-500 scale-110 z-10' : ''}`}
-                              style={{ backgroundColor: color }}
-                              title={`Index ${indexStr}`}
-                            />
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    {/* Grayscale index colors */}
-                    <div className="flex gap-1.5 bg-slate-100 dark:bg-slate-900 p-1.5 rounded-xl border border-slate-200/60 dark:border-slate-850 justify-between">
-                      {ACI_PALETTE.slice(249, 255).map((color, i) => {
-                        const indexStr = (i + 250).toString();
-                        return (
-                          <div 
-                            key={i + 249} 
-                            onClick={() => setForm({...form, color: indexStr})}
-                            className={`flex-1 h-5 rounded cursor-pointer hover:scale-110 transition-all ${form.color === indexStr ? 'ring-2 ring-emerald-500 scale-105' : 'border border-slate-300 dark:border-slate-700'}`}
-                            style={{ backgroundColor: color }}
-                            title={`Gray Index ${indexStr}`}
-                          />
-                        );
-                      })}
-                    </div>
-                  </div>
-                ) : (
-                  <RgbColorPicker
-                    color={rgb}
-                    compact
-                    onChange={(color) => {
-                      setRgb(color);
-                      setForm((current) => ({ ...current, color }));
-                    }}
-                    onError={(message) => addToast(message, 'error')}
-                  />
-                )}
-
-                {/* Instant Inline applier */}
-                <div className="flex items-center gap-3 pt-3 border-t border-slate-200/60 dark:border-slate-800">
-                  <div className="w-10 h-7 rounded-lg border border-slate-300 dark:border-slate-705 shadow-sm" style={{ backgroundColor: getColorDisplay(form.color) }} />
-                  <button 
-                    type="button"
-                    onClick={() => {
-                      const updatedLayers = layers.map(l => l.name === form.name ? { ...l, color: form.color } : l);
-                      setLayers(updatedLayers);
-                      CADService.applyLayers(updatedLayers);
-                      setShowColorPicker(false);
-                    }}
-                    className="flex-1 py-1.5 bg-emerald-500 hover:bg-emerald-600 text-slate-950 rounded-lg text-[9px] font-black tracking-widest uppercase transition-all"
-                  >
-                    Set Dynamic Color
-                  </button>
-                </div>
-              </div>
-            )}
 
             <div className="grid grid-cols-3 gap-2 bg-slate-50 dark:bg-slate-950/50 p-3 rounded-2xl border border-slate-100 dark:border-slate-800">
                {[ 
@@ -653,10 +528,32 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
                       </div>
                     </Tooltip>
                   </td>
-                  <td className="px-4 py-2" onClick={(e) => { e.stopPropagation(); setForm(layer); setShowColorPicker(true); }}>
-                    <div className="flex items-center gap-2 hover:bg-slate-200 dark:hover:bg-slate-705 p-1 rounded transition-colors">
-                      <div className="w-4 h-4 rounded-sm border border-slate-300 dark:border-slate-605 shadow-sm" style={{ backgroundColor: getColorDisplay(layer.color) }} />
-                      <span className="truncate text-[11px] font-medium">{layer.color.startsWith('#') ? 'RGB' : `Index ${layer.color}`}</span>
+                  <td
+                    className="px-4 py-2"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setForm(layer);
+                      openColorPicker({
+                        value: layer.color || '7',
+                        title: `Couleur du calque « ${layer.name} »`,
+                        allowByLayerByBlock: false,
+                        onSelect: (nextColor) => {
+                          setForm((prev) => ({ ...prev, color: nextColor }));
+                          const updatedLayers = layers.map((l) =>
+                            l.name === layer.name ? { ...l, color: nextColor } : l
+                          );
+                          setLayers(updatedLayers);
+                          CADService.applyLayers(updatedLayers).catch((err) =>
+                            console.warn('Failed to apply layer color:', err)
+                          );
+                        },
+                      });
+                    }}
+                    title="Cliquer pour changer la couleur via la palette ACI / RGB"
+                  >
+                    <div className="flex items-center gap-2 hover:bg-slate-200 dark:hover:bg-slate-800 p-1 rounded transition-colors cursor-pointer">
+                      <div className="w-4 h-4 rounded-sm border border-slate-300 dark:border-slate-600 shadow-sm shrink-0" style={{ backgroundColor: getColorDisplay(layer.color) }} />
+                      <span className="truncate text-[11px] font-medium">{layer.color.startsWith('#') ? layer.color.toUpperCase() : `Index ${layer.color}`}</span>
                     </div>
                   </td>
                   <td className="px-4 py-2">

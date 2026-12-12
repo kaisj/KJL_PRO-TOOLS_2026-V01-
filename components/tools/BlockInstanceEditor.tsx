@@ -19,9 +19,9 @@ import {
 } from 'lucide-react';
 import { CADService } from '../../bridge';
 import { useColorManager } from '../shared/ColorManagerContext';
-import RgbColorPicker from '../shared/RgbColorPicker';
 import { useToast } from '../ToastContext';
 import { matchesAnyWildcard } from '../../utils/wildcardMatch';
+import { aciHex, formatCadColorLabel, parseCadColorToRgbTuple } from '../../utils/blockHighlightColors';
 import {
   BlockAttribute,
   BlockInstance,
@@ -111,7 +111,8 @@ const BlockInstanceEditor: React.FC<BlockInstanceEditorProps> = ({
   onInstanceUpdated,
 }) => {
   const { addToast } = useToast();
-  const { rgb, setRgb } = useColorManager();
+  const { rgb, setRgb, openColorPicker } = useColorManager();
+  const [instanceColor, setInstanceColor] = useState<string>(rgb);
   const [details, setDetails] = useState<BlockDetails | null>(null);
   const [drafts, setDrafts] = useState<Record<string, InstanceDraft>>({});
   const draftsRef = useRef<Record<string, InstanceDraft>>({});
@@ -129,7 +130,6 @@ const BlockInstanceEditor: React.FC<BlockInstanceEditorProps> = ({
   const [bulkScale, setBulkScale] = useState('');
   const [bulkRotation, setBulkRotation] = useState('');
   const [bulkSaving, setBulkSaving] = useState(false);
-  const [showColorPicker, setShowColorPicker] = useState(false);
   const [coloringHandle, setColoringHandle] = useState<string | null>(null);
   const [activePanel, setActivePanel] = useState<ActivePanel>('occurrences');
 
@@ -687,11 +687,12 @@ const BlockInstanceEditor: React.FC<BlockInstanceEditorProps> = ({
     }
     const handle = selectedInstanceHandles[0];
     setColoringHandle(handle);
+    const [red, green, blue] = parseCadColorToRgbTuple(instanceColor);
     try {
       const result = await CADService.colorBlockInstance(blockName, handle, activeFile, {
-        red: Number.parseInt(rgb.slice(1, 3), 16),
-        green: Number.parseInt(rgb.slice(3, 5), 16),
-        blue: Number.parseInt(rgb.slice(5, 7), 16),
+        red,
+        green,
+        blue,
       });
       if (!result?.success) throw new Error(result?.error || 'AutoCAD n’a pas confirmé la coloration.');
       addToast(`Occurrence ${handle} colorée.`, 'success');
@@ -1300,12 +1301,25 @@ const BlockInstanceEditor: React.FC<BlockInstanceEditorProps> = ({
               </span>
               <button
                 type="button"
-                onClick={() => setShowColorPicker((visible) => !visible)}
+                onClick={() =>
+                  openColorPicker({
+                    value: instanceColor,
+                    title: 'Couleur d’identification de l’occurrence',
+                    allowByLayerByBlock: false,
+                    onSelect: (nextColor) => {
+                      setInstanceColor(nextColor);
+                      if (/^#[0-9a-f]{6}$/i.test(nextColor)) {
+                        setRgb(nextColor.toLowerCase());
+                      }
+                    },
+                  })
+                }
                 disabled={details.isXRef}
-                className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-[10px] font-bold text-slate-700 transition hover:border-rose-400 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                title="Cliquer pour ouvrir la palette ACI / RGB"
+                className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-[10px] font-bold text-slate-700 transition hover:border-emerald-500 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 cursor-pointer"
               >
-                <span className="h-4 w-4 rounded border border-slate-300" style={{ backgroundColor: rgb }} />
-                {showColorPicker ? 'Masquer le sélecteur' : 'Choisir la couleur'}
+                <span className="h-4 w-4 rounded border border-slate-300 dark:border-slate-700" style={{ backgroundColor: aciHex(instanceColor) }} />
+                <span>{formatCadColorLabel(instanceColor)}</span>
               </button>
               <button
                 type="button"
@@ -1319,13 +1333,6 @@ const BlockInstanceEditor: React.FC<BlockInstanceEditorProps> = ({
                 Colorer l’occurrence cochée
               </button>
             </div>
-            {showColorPicker && (
-              <RgbColorPicker
-                color={rgb}
-                onChange={setRgb}
-                onError={(message) => addToast(message, 'error')}
-              />
-            )}
           </section>
         )}
 

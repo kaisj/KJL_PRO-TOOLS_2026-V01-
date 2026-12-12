@@ -1404,6 +1404,30 @@ def api_import_excel():
         return api_error(f"Erreur d'import Excel : {str(e)}", 500)
 
 
+@app.route('/api/sync_excel_entities', methods=['POST'])
+def api_sync_excel_entities():
+    """Met à jour en direct (Live Update) les blocs, textes et points implantés depuis Excel/CSV."""
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/sync_excel_entities",
+        req_data,
+        timeout=180.0,
+        error_prefix="Mise à jour en direct AutoCAD impossible",
+    ))
+
+
+@app.route('/api/delete_handles', methods=['POST'])
+def api_delete_handles():
+    """Supprime uniquement les entités AutoCAD ciblées par leurs handles (Excel/CSV)."""
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/delete_handles",
+        req_data,
+        timeout=60.0,
+        error_prefix="Suppression AutoCAD impossible",
+    ))
+
+
 @app.route('/api/export_excel', methods=['POST'])
 def api_export_excel():
     """Exporte des données AutoCAD vers Excel (.xlsx) ou CSV."""

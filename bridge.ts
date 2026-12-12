@@ -869,8 +869,9 @@ export const CADService = {
       isLocked?: boolean;
       isPlottable?: boolean;
     }>;
-    coordinates?: Array<{ x: number; y: number; z?: number; layer?: string; color?: string }>;
+    coordinates?: Array<{ rowId?: string; x: number; y: number; z?: number; layer?: string; color?: string }>;
     blocks?: Array<{
+      rowId?: string;
       name: string;
       x: number;
       y: number;
@@ -881,6 +882,7 @@ export const CADService = {
       scale?: number;
     }>;
     texts?: Array<{
+      rowId?: string;
       text: string;
       x: number;
       y: number;
@@ -894,6 +896,65 @@ export const CADService = {
     }>;
   }) {
     return requestAPI("import_excel", { data: payload }, 180000);
+  },
+  async syncExcelEntities(payload: {
+    layers?: Array<{ name: string; color?: string }>;
+    deleteHandles?: string[];
+    blocks?: Array<{
+      rowId?: string;
+      handle?: string;
+      name: string;
+      x: number;
+      y: number;
+      z?: number;
+      layer?: string;
+      color?: string;
+      rotation?: number;
+      scale?: number;
+    }>;
+    texts?: Array<{
+      rowId?: string;
+      handle?: string;
+      text: string;
+      x: number;
+      y: number;
+      z?: number;
+      layer?: string;
+      height?: number;
+      rotation?: number;
+      style?: string;
+      alignment?: string;
+      color?: string;
+    }>;
+    points?: Array<{
+      rowId?: string;
+      handle?: string;
+      x: number;
+      y: number;
+      z?: number;
+      layer?: string;
+      color?: string;
+    }>;
+  }): Promise<{
+    success: boolean;
+    updatedCount: number;
+    createdCount: number;
+    deletedCount: number;
+    blocks?: Array<{ rowId: string; handle: string; action: string }>;
+    texts?: Array<{ rowId: string; handle: string; action: string }>;
+    points?: Array<{ rowId: string; handle: string; action: string }>;
+    errors?: string[];
+  }> {
+    return requestAPI("sync_excel_entities", payload, 180000);
+  },
+  async deleteHandles(handles: string[]): Promise<{
+    success: boolean;
+    deletedCount: number;
+    deleted?: string[];
+    notFoundCount?: number;
+    notFound?: string[];
+  }> {
+    return requestAPI("delete_handles", { handles }, 60000);
   },
   async exportExcelData(type: 'all' | 'layers' | 'blocks' | 'coordinates', format: 'xlsx' | 'csv') {
     return requestFileAPI("export_excel", { type, format }, 120000);

@@ -242,8 +242,17 @@ public sealed class CadDocumentOps
 
                 if (layDef.TryGetProperty("color", out _))
                 {
-                    int colorIdx = CadHelpers.GetInt(layDef, "color", 7);
-                    ltr.Color = Color.FromColorIndex(ColorMethod.ByAci, (short)CadHelpers.Clamp(colorIdx, 1, 255));
+                    var layColorStr = CadHelpers.GetString(layDef, "color");
+                    var parsedLayerColor = ParseCadEntityColor(layColorStr);
+                    if (parsedLayerColor != null)
+                    {
+                        ltr.Color = parsedLayerColor;
+                    }
+                    else
+                    {
+                        int colorIdx = CadHelpers.GetInt(layDef, "color", 7);
+                        ltr.Color = Color.FromColorIndex(ColorMethod.ByAci, (short)CadHelpers.Clamp(colorIdx, 1, 255));
+                    }
                 }
 
                 var ltype = CadHelpers.GetString(layDef, "linetype");
@@ -2590,11 +2599,53 @@ public sealed class CadDocumentOps
         if (string.IsNullOrWhiteSpace(layerName)) return db.Clayer;
         var lt = (LayerTable)tr.GetObject(db.LayerTableId, OpenMode.ForRead);
         if (lt.Has(layerName)) return lt[layerName];
-        lt.UpgradeOpen();
+        if (!lt.IsWriteEnabled) lt.UpgradeOpen();
         var rec = new LayerTableRecord { Name = layerName };
         var id = lt.Add(rec);
         tr.AddNewlyCreatedDBObject(rec, true);
         return id;
+    }
+
+    private static Color? ParseCadEntityColor(string rawColor)
+    {
+        var trimmed = (rawColor ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(trimmed))
+            return null;
+        if (trimmed.Equals("ByLayer", StringComparison.OrdinalIgnoreCase) || trimmed.Equals("DuCalque", StringComparison.OrdinalIgnoreCase))
+            return Color.FromColorIndex(ColorMethod.ByLayer, 256);
+        if (trimmed.Equals("ByBlock", StringComparison.OrdinalIgnoreCase) || trimmed.Equals("DuBloc", StringComparison.OrdinalIgnoreCase))
+            return Color.FromColorIndex(ColorMethod.ByBlock, 0);
+        if (trimmed.StartsWith("#") && trimmed.Length == 7 &&
+            byte.TryParse(trimmed.Substring(1, 2), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var hr) &&
+            byte.TryParse(trimmed.Substring(3, 2), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var hg) &&
+            byte.TryParse(trimmed.Substring(5, 2), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var hb))
+        {
+            return Color.FromRgb(hr, hg, hb);
+        }
+        var rgbParts = trimmed.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+        if (rgbParts.Length == 3 &&
+            byte.TryParse(rgbParts[0].Trim(), out var pr) &&
+            byte.TryParse(rgbParts[1].Trim(), out var pg) &&
+            byte.TryParse(rgbParts[2].Trim(), out var pb))
+        {
+            return Color.FromRgb(pr, pg, pb);
+        }
+        if (int.TryParse(trimmed, out var aci) && aci >= 1 && aci <= 255)
+            return Color.FromColorIndex(ColorMethod.ByAci, (short)aci);
+        return null;
+    }
+
+    private static AttachmentPoint ParseMTextAttachment(string alignName)
+    {
+        return (alignName ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "center" or "topcenter" => AttachmentPoint.TopCenter,
+            "middlecenter" or "middle" => AttachmentPoint.MiddleCenter,
+            "middleleft" => AttachmentPoint.MiddleLeft,
+            "bottomleft" => AttachmentPoint.BottomLeft,
+            "right" or "topright" => AttachmentPoint.TopRight,
+            _ => AttachmentPoint.TopLeft
+        };
     }
 
     private static void CreateAttributesForBlockReference(
@@ -3448,21 +3499,10 @@ public sealed class CadDocumentOps
         Color? parsedColor = null;
         if (hasColor)
         {
-            if (colorStr.Equals("ByLayer", StringComparison.OrdinalIgnoreCase))
+            parsedColor = ParseCadEntityColor(colorStr);
+            if (parsedColor == null)
             {
-                parsedColor = Color.FromColorIndex(ColorMethod.ByLayer, 256);
-            }
-            else if (colorStr.Equals("ByBlock", StringComparison.OrdinalIgnoreCase))
-            {
-                parsedColor = Color.FromColorIndex(ColorMethod.ByBlock, 0);
-            }
-            else if (int.TryParse(colorStr, out var colorIdx) && colorIdx >= 1 && colorIdx <= 255)
-            {
-                parsedColor = Color.FromColorIndex(ColorMethod.ByAci, (short)colorIdx);
-            }
-            else
-            {
-                throw new ApiException(400, $"Couleur invalide « {colorStr} » (utilisez ByLayer, ByBlock ou ACI 1..255).");
+                throw new ApiException(400, $"Couleur invalide « {colorStr} » (utilisez ByLayer, ByBlock, ACI 1..255 ou #RRGGBB).");
             }
         }
 
@@ -3772,12 +3812,14 @@ public sealed class CadDocumentOps
         {
             var db = doc.Database;
             var handles = new List<string>();
+            var items = new List<object>();
             using var tr = db.TransactionManager.StartTransaction();
             var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
             var ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
 
             foreach (var item in coordsEl.EnumerateArray())
             {
+                string rowId = CadHelpers.GetString(item, "rowId").Trim();
                 double x = CadHelpers.GetDouble(item, "x", 0.0);
                 double y = CadHelpers.GetDouble(item, "y", 0.0);
                 double z = CadHelpers.GetDouble(item, "z", 0.0);
@@ -3789,19 +3831,23 @@ public sealed class CadDocumentOps
                     LayerId = EnsureLayer(db, tr, layerName)
                 };
 
-                if (int.TryParse(CadHelpers.GetString(item, "color").Trim(), out var aci))
+                var parsedColor = ParseCadEntityColor(CadHelpers.GetString(item, "color"));
+                if (parsedColor != null)
                 {
-                    pt.Color = Color.FromColorIndex(ColorMethod.ByAci, (short)CadHelpers.Clamp(aci, 1, 255));
+                    pt.Color = parsedColor;
                 }
 
                 ms.AppendEntity(pt);
                 tr.AddNewlyCreatedDBObject(pt, true);
-                handles.Add(pt.Handle.ToString());
+                var h = pt.Handle.ToString();
+                handles.Add(h);
+                items.Add(new { rowId, handle = h });
             }
 
             tr.Commit();
+            try { doc.Editor.Regen(); } catch { }
             _runtime.RefreshSnapshot();
-            return new { success = true, created = handles.Count, handles };
+            return new { success = true, created = handles.Count, handles, items };
         });
     }
 
@@ -3814,6 +3860,7 @@ public sealed class CadDocumentOps
         {
             var db = doc.Database;
             var handles = new List<string>();
+            var items = new List<object>();
             var errors = new List<string>();
             using var tr = db.TransactionManager.StartTransaction();
             var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
@@ -3821,6 +3868,7 @@ public sealed class CadDocumentOps
 
             foreach (var item in blocksEl.EnumerateArray())
             {
+                string rowId = CadHelpers.GetString(item, "rowId").Trim();
                 string blockName = CadHelpers.GetString(item, "name").Trim();
                 if (string.IsNullOrEmpty(blockName))
                 {
@@ -3851,20 +3899,24 @@ public sealed class CadDocumentOps
                     LayerId = EnsureLayer(db, tr, layerName)
                 };
 
-                if (int.TryParse(CadHelpers.GetString(item, "color").Trim(), out var aci))
+                var parsedColor = ParseCadEntityColor(CadHelpers.GetString(item, "color"));
+                if (parsedColor != null)
                 {
-                    br.Color = Color.FromColorIndex(ColorMethod.ByAci, (short)CadHelpers.Clamp(aci, 1, 255));
+                    br.Color = parsedColor;
                 }
 
                 ms.AppendEntity(br);
                 tr.AddNewlyCreatedDBObject(br, true);
                 CreateAttributesForBlockReference(br, blockDefId, tr, null);
-                handles.Add(br.Handle.ToString());
+                var h = br.Handle.ToString();
+                handles.Add(h);
+                items.Add(new { rowId, handle = h });
             }
 
             tr.Commit();
+            try { doc.Editor.Regen(); } catch { }
             _runtime.RefreshSnapshot();
-            return new { success = handles.Count > 0 || errors.Count == 0, created = handles.Count, handles, errors };
+            return new { success = handles.Count > 0 || errors.Count == 0, created = handles.Count, handles, items, errors };
         });
     }
 
@@ -3877,6 +3929,7 @@ public sealed class CadDocumentOps
         {
             var db = doc.Database;
             var handles = new List<string>();
+            var items = new List<object>();
             using var tr = db.TransactionManager.StartTransaction();
             var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
             var ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
@@ -3884,6 +3937,7 @@ public sealed class CadDocumentOps
 
             foreach (var item in textsEl.EnumerateArray())
             {
+                string rowId = CadHelpers.GetString(item, "rowId").Trim();
                 string content = CadHelpers.GetString(item, "text", "");
                 double x = CadHelpers.GetDouble(item, "x", 0.0);
                 double y = CadHelpers.GetDouble(item, "y", 0.0);
@@ -3895,7 +3949,7 @@ public sealed class CadDocumentOps
                 string layerName = CadHelpers.GetString(item, "layer", "0").Trim();
                 if (string.IsNullOrEmpty(layerName)) layerName = "0";
                 string styleName = CadHelpers.GetString(item, "style", "").Trim();
-                string alignName = CadHelpers.GetString(item, "alignment", "Left").Trim().ToLowerInvariant();
+                string alignName = CadHelpers.GetString(item, "alignment", "Left").Trim();
 
                 var mt = new MText
                 {
@@ -3903,7 +3957,8 @@ public sealed class CadDocumentOps
                     Contents = content,
                     TextHeight = height,
                     Rotation = rot,
-                    LayerId = EnsureLayer(db, tr, layerName)
+                    LayerId = EnsureLayer(db, tr, layerName),
+                    Attachment = ParseMTextAttachment(alignName)
                 };
 
                 if (!string.IsNullOrEmpty(styleName) && tst.Has(styleName))
@@ -3911,29 +3966,362 @@ public sealed class CadDocumentOps
                     mt.TextStyleId = tst[styleName];
                 }
 
-                mt.Attachment = alignName switch
+                var parsedColor = ParseCadEntityColor(CadHelpers.GetString(item, "color"));
+                if (parsedColor != null)
                 {
-                    "center" or "topcenter" => AttachmentPoint.TopCenter,
-                    "middlecenter" or "middle" => AttachmentPoint.MiddleCenter,
-                    "middleleft" => AttachmentPoint.MiddleLeft,
-                    "bottomleft" => AttachmentPoint.BottomLeft,
-                    "right" or "topright" => AttachmentPoint.TopRight,
-                    _ => AttachmentPoint.TopLeft
-                };
-
-                if (int.TryParse(CadHelpers.GetString(item, "color").Trim(), out var aci))
-                {
-                    mt.Color = Color.FromColorIndex(ColorMethod.ByAci, (short)CadHelpers.Clamp(aci, 1, 255));
+                    mt.Color = parsedColor;
                 }
 
                 ms.AppendEntity(mt);
                 tr.AddNewlyCreatedDBObject(mt, true);
-                handles.Add(mt.Handle.ToString());
+                var h = mt.Handle.ToString();
+                handles.Add(h);
+                items.Add(new { rowId, handle = h });
             }
 
             tr.Commit();
+            try { doc.Editor.Regen(); } catch { }
             _runtime.RefreshSnapshot();
-            return new { success = true, created = handles.Count, handles };
+            return new { success = true, created = handles.Count, handles, items };
+        });
+    }
+
+    public Task<object> DeleteHandlesAsync(JsonElement body)
+    {
+        if (!body.TryGetProperty("handles", out var handlesEl) || handlesEl.ValueKind != JsonValueKind.Array || handlesEl.GetArrayLength() == 0)
+            throw new ApiException(400, "Aucun handle fourni pour la suppression.");
+
+        return _runtime.InvokeOnCadThreadAsync<object>(doc =>
+        {
+            var db = doc.Database;
+            var deleted = new List<string>();
+            var notFound = new List<string>();
+
+            using var tr = db.TransactionManager.StartTransaction();
+            foreach (var hEl in handlesEl.EnumerateArray())
+            {
+                var handle = hEl.GetString()?.Trim() ?? "";
+                if (string.IsNullOrEmpty(handle)) continue;
+
+                if (CadHelpers.TryResolveHandle(db, handle, out var id))
+                {
+                    if (tr.GetObject(id, OpenMode.ForWrite) is Entity ent && !ent.IsErased)
+                    {
+                        ent.Erase();
+                        deleted.Add(handle);
+                        continue;
+                    }
+                }
+                notFound.Add(handle);
+            }
+
+            tr.Commit();
+            try { doc.Editor.Regen(); } catch { }
+            _runtime.RefreshSnapshot();
+
+            return new
+            {
+                success = true,
+                deletedCount = deleted.Count,
+                deleted,
+                notFoundCount = notFound.Count,
+                notFound
+            };
+        });
+    }
+
+    public Task<object> SyncExcelEntitiesAsync(JsonElement body)
+    {
+        return _runtime.InvokeOnCadThreadAsync<object>(doc =>
+        {
+            var db = doc.Database;
+            int updatedCount = 0;
+            int createdCount = 0;
+            int deletedCount = 0;
+            var blockResults = new List<object>();
+            var textResults = new List<object>();
+            var pointResults = new List<object>();
+            var errors = new List<string>();
+
+            using var tr = db.TransactionManager.StartTransaction();
+            var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+            var ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
+            var lt = (LayerTable)tr.GetObject(db.LayerTableId, OpenMode.ForRead);
+            var tst = (TextStyleTable)tr.GetObject(db.TextStyleTableId, OpenMode.ForRead);
+
+            // 1. Ensure any requested layers exist with requested ACI color
+            if (body.TryGetProperty("layers", out var layersEl) && layersEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var layDef in layersEl.EnumerateArray())
+                {
+                    var lName = CadHelpers.GetString(layDef, "name").Trim();
+                    if (string.IsNullOrEmpty(lName)) continue;
+
+                    if (!lt.Has(lName))
+                    {
+                        if (!lt.IsWriteEnabled) lt.UpgradeOpen();
+                        var rec = new LayerTableRecord { Name = lName };
+                        var parsedLayColor = ParseCadEntityColor(CadHelpers.GetString(layDef, "color"));
+                        if (parsedLayColor != null && parsedLayColor.IsByAci)
+                        {
+                            rec.Color = parsedLayColor;
+                        }
+                        lt.Add(rec);
+                        tr.AddNewlyCreatedDBObject(rec, true);
+                    }
+                }
+            }
+
+            // 2. Erase obsolete handles (unchecked/deleted rows or disabled entity types)
+            if (body.TryGetProperty("deleteHandles", out var delEl) && delEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var hEl in delEl.EnumerateArray())
+                {
+                    var handle = hEl.GetString()?.Trim() ?? "";
+                    if (string.IsNullOrEmpty(handle)) continue;
+                    if (CadHelpers.TryResolveHandle(db, handle, out var delId))
+                    {
+                        if (tr.GetObject(delId, OpenMode.ForWrite) is Entity delEnt && !delEnt.IsErased)
+                        {
+                            delEnt.Erase();
+                            deletedCount++;
+                        }
+                    }
+                }
+            }
+
+            // 3. Sync blocks (update in-place, replace definition cleanly if block changed, or create if missing)
+            if (body.TryGetProperty("blocks", out var blocksEl) && blocksEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in blocksEl.EnumerateArray())
+                {
+                    string rowId = CadHelpers.GetString(item, "rowId").Trim();
+                    string handle = CadHelpers.GetString(item, "handle").Trim();
+                    string blockName = CadHelpers.GetString(item, "name").Trim();
+                    if (string.IsNullOrEmpty(blockName))
+                    {
+                        errors.Add($"Ligne {rowId} : nom de bloc manquant.");
+                        continue;
+                    }
+                    if (!bt.Has(blockName))
+                    {
+                        errors.Add($"Définition de bloc introuvable : {blockName}");
+                        continue;
+                    }
+
+                    double x = CadHelpers.GetDouble(item, "x", 0.0);
+                    double y = CadHelpers.GetDouble(item, "y", 0.0);
+                    double z = CadHelpers.GetDouble(item, "z", 0.0);
+                    double rot = CadHelpers.GetDouble(item, "rotation", 0.0) * Math.PI / 180.0;
+                    if (!CadHelpers.IsFinite(rot)) rot = 0.0;
+                    double scale = CadHelpers.GetDouble(item, "scale", 1.0);
+                    if (!CadHelpers.IsFinite(scale) || Math.Abs(scale) < 1e-6) scale = 1.0;
+
+                    string layerName = CadHelpers.GetString(item, "layer", "0").Trim();
+                    if (string.IsNullOrEmpty(layerName)) layerName = "0";
+                    var layerId = EnsureLayer(db, tr, layerName);
+                    var parsedColor = ParseCadEntityColor(CadHelpers.GetString(item, "color"))
+                        ?? Color.FromColorIndex(ColorMethod.ByLayer, 256);
+
+                    var blockDefId = bt[blockName];
+                    BlockReference? existingBr = null;
+                    if (!string.IsNullOrEmpty(handle) && CadHelpers.TryResolveHandle(db, handle, out var existingId))
+                    {
+                        if (tr.GetObject(existingId, OpenMode.ForWrite) is BlockReference br && !br.IsErased)
+                        {
+                            existingBr = br;
+                        }
+                    }
+
+                    if (existingBr != null)
+                    {
+                        var currentName = CadHelpers.GetEffectiveBlockName(existingBr, tr, out _);
+                        if (!string.Equals(currentName, blockName, StringComparison.OrdinalIgnoreCase))
+                        {
+                            existingBr.Erase();
+                            var replacement = new BlockReference(new Point3d(x, y, z), blockDefId)
+                            {
+                                ScaleFactors = new Scale3d(scale),
+                                Rotation = rot,
+                                LayerId = layerId,
+                                Color = parsedColor
+                            };
+                            ms.AppendEntity(replacement);
+                            tr.AddNewlyCreatedDBObject(replacement, true);
+                            CreateAttributesForBlockReference(replacement, blockDefId, tr, null);
+                            updatedCount++;
+                            blockResults.Add(new { rowId, handle = replacement.Handle.ToString(), action = "replaced" });
+                        }
+                        else
+                        {
+                            existingBr.Position = new Point3d(x, y, z);
+                            existingBr.ScaleFactors = new Scale3d(scale);
+                            existingBr.Rotation = rot;
+                            existingBr.LayerId = layerId;
+                            existingBr.Color = parsedColor;
+                            existingBr.RecordGraphicsModified(true);
+                            updatedCount++;
+                            blockResults.Add(new { rowId, handle = existingBr.Handle.ToString(), action = "updated" });
+                        }
+                    }
+                    else
+                    {
+                        var createdBr = new BlockReference(new Point3d(x, y, z), blockDefId)
+                        {
+                            ScaleFactors = new Scale3d(scale),
+                            Rotation = rot,
+                            LayerId = layerId,
+                            Color = parsedColor
+                        };
+                        ms.AppendEntity(createdBr);
+                        tr.AddNewlyCreatedDBObject(createdBr, true);
+                        CreateAttributesForBlockReference(createdBr, blockDefId, tr, null);
+                        createdCount++;
+                        blockResults.Add(new { rowId, handle = createdBr.Handle.ToString(), action = "created" });
+                    }
+                }
+            }
+
+            // 4. Sync texts
+            if (body.TryGetProperty("texts", out var textsEl) && textsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in textsEl.EnumerateArray())
+                {
+                    string rowId = CadHelpers.GetString(item, "rowId").Trim();
+                    string handle = CadHelpers.GetString(item, "handle").Trim();
+                    string content = CadHelpers.GetString(item, "text", "");
+                    double x = CadHelpers.GetDouble(item, "x", 0.0);
+                    double y = CadHelpers.GetDouble(item, "y", 0.0);
+                    double z = CadHelpers.GetDouble(item, "z", 0.0);
+                    double height = CadHelpers.GetDouble(item, "height", 2.5);
+                    if (!CadHelpers.IsFinite(height) || height <= 0) height = 2.5;
+                    double rot = CadHelpers.GetDouble(item, "rotation", 0.0) * Math.PI / 180.0;
+                    if (!CadHelpers.IsFinite(rot)) rot = 0.0;
+
+                    string layerName = CadHelpers.GetString(item, "layer", "0").Trim();
+                    if (string.IsNullOrEmpty(layerName)) layerName = "0";
+                    var layerId = EnsureLayer(db, tr, layerName);
+
+                    string styleName = CadHelpers.GetString(item, "style", "").Trim();
+                    string alignName = CadHelpers.GetString(item, "alignment", "Left").Trim();
+                    var attachment = ParseMTextAttachment(alignName);
+                    var parsedColor = ParseCadEntityColor(CadHelpers.GetString(item, "color"))
+                        ?? Color.FromColorIndex(ColorMethod.ByLayer, 256);
+
+                    MText? existingMt = null;
+                    if (!string.IsNullOrEmpty(handle) && CadHelpers.TryResolveHandle(db, handle, out var existingId))
+                    {
+                        if (tr.GetObject(existingId, OpenMode.ForWrite) is MText mt && !mt.IsErased)
+                        {
+                            existingMt = mt;
+                        }
+                    }
+
+                    if (existingMt != null)
+                    {
+                        existingMt.Location = new Point3d(x, y, z);
+                        existingMt.Contents = content;
+                        existingMt.TextHeight = height;
+                        existingMt.Rotation = rot;
+                        existingMt.LayerId = layerId;
+                        existingMt.Attachment = attachment;
+                        existingMt.Color = parsedColor;
+                        if (!string.IsNullOrEmpty(styleName) && tst.Has(styleName))
+                        {
+                            existingMt.TextStyleId = tst[styleName];
+                        }
+                        existingMt.RecordGraphicsModified(true);
+                        updatedCount++;
+                        textResults.Add(new { rowId, handle = existingMt.Handle.ToString(), action = "updated" });
+                    }
+                    else
+                    {
+                        var createdMt = new MText
+                        {
+                            Location = new Point3d(x, y, z),
+                            Contents = content,
+                            TextHeight = height,
+                            Rotation = rot,
+                            LayerId = layerId,
+                            Attachment = attachment,
+                            Color = parsedColor
+                        };
+                        if (!string.IsNullOrEmpty(styleName) && tst.Has(styleName))
+                        {
+                            createdMt.TextStyleId = tst[styleName];
+                        }
+                        ms.AppendEntity(createdMt);
+                        tr.AddNewlyCreatedDBObject(createdMt, true);
+                        createdCount++;
+                        textResults.Add(new { rowId, handle = createdMt.Handle.ToString(), action = "created" });
+                    }
+                }
+            }
+
+            // 5. Sync points
+            if (body.TryGetProperty("points", out var pointsEl) && pointsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in pointsEl.EnumerateArray())
+                {
+                    string rowId = CadHelpers.GetString(item, "rowId").Trim();
+                    string handle = CadHelpers.GetString(item, "handle").Trim();
+                    double x = CadHelpers.GetDouble(item, "x", 0.0);
+                    double y = CadHelpers.GetDouble(item, "y", 0.0);
+                    double z = CadHelpers.GetDouble(item, "z", 0.0);
+                    string layerName = CadHelpers.GetString(item, "layer", "0").Trim();
+                    if (string.IsNullOrEmpty(layerName)) layerName = "0";
+                    var layerId = EnsureLayer(db, tr, layerName);
+                    var parsedColor = ParseCadEntityColor(CadHelpers.GetString(item, "color"))
+                        ?? Color.FromColorIndex(ColorMethod.ByLayer, 256);
+
+                    DBPoint? existingPt = null;
+                    if (!string.IsNullOrEmpty(handle) && CadHelpers.TryResolveHandle(db, handle, out var existingId))
+                    {
+                        if (tr.GetObject(existingId, OpenMode.ForWrite) is DBPoint pt && !pt.IsErased)
+                        {
+                            existingPt = pt;
+                        }
+                    }
+
+                    if (existingPt != null)
+                    {
+                        existingPt.Position = new Point3d(x, y, z);
+                        existingPt.LayerId = layerId;
+                        existingPt.Color = parsedColor;
+                        existingPt.RecordGraphicsModified(true);
+                        updatedCount++;
+                        pointResults.Add(new { rowId, handle = existingPt.Handle.ToString(), action = "updated" });
+                    }
+                    else
+                    {
+                        var createdPt = new DBPoint(new Point3d(x, y, z))
+                        {
+                            LayerId = layerId,
+                            Color = parsedColor
+                        };
+                        ms.AppendEntity(createdPt);
+                        tr.AddNewlyCreatedDBObject(createdPt, true);
+                        createdCount++;
+                        pointResults.Add(new { rowId, handle = createdPt.Handle.ToString(), action = "created" });
+                    }
+                }
+            }
+
+            tr.Commit();
+            try { doc.Editor.Regen(); } catch { }
+            _runtime.RefreshSnapshot();
+
+            return new
+            {
+                success = (updatedCount + createdCount + deletedCount > 0) || errors.Count == 0,
+                updatedCount,
+                createdCount,
+                deletedCount,
+                blocks = blockResults,
+                texts = textResults,
+                points = pointResults,
+                errors
+            };
         });
     }
 

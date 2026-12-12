@@ -4,20 +4,14 @@ import { CADService } from '../../../bridge';
 import { useToast } from '../../ToastContext';
 import { useColorManager } from '../../shared/ColorManagerContext';
 import RgbColorPicker from '../../shared/RgbColorPicker';
+import { aciHex, aciToRgbTuple, ACI_HEX } from '../../../utils/blockHighlightColors';
 
 type ColorMode = 'aci' | 'rgb';
 
-const ACI_SAMPLES = [
-  { index: 1, color: '#ff0000' },
-  { index: 2, color: '#ffff00' },
-  { index: 3, color: '#00ff00' },
-  { index: 4, color: '#00ffff' },
-  { index: 5, color: '#0000ff' },
-  { index: 6, color: '#ff00ff' },
-  { index: 7, color: '#ffffff' },
-  { index: 8, color: '#7f7f7f' },
-  { index: 9, color: '#c0c0c0' },
-];
+const ACI_SAMPLES = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((index) => ({
+  index,
+  color: ACI_HEX[index],
+}));
 
 interface ColorizerPanelProps {
   activeFile: string;
@@ -28,7 +22,7 @@ interface ColorizerPanelProps {
 const ColorizerPanel: React.FC<ColorizerPanelProps> = ({ activeFile, isConnected, targetBlockNames }) => {
   const [mode, setMode] = useState<ColorMode>('aci');
   const [aci, setAci] = useState(1);
-  const { rgb, setRgb } = useColorManager();
+  const { rgb, setRgb, openColorPicker } = useColorManager();
   const [isApplying, setIsApplying] = useState(false);
   const [lastResult, setLastResult] = useState<{ applied: number; modifiedEntities: number; skippedXrefs: number } | null>(null);
   const { addToast } = useToast();
@@ -124,18 +118,46 @@ const ColorizerPanel: React.FC<ColorizerPanelProps> = ({ activeFile, isConnected
                 />
               ))}
             </div>
-            <label className="block max-w-xs text-xs font-semibold text-slate-600 dark:text-slate-300">
-              Index ACI (1–255)
+            <label className="block max-w-sm text-xs font-semibold text-slate-600 dark:text-slate-300">
+              Index ACI (1–255) · cliquer sur la couleur pour ouvrir la palette
               <div className="mt-2 flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() =>
+                    openColorPicker({
+                      value: String(aci),
+                      title: 'Choisir une couleur ACI ou RGB',
+                      allowByLayerByBlock: false,
+                      onSelect: (nextColor) => {
+                        if (/^#[0-9a-f]{6}$/i.test(nextColor)) {
+                          setRgb(nextColor.toLowerCase());
+                          setMode('rgb');
+                        } else {
+                          const parsed = Number.parseInt(nextColor, 10);
+                          if (!Number.isNaN(parsed) && parsed >= 1 && parsed <= 255) {
+                            setAci(parsed);
+                            setMode('aci');
+                          }
+                        }
+                      },
+                    })
+                  }
+                  title={`ACI ${aci} · RGB ${aciToRgbTuple(aci).join(', ')} — cliquer pour ouvrir la palette complète`}
+                  aria-label="Ouvrir la palette complète des couleurs"
+                  className="h-9 w-9 shrink-0 rounded-lg border-2 border-slate-300 dark:border-slate-700 hover:border-emerald-500 hover:scale-105 transition-all shadow-inner cursor-pointer"
+                  style={{ backgroundColor: aciHex(aci) }}
+                />
                 <input
                   type="number"
                   min={1}
                   max={255}
                   value={aci}
                   onChange={(event) => setAci(Number(event.target.value))}
-                  className="w-28 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                  className="w-24 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
                 />
-                <span className="text-xs text-slate-500 dark:text-slate-400">ACI {aci}</span>
+                <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                  ACI {aci} · ({aciToRgbTuple(aci).join(', ')})
+                </span>
               </div>
             </label>
           </div>

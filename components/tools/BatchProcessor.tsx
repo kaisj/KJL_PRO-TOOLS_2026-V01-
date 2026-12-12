@@ -23,8 +23,8 @@ import { CADService } from '../../bridge';
 import { useToast } from '../ToastContext';
 import { readCachedJSON, writeCachedJSON } from '../../utils/localCache';
 import { workspaceStore } from '../../utils/workspaceStore';
-import { aciHex } from '../../utils/blockHighlightColors';
 import LayerComboSelector, { SelectableLayerItem } from './LayerComboSelector';
+import CadColorControl from '../shared/CadColorControl';
 
 interface BatchProcessorProps {
   activeFile?: string;
@@ -108,19 +108,6 @@ const ENTITY_TYPE_FILTERS: Array<{ value: string; label: string }> = [
   { value: 'DIMENSION', label: 'Cotations' },
   { value: 'MLEADER', label: 'Repères (MLeader)' },
   { value: 'SPLINE', label: 'Splines' },
-];
-
-const ACI_PRESETS = [
-  { value: '', label: 'Ne pas modifier', hex: 'transparent' },
-  { value: 'ByLayer', label: 'DuCalque (ByLayer)', hex: '#94a3b8' },
-  { value: 'ByBlock', label: 'DuBloc (ByBlock)', hex: '#64748b' },
-  { value: '1', label: '1 · Rouge', hex: '#ef4444' },
-  { value: '2', label: '2 · Jaune', hex: '#eab308' },
-  { value: '3', label: '3 · Vert', hex: '#22c55e' },
-  { value: '4', label: '4 · Cyan', hex: '#06b6d4' },
-  { value: '5', label: '5 · Bleu', hex: '#3b82f6' },
-  { value: '6', label: '6 · Magenta', hex: '#a855f7' },
-  { value: '7', label: '7 · Blanc / Noir', hex: '#cbd5e1' },
 ];
 
 function normalizeLayers(raw: unknown): SelectableLayerItem[] {
@@ -799,13 +786,13 @@ const BatchProcessor: React.FC<BatchProcessorProps> = ({
                 {layer.trim() && !existingLayerSet.has(layer.trim().toLowerCase()) && layer.trim() !== '0' && (
                   <div className="flex items-center gap-2 text-[11px] text-slate-500 pt-1">
                     <span>Couleur du nouveau calque :</span>
-                    <input
-                      type="number"
-                      min={1}
-                      max={255}
+                    <CadColorControl
+                      variant="compact"
+                      allowByLayerByBlock={false}
+                      emptyFallbackOnInput="7"
                       value={newLayerColor}
-                      onChange={(e) => setNewLayerColor(e.target.value)}
-                      className="w-16 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded px-2 py-0.5 text-xs font-mono tabular-nums"
+                      title={`Couleur du nouveau calque « ${layer} »`}
+                      onChange={setNewLayerColor}
                     />
                   </div>
                 )}
@@ -815,48 +802,15 @@ const BatchProcessor: React.FC<BatchProcessorProps> = ({
               <div className="space-y-1.5">
                 <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 flex items-center gap-1.5">
                   <Palette size={13} className="text-emerald-500" />
-                  Couleur (ByLayer, ByBlock ou ACI 1–255)
+                  Couleur (ByLayer, ByBlock, ACI 1–255 ou RGB)
                 </label>
-                <div className="flex items-center gap-2">
-                  <span
-                    className="w-5 h-5 rounded border border-slate-300 dark:border-slate-700 shrink-0"
-                    style={{
-                      backgroundColor:
-                        !color
-                          ? 'transparent'
-                          : color === 'ByLayer'
-                            ? '#94a3b8'
-                            : color === 'ByBlock'
-                              ? '#64748b'
-                              : color === '7'
-                                ? '#e2e8f0'
-                                : aciHex(color),
-                    }}
-                  />
-                  <select
-                    value={ACI_PRESETS.some((p) => p.value === color) ? color : 'custom'}
-                    onChange={(e) => {
-                      if (e.target.value !== 'custom') setColor(e.target.value);
-                    }}
-                    className="flex-1 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
-                  >
-                    {ACI_PRESETS.map((p) => (
-                      <option key={p.value || 'empty'} value={p.value}>
-                        {p.label}
-                      </option>
-                    ))}
-                    {color && !ACI_PRESETS.some((p) => p.value === color) && (
-                      <option value="custom">ACI #{color}</option>
-                    )}
-                  </select>
-                  <input
-                    type="text"
-                    value={color === 'ByLayer' || color === 'ByBlock' ? '' : color}
-                    onChange={(e) => setColor(e.target.value.trim())}
-                    placeholder="ACI"
-                    className="w-16 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-2 py-2 text-xs font-mono tabular-nums text-center text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
+                <CadColorControl
+                  value={color}
+                  onChange={setColor}
+                  allowEmptyOption
+                  emptyFallbackOnInput=""
+                  title="Couleur des objets sélectionnés"
+                />
               </div>
 
               {/* Linetype */}

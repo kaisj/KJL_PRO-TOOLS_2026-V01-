@@ -417,6 +417,8 @@ internal sealed class BridgeHttpHost
                 "/cad/create_points" => await _docOps.CreatePointsAsync(body),
                 "/cad/insert_block_items" => await _docOps.InsertBlockItemsAsync(body),
                 "/cad/create_texts" => await _docOps.CreateTextsAsync(body),
+                "/cad/sync_excel_entities" => await _docOps.SyncExcelEntitiesAsync(body),
+                "/cad/delete_handles" => await _docOps.DeleteHandlesAsync(body),
                 "/cad/get_polylines" => await _docOps.GetPolylinesAsync(),
                 "/cad/select_polyline" => await _docOps.SelectPolylineAsync(),
                 "/cad/check_polyline_modified" => await _docOps.CheckPolylineModifiedAsync(),
