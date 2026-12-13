@@ -64,6 +64,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
   const [loading, setLoading] = useState(false);
   const [isConnected, setIsConnected] = useState(CADHeartbeat.getState().connected);
   const singleClickZoomTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const blockZoomInFlight = useRef<string | null>(null);
 
   useEffect(() => {
     const unsubscribe = CADHeartbeat.subscribe((state) => setIsConnected(state.connected));
@@ -758,34 +759,110 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
 
   // Same spirit as Advanced Search: a click centres AutoCAD on the entity.
   // A block definition can hold several insertions, so the first occurrence is used.
-  const zoomToFirstBlockInstance = async (name: string) => {
-    if (!activeFile || !isConnected) return;
-    try {
-      const blockDef = blocks.find((b) => b.name === name);
-      let firstInst: any;
-      let detailsObj: any = blockDetails?.name === name ? blockDetails : null;
-      if (detailsObj) {
-        firstInst = detailsObj.instances?.[0];
-      } else {
-        detailsObj = await CADService.getBlockDetails(name, 1, activeFile);
-        firstInst = detailsObj?.success ? detailsObj.instances?.[0] : undefined;
-      }
-      if (!firstInst?.handle) return;
-      const res = await CADService.zoomEntity({
-        handle: firstInst.handle,
-        expectedDocument: activeFile,
-        bringToFront: true,
-        isXref: Boolean(firstInst.isXref || detailsObj?.isXRef || blockDef?.isXrefContent),
+  const resolveBlockZoomTarget = async (name: string) => {
+    const blockDef = blocks.find((b) => b.name === name);
+    let detailsObj: any = blockDetails?.name === name ? blockDetails : null;
+    let firstInst: any = detailsObj?.instances?.[0];
+
+    if (!firstInst?.handle) {
+      // Always re-read at least one real occurrence: the cached inspector payload
+      // may be stale, truncated, or simply not loaded yet when the user clicks.
+      detailsObj = await CADService.getBlockDetails(name, 1, activeFile);
+      firstInst = detailsObj?.success ? detailsObj.instances?.[0] : undefined;
+    }
+
+    if (firstInst?.handle) {
+      return {
+        handle: String(firstInst.handle),
+        isXref: Boolean(firstInst.isXref || detailsObj?.isXRef || blockDef?.isXrefContent || blockDef?.isXRef),
         xrefName: firstInst.xrefName || detailsObj?.xrefName || blockDef?.xrefName,
         xrefHandleChain: firstInst.xrefHandleChain,
         layoutName: firstInst.layoutName,
         bounds: firstInst.bounds,
-      });
-      if (res?.success !== true) {
-        throw new Error(res?.error || 'Zoom AutoCAD refusé.');
+      };
+    }
+
+    // Last resort, mirroring Advanced Search: ask AutoCAD for a block instance
+    // by name. This recovers blocks whose details payload has no instance handle
+    // (unloaded XRef, dynamic alias, cache from another document, ...).
+    const search = await CADService.searchDrawing({
+      query: name,
+      includeXrefs,
+      exactMatch: false,
+      categories: ['block'],
+      maxResults: 50,
+    });
+    const results: any[] = Array.isArray(search?.results) ? search.results : [];
+    const normalized = name.trim().toLowerCase();
+    const target =
+      results.find((item) => String(item?.blockName || '').trim().toLowerCase() === normalized) ||
+      results.find((item) => String(item?.matchedText || '').trim().toLowerCase() === normalized) ||
+      results[0];
+    if (!target?.handle) return null;
+    return {
+      handle: String(target.handle),
+      isXref: Boolean(target.isXref),
+      xrefName: target.xrefName,
+      xrefHandleChain: target.xrefHandleChain,
+      layoutName: target.layoutName,
+      bounds: target.bounds,
+    };
+  };
+
+  const zoomToFirstBlockInstance = async (name: string) => {
+    if (!activeFile) {
+      addToast('Ouvrez un dessin AutoCAD avant de zoomer sur un bloc.', 'error');
+      return;
+    }
+    if (!isConnected) {
+      addToast('Connectez AutoCAD à KJL Pro Tools avant de zoomer sur un bloc.', 'error');
+      return;
+    }
+    if (blockZoomInFlight.current === name) return;
+    blockZoomInFlight.current = name;
+    try {
+      const target = await resolveBlockZoomTarget(name);
+      if (!target) {
+        addToast(`Aucune occurrence trouvée pour le bloc « ${name} ».`, 'warning');
+        return;
+      }
+
+      const xrefOptions = target.isXref || target.xrefHandleChain?.length
+        ? {
+            isXref: target.isXref,
+            xrefName: target.xrefName,
+            xrefHandleChain: target.xrefHandleChain,
+            layoutName: target.layoutName,
+            bounds: target.bounds,
+          }
+        : undefined;
+
+      try {
+        // Same proven endpoint as the instance editor: selects the block and zooms.
+        const result = await CADService.zoomBlockInstance(name, target.handle, activeFile, xrefOptions);
+        if (result?.success !== true) {
+          throw new Error(result?.error || 'Zoom AutoCAD refusé.');
+        }
+      } catch (blockZoomError) {
+        // Generic entity zoom (Advanced Search path) as a fallback.
+        const res = await CADService.zoomEntity({
+          handle: target.handle,
+          expectedDocument: activeFile,
+          bringToFront: true,
+          isXref: target.isXref,
+          xrefName: target.xrefName,
+          xrefHandleChain: target.xrefHandleChain,
+          layoutName: target.layoutName,
+          bounds: target.bounds,
+        });
+        if (res?.success !== true) {
+          throw blockZoomError instanceof Error ? blockZoomError : new Error(res?.error || 'Zoom AutoCAD refusé.');
+        }
       }
     } catch (e: any) {
       addToast(`Zoom impossible : ${e?.message || String(e)}`, 'error');
+    } finally {
+      if (blockZoomInFlight.current === name) blockZoomInFlight.current = null;
     }
   };
 
@@ -806,6 +883,19 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
       singleClickZoomTimer.current = null;
     }
     handleOpenInstanceEditor(name);
+  };
+
+  // The block icon is a dedicated zoom affordance (like one-click zoom in
+  // Advanced Search): no 230 ms delay, no dependence on the card click toggle.
+  const handleBlockIconClick = (event: React.MouseEvent, name: string) => {
+    event.stopPropagation();
+    event.preventDefault();
+    if (singleClickZoomTimer.current) {
+      clearTimeout(singleClickZoomTimer.current);
+      singleClickZoomTimer.current = null;
+    }
+    handleSelectBlockCard(name);
+    void zoomToFirstBlockInstance(name);
   };
 
   const handleSingleClickZoomChange = (enabled: boolean) => {
@@ -1814,7 +1904,11 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                         )}
                       </div>
                       <div className="flex items-start justify-between mb-4 pl-8">
-                        <div className={`w-16 h-16 bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-850 flex items-center justify-center text-slate-500 dark:text-slate-300 p-1.5 ${isActive ? 'border-cyan-500/35 bg-cyan-500/5' : ''} transition-all`}>
+                        <div
+                          onClick={(e) => handleBlockIconClick(e, block.name)}
+                          title={`Zoomer sur la première occurrence de ${block.displayName || block.name}`}
+                          className={`w-16 h-16 bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-850 flex items-center justify-center text-slate-500 dark:text-slate-300 p-1.5 cursor-zoom-in hover:border-emerald-500/60 hover:bg-emerald-500/5 ${isActive ? 'border-cyan-500/35 bg-cyan-500/5' : ''} transition-all`}
+                        >
                           <BlockThumbnail blockName={block.name} docKey={activeFile} iconSize={26} className="w-full h-full" />
                         </div>
                         <div className="flex flex-col items-end gap-1">
@@ -1885,7 +1979,11 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                            title={singleClickZoom ? 'Clic : zoomer sur la première occurrence — double-clic : occurrences éditables' : 'Double-cliquer pour modifier les occurrences de ce type'}
                          >
                            <div className="flex items-center gap-3 min-w-0">
-                             <div className="w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-1 shrink-0">
+                             <div
+                          onClick={(e) => handleBlockIconClick(e, block.name)}
+                          title={`Zoomer sur la premi?re occurrence de ${block.displayName || block.name}`}
+                          className="w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-1 shrink-0 cursor-zoom-in hover:border-emerald-500/60 hover:bg-emerald-500/5"
+                        >
                                <BlockThumbnail blockName={block.name} docKey={activeFile} iconSize={16} className="w-full h-full" />
                              </div>
                              <div className="min-w-0">
