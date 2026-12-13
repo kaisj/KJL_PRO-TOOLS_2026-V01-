@@ -11,11 +11,13 @@ import {
   PanelLeftOpen,
   Play,
   Plus,
+  Redo2,
   Save,
   Search,
   Square,
   Star,
   Trash2,
+  Undo2,
   Upload,
 } from 'lucide-react';
 import { WorkflowHelpButton } from '../WorkflowHelpSystem';
@@ -31,6 +33,12 @@ interface WorkflowToolbarProps {
   isRunning: boolean;
   inspectHelpActive: boolean;
   tourActive: boolean;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  undoLabel?: string;
+  redoLabel?: string;
+  onUndo?: () => void;
+  onRedo?: () => void;
   onTogglePalette: () => void;
   onRenameWorkflow: (name: string) => void;
   onLoadWorkflow: (def: WorkflowDefinition) => void;
@@ -58,6 +66,12 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
   isRunning,
   inspectHelpActive,
   tourActive,
+  canUndo = false,
+  canRedo = false,
+  undoLabel,
+  redoLabel,
+  onUndo,
+  onRedo,
   onTogglePalette,
   onRenameWorkflow,
   onLoadWorkflow,
@@ -103,6 +117,29 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
         >
           {showPalette ? <PanelLeftClose size={15} /> : <PanelLeftOpen size={15} />}
         </button>
+
+        {onUndo && onRedo && (
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={onUndo}
+              disabled={!canUndo}
+              title={undoLabel ? `Annuler : ${undoLabel} (Ctrl+Z)` : 'Annuler (Ctrl+Z)'}
+              className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors"
+            >
+              <Undo2 size={14} />
+            </button>
+            <button
+              type="button"
+              onClick={onRedo}
+              disabled={!canRedo}
+              title={redoLabel ? `Rétablir : ${redoLabel} (Ctrl+Y)` : 'Rétablir (Ctrl+Y)'}
+              className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-35 disabled:pointer-events-none transition-colors"
+            >
+              <Redo2 size={14} />
+            </button>
+          </div>
+        )}
 
         <div className="flex items-center gap-2 min-w-0">
           <GitBranch size={17} className="text-emerald-500 shrink-0" />

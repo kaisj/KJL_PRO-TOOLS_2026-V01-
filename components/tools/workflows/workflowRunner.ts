@@ -6,6 +6,13 @@ import {
   WorkflowReverter,
   type WorkflowEngineDependencies,
 } from './runner/WorkflowRunner';
+import {
+  DryRunSimulationDecorator,
+  ExecutionGuardDecorator,
+  decorateNodeStrategy,
+  type INodeStrategy,
+} from './runner/NodeHandlerDecorators';
+import { SubgraphLoopOrchestrator } from './runner/SubgraphLoopOrchestrator';
 import { WorkflowEventBus, type WorkflowEdgeStatus } from './runner/WorkflowEventBus';
 import type {
   RunWorkflowCallbacks,
@@ -18,12 +25,17 @@ export type {
   WorkflowSimulationContext,
   WorkflowEngineDependencies,
   WorkflowEdgeStatus,
+  INodeStrategy,
 };
 export {
   NodeHandlerRegistry,
   WorkflowExecutionEngine,
   WorkflowReverter,
   WorkflowEventBus,
+  SubgraphLoopOrchestrator,
+  DryRunSimulationDecorator,
+  ExecutionGuardDecorator,
+  decorateNodeStrategy,
 };
 
 export async function runWorkflowPipeline(

@@ -8,6 +8,11 @@ import fs from 'fs';
 import path from 'path';
 import { pathToFileURL } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import {
+  defaultNodeDescriptorRegistry,
+  NodeDescriptorRegistry,
+} from './components/tools/workflows/registry/NodeDescriptorRegistry';
+import type { WorkflowNodeType } from './components/tools/workflows/workflowTypes';
 
 export class AiServiceError extends Error {
   public readonly httpStatus: number;
@@ -55,37 +60,9 @@ export class AiUpstreamError extends AiServiceError {
   }
 }
 
-const VALID_NODE_TYPES = [
-  'source_query_entities',
-  'source_select_cad',
-  'source_scan_blocks',
-  'source_fetch_layers',
-  'source_manual_handles',
-  'action_batch_modify',
-  'action_create_layer',
-  'action_colorize_blocks',
-  'action_highlight_blocks',
-  'action_clear_highlights',
-  'action_drawing_cleanup',
-  'action_purge_blocks',
-  'action_replace_blocks',
-  'action_transform_handles',
-  'action_cad_command',
-  'action_cad_script',
-  'action_distribute_polyline',
-  'action_sync_takeoff_mleaders',
-  'action_edit_attributes',
-  'logic_condition',
-  'logic_filter',
-  'logic_pause',
-  'logic_foreach',
-  'output_zoom_entities',
-  'output_export_excel',
-  'output_summary_report',
-  'output_cad_table',
-] as const;
+const VALID_NODE_TYPES = defaultNodeDescriptorRegistry.getAllNodeTypes();
 
-type ValidNodeType = (typeof VALID_NODE_TYPES)[number];
+type ValidNodeType = WorkflowNodeType;
 
 export class GeminiConfigProvider {
   public readonly modelName = 'gemini-4-hydrogen';
@@ -130,46 +107,20 @@ export interface ParsedAiStep {
 }
 
 export class WorkflowSchemaPromptBuilder {
-  private readonly allowedNodeSet = new Set<string>(VALID_NODE_TYPES);
+  private readonly registry: NodeDescriptorRegistry;
+  private readonly allowedNodeSet: Set<string>;
+  public readonly systemInstruction: string;
+  public readonly responseSchema: Record<string, any>;
 
-  public readonly systemInstruction = `Tu es un architecte d'automatisation AutoCAD expert pour l'outil "KJL Pro Tools 2026 - Workflows Studio".
+  constructor(registry: NodeDescriptorRegistry = defaultNodeDescriptorRegistry) {
+    this.registry = registry;
+    const nodeTypes = this.registry.getAllNodeTypes();
+    this.allowedNodeSet = new Set<string>(nodeTypes);
+    this.systemInstruction = `Tu es un architecte d'automatisation AutoCAD expert pour l'outil "KJL Pro Tools 2026 - Workflows Studio".
 Ta mission est de traduire une intention ou une séquence en langage naturel (français ou anglais, parfois avec jargon AutoCAD ou raccourcis) en un pipeline nodal structuré et exécutable.
 
-Catalogue strict des 27 nodeType autorisés et leurs clés de config utiles :
-SOURCES:
-- source_query_entities: lire des entités du DWG. Config: layer (string, accepte * et "ou"), entityType ('ALL'|'BLOCK'|'POLYLINE'|'LINE'|'CIRCLE'|'ARC'|'TEXT'|'HATCH'|'DIMENSION'|'MLEADER'), blockName (string, accepte *), maxResults (number, défaut 500)
-- source_select_cad: sélection interactive courante dans AutoCAD. Config: {}
-- source_scan_blocks: inventaire complet des blocs du dessin. Config: includeXrefs (boolean)
-- source_fetch_layers: lire les calques et métrés. Config: includeTakeoff (boolean), unitScale (number)
-- source_manual_handles: injecter une liste de handles explicites. Config: handlesText (string)
-
-LOGIQUE:
-- logic_filter: filtrer le flux. Config: layerPattern (string, accepte * ou "A ou B"), blockPattern (string, accepte * ou "PT*"), entityType ('ALL'|'BLOCK'|'POLYLINE'|'LINE'|'TEXT'), minBlockCount (number)
-- logic_condition: branche Oui/Non. Config: operator ('gt'|'gte'|'eq'|'lt'|'lte'), threshold (number), targetMetric ('auto'|'handles'|'blocks'|'layers')
-- logic_foreach: boucle par calque ou bloc. Config: iterateBy ('layer'|'block'), filterPattern (string), maxIterations (number)
-- logic_pause: validation manuelle humaine avant une action risquée. Config: prompt (string)
-
-ACTIONS:
-- action_batch_modify: modifier calque/couleur/type de ligne/épaisseur des entités du flux. Config: layer (string), color (string ACI 1..255 ou '#RRGGBB'), newLayerColor (string), linetype (string), lineweight (string), linetypeScale (string)
-- action_create_layer: créer ou standardiser un calque. Config: layerName (string), color (string), linetype (string), isLocked (boolean), isFrozen (boolean), visible (boolean), isPlottable (boolean)
-- action_colorize_blocks: coloriser des blocs. Config: color (string), blockNamesText (string)
-- action_highlight_blocks: mettre en surbrillance des blocs. Config: blockNamesText (string), paddingPercent (number), transparency (number), fillHatch (boolean)
-- action_clear_highlights: effacer les surbrillances KJL_HIGHLIGHT. Config: {}
-- action_drawing_cleanup: nettoyage complet (audit/overkill/purge). Config: audit (boolean), fixErrors (boolean), overkill (boolean), purge (boolean), purgeEmpty (boolean), tolerance (number)
-- action_purge_blocks: purger les définitions de blocs inutilisées. Config: previewOnly (boolean)
-- action_replace_blocks: remplacer des blocs source par un bloc cible. Config: sourceBlockNamesText (string), targetBlockName (string), scope ('all_layouts'|'model_only'), preserveLayer (boolean), preserveRotation (boolean), preserveScale (boolean), preserveAttributes (boolean), purgeOldBlocks (boolean)
-- action_transform_handles: transformation paramétrique. Config: transformMode ('copy'|'move'|'mirror'|'erase'), dx (number), dy (number), dz (number), copyCount (number), axisP1X (number), axisP1Y (number), axisP2X (number), axisP2Y (number), eraseSource (boolean)
-- action_cad_command: commande AutoCAD / alias. Config: command (string ex: '_.ROTATE', '_.SCALE', '_.JOIN', '_.EXPLODE', '_.OVERKILL', '_.-PURGE', '_.QSAVE'), argsText (string avec sauts de ligne, <ENTER>, <SELECTION>, {{layer}}), selectionMode ('pickfirst'|'none'), outputCaptureMode ('created'|'modified'|'merged'|'upstream')
-- action_cad_script: script multi-lignes / LISP. Config: scriptText (string), selectionMode ('pickfirst'|'none'), outputCaptureMode ('created'|'modified'|'merged'|'upstream')
-- action_distribute_polyline: calepiner/implanter un bloc le long d'une polyligne. Config: blockName (string), layer (string), mode ('fixed_step'|'equal_division'|'segment_midpoints'), step (number), count (number), scale (number), alignTangent (boolean), autoNumber (boolean), attrTag (string), startNumber (number), numberPrefix (string)
-- action_sync_takeoff_mleaders: calculer le métré par calque et synchroniser MLeaders. Config: unitScale (number), layerName (string), syncMLeaders (boolean)
-- action_edit_attributes: modifier/renuméroter les attributs de blocs. Config: mode ('renumber'|'set'|'prefix_suffix'), attributeTag (string), value (string), prefix (string), suffix (string), startNumber (number), step (number), padDigits (number), sortMode ('left_right'|'top_bottom'|'none')
-
-SORTIES:
-- output_zoom_entities: zoomer dans AutoCAD sur les objets du flux. Config: bringToFront (boolean)
-- output_cad_table: insérer un tableau natif AutoCAD. Config: title (string), headerName (string), headerCount (string), headerType (string)
-- output_export_excel: exporter en Excel/CSV. Config: format ('xlsx'|'csv'), exportProfile ('auto'|'coordinates'), filePrefix (string)
-- output_summary_report: bilan / synthèse dans le journal. Config: title (string)
+Catalogue strict des ${nodeTypes.length} nodeType autorisés et leurs clés de config utiles :
+${this.registry.buildAiCatalogPromptSection()}
 
 Règles métier importantes :
 1. Toujours commencer par au moins une source (source_query_entities, source_select_cad, source_scan_blocks ou source_fetch_layers) si une action/filtre/sortie en dépend.
@@ -178,23 +129,23 @@ Règles métier importantes :
 4. Extraire tous les paramètres numériques et noms mentionnés (calques, blocs, motifs * ou "ou", couleurs ACI: rouge=1, jaune=2, vert=3, cyan=4, bleu=5, magenta=6, blanc=7, gris=8, orange=30, déplacements DX/DY, nombre de copies, préfixes, pas de calepinage, format xlsx/csv).
 5. Proposer distillationKeywords: 2 à 6 mots-clés normalisés (sans valeurs spécifiques si possible, ou forme canonique courte) permettant de mémoriser ce type d'intention pour les prochaines commandes locales.`;
 
-  public readonly responseSchema = {
-    type: Type.OBJECT,
-    properties: {
-      workflowName: { type: Type.STRING },
-      description: { type: Type.STRING },
-      confidence: { type: Type.NUMBER },
-      reasoning: { type: Type.STRING },
-      distillationKeywords: { type: Type.STRING },
-      steps: {
-        type: Type.ARRAY,
-        items: {
-          type: Type.OBJECT,
-          properties: {
-            nodeType: {
-              type: Type.STRING,
-              enum: [...VALID_NODE_TYPES],
-            },
+    this.responseSchema = {
+      type: Type.OBJECT,
+      properties: {
+        workflowName: { type: Type.STRING },
+        description: { type: Type.STRING },
+        confidence: { type: Type.NUMBER },
+        reasoning: { type: Type.STRING },
+        distillationKeywords: { type: Type.STRING },
+        steps: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              nodeType: {
+                type: Type.STRING,
+                enum: [...nodeTypes],
+              },
             label: { type: Type.STRING },
             sourcePort: {
               type: Type.STRING,
@@ -217,19 +168,20 @@ Règles métier importantes :
               },
             },
           },
-          required: ['nodeType', 'label', 'configEntries'],
+            required: ['nodeType', 'label', 'configEntries'],
+          },
         },
       },
-    },
-    required: [
-      'workflowName',
-      'description',
-      'confidence',
-      'reasoning',
-      'distillationKeywords',
-      'steps',
-    ],
-  };
+      required: [
+        'workflowName',
+        'description',
+        'confidence',
+        'reasoning',
+        'distillationKeywords',
+        'steps',
+      ],
+    };
+  }
 
   public buildUserContext(params: {
     prompt: string;
