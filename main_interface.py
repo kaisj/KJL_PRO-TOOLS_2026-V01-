@@ -60,6 +60,9 @@ def plugin_monitor_thread():
     global WATCHDOG_STATE
     last_healthy_at = None
     last_instances_scan_at = 0.0
+    last_logged_signature = None
+    last_logged_at = 0.0
+    known_instances: list = []
 
     while not WATCHDOG_STOP_EVENT.is_set():
         now_mono = time.monotonic()
@@ -70,15 +73,46 @@ def plugin_monitor_thread():
                 last_instances_scan_at = now_mono
             except Exception:
                 discovered_instances = None
+        if discovered_instances is not None:
+            known_instances = discovered_instances
+
+        # Fast-path: no acad.exe and no known bridge instance -> offline without TCP timeout.
+        if not known_instances and not is_autocad_process_running():
+            with STATE_LOCK:
+                WATCHDOG_STATE.update({
+                    "cad_connected": False,
+                    "cad_state": "offline",
+                    "is_saving": False,
+                    "active_commands": [],
+                    "plugin_loaded": False,
+                    "active_document": "",
+                    "document_path": "",
+                    "active_layer": "",
+                    "selection_count": 0,
+                    "open_documents": [],
+                    "active_plugin_port": get_active_plugin_port(),
+                    "active_pid": 0,
+                    "active_exe_path": "",
+                    "autocad_version": "",
+                    "cad_instances": [],
+                    "error_log": "",
+                })
+            WATCHDOG_STOP_EVENT.wait(WATCHDOG_POLL_INTERVAL_SECONDS)
+            continue
 
         try:
             snap = fetch_plugin_state(timeout=2.0)
             last_healthy_at = time.monotonic()
             _sync_watchdog_from_snapshot(snap, instances=discovered_instances)
         except Exception as err:
-            print(f"[WATCHDOG] fetch_plugin_state error: {type(err).__name__}: {err}", file=sys.stderr)
-            import traceback
-            traceback.print_exc(file=sys.stderr)
+            signature = f"{type(err).__name__}: {err}"
+            now_wall = time.monotonic()
+            if signature != last_logged_signature or now_wall - last_logged_at >= 30.0:
+                print(f"[WATCHDOG] fetch_plugin_state error: {signature}", file=sys.stderr)
+                import traceback
+                traceback.print_exc(file=sys.stderr)
+                last_logged_signature = signature
+                last_logged_at = now_wall
             within_grace = (
                 last_healthy_at is not None
                 and time.monotonic() - last_healthy_at < WATCHDOG_FAILURE_GRACE_SECONDS
@@ -98,6 +132,7 @@ def plugin_monitor_thread():
                     last_instances_scan_at = time.monotonic()
                 except Exception:
                     instances = []
+                known_instances = instances
 
                 if instances:
                     fallback = instances[0]
