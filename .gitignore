@@ -52,3 +52,8 @@ acad_plugin/KJLProTools2027.bundle/Contents/*.pdb
 
 # AI Studio artifacts
 .aistudio/
+
+# Local secrets / environment (keep the example template tracked)
+.env
+.env.*
+!.env.example
