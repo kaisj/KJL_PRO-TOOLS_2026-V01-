@@ -20,14 +20,8 @@ export interface WorkflowPromptPreview {
   recognizedCount: number;
 }
 
-export interface PromptMappingRule {
-  id: string;
-  keywords: string; // comma/space separated
-  intent: 'source_select' | 'source_query' | 'source_scan_blocks' | 'source_layers' | 'filter' | 'condition' | 'pause' | 'transform' | 'cleanup' | 'purge_blocks' | 'replace_blocks' | 'cad_command' | 'zoom' | 'export' | 'summary' | 'cad_table' | 'takeoff';
-  nodeType?: string;
-  configJson?: string;
-  enabled?: boolean;
-}
+import type { PromptMappingRule } from './prompt/promptMappingTypes';
+export type { PromptMappingRule } from './prompt/promptMappingTypes';
 
 export interface BuildWorkflowFromPromptOptions {
   prompt: string;
