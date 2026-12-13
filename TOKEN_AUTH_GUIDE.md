@@ -58,42 +58,88 @@ Write-Host "Token: $token"
 Le plugin expose les routes sous `/cad/*`. Voici quelques exemples :
 
 ```powershell
-# Lister les documents ouverts
-Invoke-RestMethod -Uri "http://127.0.0.1:5055/cad/documents" -Headers @{"X-KJL-Token"=$token}
+# Vérifier l'état du bridge
+Invoke-RestMethod -Uri "http://127.0.0.1:5055/cad/health" -Headers @{"X-KJL-Token"=$token}
 
-# Obtenir les informations du document actif
-Invoke-RestMethod -Uri "http://127.0.0.1:5055/cad/active_document" -Headers @{"X-KJL-Token"=$token}
+# Obtenir l'état complet du dessin
+Invoke-RestMethod -Uri "http://127.0.0.1:5055/cad/state" -Headers @{"X-KJL-Token"=$token}
 
 # Lister les calques
-Invoke-RestMethod -Uri "http://127.0.0.1:5055/cad/layers" -Headers @{"X-KJL-Token"=$token}
+Invoke-RestMethod -Uri "http://127.0.0.1:5055/cad/fetch_layers" -Headers @{"X-KJL-Token"=$token}
 ```
 
 ### 3. Tester sans token (doit échouer)
 ```powershell
 # Cette requête doit retourner une erreur 401/403
-Invoke-RestMethod -Uri "http://127.0.0.1:5055/cad/documents"
+Invoke-RestMethod -Uri "http://127.0.0.1:5055/cad/health"
 ```
 
 ### 4. Tester avec un mauvais token (doit échouer)
 ```powershell
-Invoke-RestMethod -Uri "http://127.0.0.1:5055/cad/documents" -Headers @{"X-KJL-Token"="mauvais-token"}
+Invoke-RestMethod -Uri "http://127.0.0.1:5055/cad/health" -Headers @{"X-KJL-Token"="mauvais-token"}
 ```
 
 ## Routes disponibles du plugin
 
 Le plugin expose les routes suivantes (préfixe `/cad/`) :
 
+### Routes d'état et santé
 | Route | Méthode | Description |
 |-------|---------|-------------|
+| `/cad/state` | GET | État complet du dessin et du bridge |
 | `/cad/health` | GET | Vérifier si le bridge est actif |
-| `/cad/documents` | GET | Lister les documents DWG ouverts |
-| `/cad/active_document` | GET | Informations du document actif |
-| `/cad/layers` | GET | Lister les calques |
-| `/cad/blocks` | GET | Lister les blocs |
-| `/cad/execute` | POST | Exécuter une commande AutoCAD |
-| `/cad/snapshot` | GET | Obtenir un snapshot du dessin |
+| `/cad/watchdog` | GET | État du watchdog et des instances |
 
-**Note :** La route `/cad/status` n'existe pas. Utilisez `/cad/health` à la place.
+### Routes documents et calques
+| Route | Méthode | Description |
+|-------|---------|-------------|
+| `/cad/activate_document` | POST | Activer un document spécifique |
+| `/cad/get_styles` | POST | Obtenir les styles du document |
+| `/cad/fetch_mleader_styles` | GET | Obtenir les styles de leaders multi-lignes |
+| `/cad/fetch_layers` | GET | Lister les calques |
+| `/cad/get_linetypes` | GET | Lister les types de lignes |
+| `/cad/apply_layers` | POST | Appliquer des modifications de calques |
+
+### Routes blocs et scan
+| Route | Méthode | Description |
+|-------|---------|-------------|
+| `/cad/scan_blocks` | GET | Scanner les blocs du dessin |
+| `/cad/scan_status` | GET | État du scan de blocs |
+| `/cad/scan_block_definitions` | GET | Scanner les définitions de blocs |
+| `/cad/scan_definitions_status` | GET | État du scan de définitions |
+| `/cad/scan_definitions_result` | GET | Résultat du scan de définitions |
+| `/cad/run_block_count_selection` | POST | Exécuter un comptage de blocs |
+| `/cad/get_block_insertion_points` | GET | Points d'insertion des blocs |
+| `/cad/get_block_details` | POST | Détails d'un bloc spécifique |
+| `/cad/highlight_blocks` | POST | Surligner des blocs |
+| `/cad/clear_block_highlights` | POST | Effacer les surlignages |
+| `/cad/preview_purge_blocks` | GET | Prévisualiser la purge de blocs |
+| `/cad/purge_unused_blocks` | POST | Purger les blocs inutilisés |
+| `/cad/run_deep_purge` | POST | Exécuter une purge profonde |
+| `/cad/rename_block` | POST | Renommer un bloc |
+| `/cad/batch_rename_blocks` | POST | Renommer plusieurs blocs |
+| `/cad/export_wblock` | POST | Exporter un bloc en WBLOCK |
+| `/cad/batch_export_wblocks` | POST | Exporter plusieurs blocs |
+
+### Routes entités et insertion
+| Route | Méthode | Description |
+|-------|---------|-------------|
+| `/cad/select_polyline` | POST | Sélectionner une polyligne |
+| `/cad/check_polyline_modified` | GET | Vérifier si une polyligne est modifiée |
+| `/cad/check_objects` | POST | Vérifier des objets |
+| `/cad/delete_objects` | POST | Supprimer des objets |
+| `/cad/insert_cad_block` | POST | Insérer un bloc CAD |
+| `/cad/insert_entities_with_handles` | POST | Insérer des entités avec handles |
+| `/cad/update_entities_live` | POST | Mettre à jour des entités en temps réel |
+| `/cad/create_cad_table` | POST | Créer un tableau CAD |
+| `/cad/get_drawing_stats` | GET | Statistiques du dessin |
+| `/cad/get_asset_geometry` | POST | Géométrie d'un asset |
+| `/cad/run_version_audit` | POST | Exécuter un audit de version |
+| `/cad/update_asset` | POST | Mettre à jour un asset |
+| `/cad/start_coordinate_labeling` | POST | Démarrer l'étiquetage de coordonnées |
+| `/cad/update_label_live` | POST | Mettre à jour une étiquette en temps réel |
+
+**Note :** Les routes `/cad/documents`, `/cad/active_document`, `/cad/layers`, `/cad/blocks`, `/cad/execute` et `/cad/snapshot` n'existent pas. Utilisez les routes listées ci-dessus.
 
 ## Dépannage
 
@@ -116,7 +162,7 @@ Le plugin expose les routes suivantes (préfixe `/cad/`) :
 ### Problème : Route inconnue
 **Symptôme :** `{"success":false,"error":"Route plugin inconnue : /cad/status"}`
 **Cause :** La route demandée n'existe pas dans le plugin
-**Solution :** Utiliser une route valide comme `/cad/health` ou `/cad/documents`
+**Solution :** Utiliser une route valide comme `/cad/health` ou `/cad/state`
 
 ## Sécurité
 
@@ -179,7 +225,7 @@ def _send_cad_command(command: str, payload: dict) -> dict:
 ### Backend Flask
 ```
 [KJL Bridge] Token trouvé pour port 5055
-[KJL Bridge] Requête envoyée: /cad/documents
+[KJL Bridge] Requête envoyée: /cad/state
 [KJL Bridge] Réponse reçue: 200 OK
 ```
 

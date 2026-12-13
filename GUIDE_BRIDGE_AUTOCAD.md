@@ -8,7 +8,7 @@ de machine, une réinstallation d'AutoCAD ou une panne de connexion.
 - Le plugin C# s'exécute dans `acad.exe` et expose le bridge HTTP sur
   `http://127.0.0.1:5055/`. Il n'utilise pas AutoCAD COM.
 - `npm run dev` démarre le frontend Vite et le backend Flask.
-- Flask lit l'état du plugin toutes les 500 ms. Le plugin suit les événements
+- Flask lit l'état du plugin toutes les 1 seconde. Le plugin suit les événements
   AutoCAD et publie le dessin actif, les commandes et l'état de sauvegarde.
 - AutoCAD LT n'est pas pris en charge par ce plugin in-process.
 
