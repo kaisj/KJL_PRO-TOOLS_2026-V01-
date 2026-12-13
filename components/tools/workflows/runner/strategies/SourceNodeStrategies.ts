@@ -84,10 +84,12 @@ export class SelectCadStrategy implements INodeStrategy {
   constructor(private readonly cadGateway: ICadGateway = CADService) {}
 
   public async simulate(
-    _node: WorkflowNode,
+    node: WorkflowNode,
     input: WorkflowPayload,
     callbacks: RunWorkflowCallbacks
   ): Promise<NodeExecutionResult> {
+    const cfg = node.config || {};
+    const source = String(cfg.source || 'manual');
     const entities = SimulationDataFactory.buildEntities(
       { maxResults: 3 },
       callbacks.simulationContext,
@@ -105,35 +107,75 @@ export class SelectCadStrategy implements INodeStrategy {
         blockNames,
         summaryRows: entities,
         count: handles.length,
-        meta: { ...input.meta, simulated: true },
+        meta: { ...input.meta, simulated: true, source },
       },
       branchTaken: 'out',
-      message: `[Simulation] ${handles.length} objet(s) sélectionné(s) virtuellement dans AutoCAD.`,
+      message: `[Simulation] ${handles.length} objet(s) sélectionné(s) virtuellement (source: ${source}).`,
       processedCount: handles.length,
     };
   }
 
-  public async executeLive(): Promise<NodeExecutionResult> {
-    const res = await this.cadGateway.selectBatchObjects();
-    const entitiesRaw = Array.isArray(res?.items)
-      ? res.items
-      : Array.isArray(res?.entities)
-        ? res.entities
-        : [];
+  public async executeLive(node: WorkflowNode): Promise<NodeExecutionResult> {
+    const cfg = node.config || {};
+    const source = String(cfg.source || 'manual');
+
+    // Rétrocompatibilité : si pas de source définie, utiliser l'ancien comportement
+    if (!cfg.source) {
+      const res = await this.cadGateway.selectBatchObjects();
+      const entitiesRaw = Array.isArray(res?.items)
+        ? res.items
+        : Array.isArray(res?.entities)
+          ? res.entities
+          : [];
+      const entities = PayloadUtils.mapApiItemsToSnapshots(entitiesRaw);
+      const handles = entities.map((e) => e.handle);
+
+      return {
+        output: {
+          ...PayloadUtils.empty(),
+          handles,
+          entities,
+          summaryRows: entities,
+          count: handles.length,
+        },
+        branchTaken: 'out',
+        message: `${handles.length} objet(s) sélectionné(s) dans AutoCAD.`,
+        processedCount: handles.length,
+      };
+    }
+
+    // Nouveau comportement V1 : sélection par critères
+    const res = await this.cadGateway.selectByCriteria({
+      source: source as 'all' | 'current_view' | 'current_selection' | 'zone' | 'manual',
+      operation: String(cfg.operation || 'replace') as 'replace' | 'add' | 'remove' | 'invert' | 'clear',
+      filters: cfg.filters as any,
+      zone: cfg.zone as any,
+      highlight: Boolean(cfg.highlight),
+      expectedDocument: String(cfg.expectedDocument || ''),
+    });
+
+    const entitiesRaw = Array.isArray(res?.items) ? res.items : [];
     const entities = PayloadUtils.mapApiItemsToSnapshots(entitiesRaw);
     const handles = entities.map((e) => e.handle);
+    const blockNames = Array.from(
+      new Set(entities.map((e) => e.blockName).filter((b): b is string => Boolean(b)))
+    );
 
     return {
       output: {
         ...PayloadUtils.empty(),
         handles,
         entities,
+        blockNames,
         summaryRows: entities,
         count: handles.length,
+        meta: { source, operation: cfg.operation || 'replace' },
       },
       branchTaken: 'out',
-      message: `${handles.length} objet(s) sélectionné(s) dans AutoCAD.`,
-      processedCount: handles.length,
+      message: res?.truncated
+        ? `${entities.length} entité(s) chargée(s) sur ${res.totalMatched} correspondances (source: ${source}).`
+        : `${entities.length} entité(s) sélectionnée(s) (source: ${source}).`,
+      processedCount: entities.length,
     };
   }
 }

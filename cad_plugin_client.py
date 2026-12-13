@@ -25,6 +25,9 @@ CAD_PLUGIN_PORT_RANGE = range(5055, 5071)
 _ACTIVE_URL_LOCK = threading.Lock()
 _ACTIVE_CAD_PLUGIN_PORT = DEFAULT_CAD_PLUGIN_PORT
 _ACTIVE_CAD_PLUGIN_URL = DEFAULT_CAD_PLUGIN_URL
+# AutoCAD binds this API to loopback. Do not let urllib route local bridge calls
+# through HTTP_PROXY/HTTPS_PROXY from the user's Windows environment.
+_LOCAL_HTTP_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 _VERSION_YEAR_FALLBACK = {
     "26.0": "2027",
@@ -193,7 +196,7 @@ def _probe_port_state(port: int, timeout: float = 0.35) -> dict | None:
     url = f"http://127.0.0.1:{port}/cad/state"
     req = urllib.request.Request(url, headers=_auth_headers(port), method="GET")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _LOCAL_HTTP_OPENER.open(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
             snap = json.loads(raw) if raw else None
             if not isinstance(snap, dict):
@@ -265,7 +268,7 @@ def call_cad_plugin(
 
     req = urllib.request.Request(url, data=data, headers=headers, method=method.upper())
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _LOCAL_HTTP_OPENER.open(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
             return json.loads(raw) if raw else {}
     except urllib.error.HTTPError as err:
@@ -276,17 +279,29 @@ def call_cad_plugin(
             msg = parsed.get("error") or parsed.get("message") or raw_err
         except Exception:
             msg = raw_err or str(err)
+        if err.code == 401:
+            if _get_bridge_token(target_port) is None:
+                msg = (
+                    f"Le bridge AutoCAD répond sur le port {target_port}, mais aucun token lisible "
+                    f"n'est disponible dans {_bridge_token_dir()}. Dans AutoCAD, lancez KJLBRIDGE "
+                    "pour resynchroniser le token, puis vérifiez le message affiché dans AutoCAD."
+                )
+            else:
+                msg = (
+                    f"Le bridge AutoCAD répond sur le port {target_port}, mais rejette le token local. "
+                    "Dans AutoCAD, lancez KJLBRIDGE pour resynchroniser le token, puis vérifiez le message affiché."
+                )
         raise CADPluginError(str(msg), status_code=err.code) from err
     except urllib.error.URLError as err:
+        reason = getattr(err, "reason", err)
         if is_autocad_process_running():
             raise CADPluginError(
-                "AutoCAD est ouvert mais le plugin in-process KJLProToolsBridge "
-                "n'est pas chargé sur ce port (déployez le plugin avec npm run deploy:plugin "
-                "ou basculez vers une session connectée).",
+                "AutoCAD est ouvert mais le bridge ne répond pas en connexion locale "
+                f"({reason}). Vérifiez le chargement de KJLProToolsBridge.",
                 status_code=503,
             ) from err
         raise CADPluginError(
-            "AutoCAD n'est pas lancé ou le plugin KJLProToolsBridge est arrêté.",
+            f"AutoCAD n'est pas détecté et le bridge local est injoignable ({reason}).",
             status_code=503,
         ) from err
     except Exception as err:

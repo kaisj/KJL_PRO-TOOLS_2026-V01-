@@ -1723,6 +1723,30 @@ def api_query_batch_objects():
     ))
 
 
+@cad_bp.route("/api/select_by_criteria", methods=["POST"])
+def api_select_by_criteria():
+    """Sélection avancée par critères (source, filtres, opérations)."""
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/select_by_criteria",
+        req_data,
+        timeout=120.0,
+        error_prefix="Sélection par critères impossible",
+    ))
+
+
+@cad_bp.route("/api/highlight_selection", methods=["POST"])
+def api_highlight_selection():
+    """Highlight non destructif des entités sélectionnées."""
+    req_data = request.json or {}
+    return jsonify(cad_proxy(
+        "cad/highlight_selection",
+        req_data,
+        timeout=30.0,
+        error_prefix="Highlight sélection impossible",
+    ))
+
+
 @cad_bp.route("/api/execute_cad_command", methods=["POST"])
 def api_execute_cad_command():
     """ExÃ©cute une commande ou macro AutoCAD avec injection PickFirst et capture diffÃ©rentielle."""

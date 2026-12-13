@@ -76,6 +76,9 @@ def plugin_monitor_thread():
             last_healthy_at = time.monotonic()
             _sync_watchdog_from_snapshot(snap, instances=discovered_instances)
         except Exception as err:
+            print(f"[WATCHDOG] fetch_plugin_state error: {type(err).__name__}: {err}", file=sys.stderr)
+            import traceback
+            traceback.print_exc(file=sys.stderr)
             within_grace = (
                 last_healthy_at is not None
                 and time.monotonic() - last_healthy_at < WATCHDOG_FAILURE_GRACE_SECONDS
@@ -83,7 +86,7 @@ def plugin_monitor_thread():
             if within_grace:
                 with STATE_LOCK:
                     WATCHDOG_STATE.update({
-                        "connected": True,
+                        "cad_connected": True,
                         "cad_state": "busy",
                     })
                     if discovered_instances is not None:
@@ -112,7 +115,7 @@ def plugin_monitor_thread():
                 cad_state = "plugin_not_loaded" if acad_running else "offline"
                 with STATE_LOCK:
                     WATCHDOG_STATE.update({
-                        "connected": False,
+                        "cad_connected": False,
                         "cad_state": cad_state,
                         "is_saving": False,
                         "active_commands": [],

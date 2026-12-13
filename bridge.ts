@@ -175,6 +175,10 @@ export class CadBridgeService extends HttpTransportClient implements ICadGateway
     this.geometry.selectBatchObjects();
   public queryBatchObjects: CadGeometryClient['queryBatchObjects'] = (payload) =>
     this.geometry.queryBatchObjects(payload);
+  public selectByCriteria: CadGeometryClient['selectByCriteria'] = (payload) =>
+    this.geometry.selectByCriteria(payload);
+  public highlightSelection: CadGeometryClient['highlightSelection'] = (payload) =>
+    this.geometry.highlightSelection(payload);
   public executeCadCommand: CadGeometryClient['executeCadCommand'] = (payload) =>
     this.geometry.executeCadCommand(payload);
   public getRecentCommands: CadGeometryClient['getRecentCommands'] = () =>
