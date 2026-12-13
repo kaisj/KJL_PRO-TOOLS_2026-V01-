@@ -829,7 +829,7 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                       checked={Boolean(cfg.eraseSource)}
                       onChange={(e) => setCfg('eraseSource', e.target.checked)}
                     />
-                    Supprimer la source (équivalent "Oui" à "Effacer objets source")
+                    Supprimer la source (équivalent "Oui" à "Effacer objets source ?")
                   </label>
                 </>
               )}

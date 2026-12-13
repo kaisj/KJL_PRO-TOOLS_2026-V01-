@@ -22,6 +22,7 @@ if (!isWin && fs.existsSync(pydepsDir)) {
 
 const logStream = fs.createWriteStream('./flask.log', { flags: 'w' });
 let flaskProcess = null;
+let aiServerProcess = null;
 let viteProcess = null;
 
 function cleanupPort5000() {
@@ -121,6 +122,32 @@ function launchFlask() {
   return proc;
 }
 
+function launchAiServer() {
+  if (aiServerProcess) return aiServerProcess;
+  const aiEntry = path.resolve('./workflowAiServer.ts');
+  if (!fs.existsSync(aiEntry)) return null;
+  const tsxEntry = path.resolve('./node_modules/tsx/dist/cli.mjs');
+  if (!fs.existsSync(tsxEntry)) {
+    console.warn('[WorkflowAI] tsx introuvable, service IA non démarré.');
+    return null;
+  }
+  console.log('[WorkflowAI] Spawning Gemini NLP service on port 5001...');
+  const proc = spawn(process.execPath, [tsxEntry, aiEntry], {
+    stdio: 'inherit',
+    env: { ...process.env, KJL_AI_PORT: '5001' },
+  });
+  proc.on('error', (err) => {
+    console.error('[WorkflowAI] Failed to spawn AI server:', err);
+  });
+  proc.on('close', (code) => {
+    if (!isShuttingDown) {
+      console.log(`[WorkflowAI] Process exited with code ${code}`);
+    }
+  });
+  aiServerProcess = proc;
+  return proc;
+}
+
 function launchVite() {
   if (viteProcess) return;
   const viteEntry = path.resolve('./node_modules/vite/bin/vite.js');
@@ -214,14 +241,20 @@ function watchPythonBackend() {
   }
 }
 
+launchAiServer();
+
 if (hasPythonDeps()) {
   launchFlask();
   watchPythonBackend();
-  await waitForPort(5000, '127.0.0.1', 15000);
+  await Promise.all([
+    waitForPort(5000, '127.0.0.1', 15000),
+    waitForPort(5001, '127.0.0.1', 5000),
+  ]);
   launchVite();
 } else {
   await installDepsAndLaunchFlask();
   watchPythonBackend();
+  await waitForPort(5001, '127.0.0.1', 5000);
   launchVite();
 }
 
@@ -233,6 +266,9 @@ const cleanup = () => {
   }
   try {
     if (flaskProcess) flaskProcess.kill('SIGINT');
+  } catch {}
+  try {
+    if (aiServerProcess) aiServerProcess.kill('SIGINT');
   } catch {}
   try {
     if (viteProcess) viteProcess.kill('SIGINT');

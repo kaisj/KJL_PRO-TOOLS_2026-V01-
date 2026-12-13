@@ -316,7 +316,7 @@ export const CAD_COMMAND_PRESETS: CadCommandPreset[] = [
   },
   {
     id: 'zoom_extents',
-    label: 'Zoom Étendu (_ZOOM E)',
+    label: 'Zoom étendu (_ZOOM E)',
     command: '_.ZOOM',
     argsText: '_E',
     selectionMode: 'none',

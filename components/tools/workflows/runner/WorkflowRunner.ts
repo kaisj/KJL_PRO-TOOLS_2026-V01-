@@ -1271,7 +1271,7 @@ async function executeSingleNode(
         })
         .map((line) => {
           const trimmed = line.trim();
-          if (trimmed === '' || trimmed.toUpperCase() === '<ENTER>' || trimmed === '?') return '';
+          if (trimmed === '' || trimmed.toUpperCase() === '<ENTER>' || trimmed.toUpperCase() === '<VIDE>') return '';
           if (trimmed.toUpperCase() === '<SELECTION>') return '__KJL_SELECTION__';
           return line;
         })

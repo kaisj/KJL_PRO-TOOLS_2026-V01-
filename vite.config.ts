@@ -9,6 +9,25 @@ export default defineConfig(({ mode }) => {
         port: 3000,
         host: '0.0.0.0',
         proxy: {
+          '/api/workflow': {
+            target: 'http://127.0.0.1:5001',
+            changeOrigin: true,
+            secure: false,
+            configure: (proxy) => {
+              proxy.on('error', (_err, _req, res) => {
+                if (res && 'writeHead' in res && !res.headersSent) {
+                  res.writeHead(502, { 'Content-Type': 'application/json' });
+                }
+                if (res && 'end' in res && !res.writableEnded) {
+                  res.end(JSON.stringify({
+                    success: false,
+                    code: 'AI_SERVER_OFFLINE',
+                    error: "Service IA Workflow indisponible sur le port 5001."
+                  }));
+                }
+              });
+            }
+          },
           '/api': {
             target: 'http://127.0.0.1:5000',
             changeOrigin: true,

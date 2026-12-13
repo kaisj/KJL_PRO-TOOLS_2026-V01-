@@ -269,7 +269,7 @@ export const NODE_FLOW_CONTRACTS: Record<WorkflowNodeType, NodeFlowContract> = {
     inputs: 'Utilise blockNames amont comme blocs source (ou saisie explicite) + bloc cible.',
     operation: 'Remplace chaque occurrence des blocs source par le bloc cible en préservant calque/rotation/attributs.',
     outputs: "Transmet le nombre d'occurrences remplacées.",
-    tip: "Intercalez \"Validation Manuelle\" juste avant pour confirmer la liste des blocs détectés.",
+    tip: 'Intercalez "Validation Manuelle" juste avant pour confirmer la liste des blocs détectés.',
     recommendedNext: ['action_purge_blocks', 'output_summary_report'],
   },
   action_transform_handles: {

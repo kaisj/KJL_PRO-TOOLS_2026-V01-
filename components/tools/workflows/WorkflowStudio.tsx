@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Brain,
   ChevronDown,
   ChevronUp,
   Copy,
@@ -10,6 +11,7 @@ import {
   FolderOpen,
   GitBranch,
   Layers,
+  Loader2,
   PanelLeftClose,
   PanelLeftOpen,
   PauseCircle,
@@ -24,6 +26,7 @@ import {
   Star,
   Trash2,
   Upload,
+  Wand2,
   X,
 } from 'lucide-react';
 import { CADService } from '../../../bridge';
@@ -49,9 +52,23 @@ import {
 } from './workflowTemplates';
 import {
   appendWorkflowIntoExisting,
+  buildPreviewFromAiResponse,
   buildWorkflowFromPrompt,
+  checkAiWorkflowStatus,
+  requestAiWorkflowParse,
   type WorkflowPromptPreview,
 } from './workflowPromptParser';
+import { PROMPT_INTENT_OPTIONS } from './prompt/promptIntentOptions';
+import {
+  createEmptyPromptMapping,
+  distillWorkflowRule,
+  exportPromptMappingsJson,
+  importPromptMappingsJson,
+  loadPromptMappings,
+  recordRuleUsage,
+  savePromptMappings,
+} from './prompt/PromptMappingRepository';
+import type { PromptMappingRule } from './prompt/promptMappingTypes';
 import {
   NodeExecutionState,
   WorkflowDefinition,
@@ -143,21 +160,52 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
 
   // Palette, drawers & interactive help
   const [showPalette, setShowPalette] = useState(true);
+  const [promptBarCollapsed, setPromptBarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('kjl_wf_prompt_bar_collapsed_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const togglePromptBarCollapsed = () => {
+    setPromptBarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('kjl_wf_prompt_bar_collapsed_v1', next ? '1' : '0');
+      } catch {}
+      return next;
+    });
+  };
   const [showTemplateMenu, setShowTemplateMenu] = useState(false);
   const [menuSearch, setMenuSearch] = useState('');
   const [promptText, setPromptText] = useState('');
   const [promptPreview, setPromptPreview] = useState<WorkflowPromptPreview | null>(null);
   const [promptAddValidation, setPromptAddValidation] = useState(true);
   const [promptModeSimulation, setPromptModeSimulation] = useState(false);
+  const [promptAutoAi, setPromptAutoAi] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('kjl_wf_auto_ai_v1');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const [autoDistill, setAutoDistill] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('kjl_wf_auto_distill_v1');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const [aiAvailable, setAiAvailable] = useState<boolean | null>(null);
+  const [isAiResolving, setIsAiResolving] = useState(false);
+  const [aiErrorMessage, setAiErrorMessage] = useState<string | null>(null);
   const [showPromptMapping, setShowPromptMapping] = useState(false);
   const [selectedUnknownSegment, setSelectedUnknownSegment] = useState<string | null>(null);
-  const [promptMappings, setPromptMappings] = useState<Array<{id:string; keywords:string; intent:string; nodeType:string; configJson:string; enabled:boolean}>>(() => {
-    try {
-      const raw = localStorage.getItem('kjl_wf_prompt_mappings_v1');
-      const parsed = raw ? JSON.parse(raw) : [];
-      return Array.isArray(parsed) ? parsed : [];
-    } catch { return []; }
-  });
+  const [promptMappings, setPromptMappings] = useState<PromptMappingRule[]>(() => loadPromptMappings());
+  const mappingFileInputRef = useRef<HTMLInputElement>(null);
+  const activeMatchedRuleIdsRef = useRef<string[]>([]);
   const [saveAsModal, setSaveAsModal] = useState<{
     source: WorkflowDefinition;
     name: string;
@@ -231,6 +279,16 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
   useEffect(() => {
     if (isActive) hydrateContext();
   }, [isActive, hydrateContext]);
+
+  useEffect(() => {
+    let cancelled = false;
+    checkAiWorkflowStatus().then((st) => {
+      if (!cancelled) setAiAvailable(st.available);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     const onOutside = (e: MouseEvent) => {
@@ -395,61 +453,151 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
     writeCachedJSON(STORAGE_KEY, nextList);
   };
 
-  const persistPromptMappings = (next: typeof promptMappings) => {
+  const persistPromptMappings = (next: PromptMappingRule[]) => {
     setPromptMappings(next);
-    try { localStorage.setItem('kjl_wf_prompt_mappings_v1', JSON.stringify(next)); } catch {}
+    savePromptMappings(next);
   };
 
-  const PROMPT_INTENT_OPTIONS: Array<{ value: string; label: string; nodeType: string; configJson?: string }> = [
-    { value: 'source_select', label: 'Source: Sélection AutoCAD', nodeType: 'source_select_cad' },
-    { value: 'source_query', label: 'Source: Requête entités DWG', nodeType: 'source_query_entities' },
-    { value: 'source_scan_blocks', label: 'Source: Scanner les blocs', nodeType: 'source_scan_blocks' },
-    { value: 'source_layers', label: 'Source: Lire calques / Métré', nodeType: 'source_fetch_layers' },
-    { value: 'filter', label: 'Logique: Filtrer contexte', nodeType: 'logic_filter' },
-    { value: 'condition', label: 'Logique: Condition / branche', nodeType: 'logic_condition' },
-    { value: 'pause', label: 'Logique: Validation manuelle', nodeType: 'logic_pause' },
-    { value: 'transform', label: 'Action: Transformer (copier/déplacer/miroir/effacer)', nodeType: 'action_transform_handles', configJson: '{"transformMode":"erase"}' },
-    { value: 'cleanup', label: 'Action: Nettoyage DWG', nodeType: 'action_drawing_cleanup' },
-    { value: 'purge_blocks', label: 'Action: Purger blocs inutilisés', nodeType: 'action_purge_blocks' },
-    { value: 'replace_blocks', label: 'Action: Remplacer blocs', nodeType: 'action_replace_blocks' },
-    { value: 'cad_command', label: 'Action: Commande AutoCAD', nodeType: 'action_cad_command', configJson: '{"command":"_.LINE","selectionMode":"none"}' },
-    { value: 'zoom', label: 'Sortie: Zoom AutoCAD', nodeType: 'output_zoom_entities' },
-    { value: 'export', label: 'Sortie: Export Excel/CSV (coordonnées)', nodeType: 'output_export_excel', configJson: '{"exportProfile":"coordinates","format":"xlsx"}' },
-    { value: 'cad_table', label: 'Sortie: Tableau AutoCAD', nodeType: 'output_cad_table' },
-    { value: 'summary', label: 'Sortie: Bilan / synthèse', nodeType: 'output_summary_report' },
-    { value: 'takeoff', label: 'Action: Métré & MLeaders', nodeType: 'action_sync_takeoff_mleaders' },
-  ];
+  const togglePromptAutoAi = (checked: boolean) => {
+    setPromptAutoAi(checked);
+    try {
+      localStorage.setItem('kjl_wf_auto_ai_v1', checked ? '1' : '0');
+    } catch {}
+  };
 
-  const handlePreviewPrompt = () => {
+  const toggleAutoDistill = (checked: boolean) => {
+    setAutoDistill(checked);
+    try {
+      localStorage.setItem('kjl_wf_auto_distill_v1', checked ? '1' : '0');
+    } catch {}
+  };
+
+  const runStage2AiResolution = async (
+    trimmedPrompt: string
+  ): Promise<WorkflowPromptPreview | null> => {
+    setIsAiResolving(true);
+    setAiErrorMessage(null);
+    try {
+      const aiRes = await requestAiWorkflowParse({
+        prompt: trimmedPrompt,
+        activeFile,
+        availableLayers: drawingLayers.map((l) => l.name),
+        availableBlocks: drawingBlocks.map((b) => b.name),
+        addValidationBeforeDestructive: promptAddValidation,
+      });
+      setAiAvailable(true);
+      const aiPreview = buildPreviewFromAiResponse(trimmedPrompt, aiRes, {
+        addValidationBeforeDestructive: promptAddValidation,
+      });
+      setPromptPreview(aiPreview);
+      return aiPreview;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setAiErrorMessage(msg);
+      return null;
+    } finally {
+      setIsAiResolving(false);
+    }
+  };
+
+  const distillPreviewOrWorkflow = (
+    promptStr: string,
+    targetWorkflow: WorkflowDefinition,
+    options?: { keywords?: string; source?: 'distilled_ai' | 'workflow_macro' | 'user_corrected'; confidence?: number; silent?: boolean }
+  ) => {
+    const cleanPrompt = promptStr.trim();
+    if (!cleanPrompt || targetWorkflow.nodes.length === 0) return;
+    const { mappings: nextMappings, isUpdate } = distillWorkflowRule(promptMappings, {
+      prompt: cleanPrompt,
+      keywords: options?.keywords || cleanPrompt,
+      workflow: targetWorkflow,
+      source: options?.source || 'workflow_macro',
+      confidence: options?.confidence ?? 0.92,
+    });
+    persistPromptMappings(nextMappings);
+    if (!options?.silent) {
+      addToast(
+        isUpdate
+          ? `Règle mémorisée mise à jour (« ${cleanPrompt.slice(0, 40)} »).`
+          : `Pipeline mémorisé en règle locale (« ${cleanPrompt.slice(0, 40)} »).`,
+        'success'
+      );
+    }
+  };
+
+  const handlePreviewPrompt = async (forceAi = false) => {
     const trimmed = promptText.trim();
     if (!trimmed) {
       addToast('Saisissez une commande de workflow à analyser.', 'warning');
       return;
     }
-    const preview = buildWorkflowFromPrompt({
+    setAiErrorMessage(null);
+    const localPreview = buildWorkflowFromPrompt({
       prompt: trimmed,
       addValidationBeforeDestructive: promptAddValidation,
       currentWorkflow: workflow,
-      customMappings: promptMappings.map(m => ({...m, enabled: m.enabled !== false})),
+      customMappings: promptMappings.map((m) => ({ ...m, enabled: m.enabled !== false })),
     });
-    setPromptPreview(preview);
-    if (preview.warnings.length > 0) addToast(`Aperçu généré avec ${preview.warnings.length} avertissement(s).`, 'warning');
-    else addToast('Aperçu du workflow généré.', 'success');
+    setPromptPreview(localPreview);
+
+    const shouldCallAi = forceAi || (promptAutoAi && localPreview.needsAiFallback && aiAvailable !== false);
+    if (shouldCallAi) {
+      const aiPreview = await runStage2AiResolution(trimmed);
+      if (aiPreview) {
+        addToast(
+          `Analyse Hybride IA réussie (${aiPreview.workflow.nodes.length} étape(s) · ${Math.round(aiPreview.confidence * 100)}%).`,
+          'success'
+        );
+        return;
+      }
+      if (forceAi) {
+        addToast('Résolution IA indisponible — aperçu local conservé.', 'warning');
+        return;
+      }
+    }
+
+    if (localPreview.warnings.length > 0) {
+      addToast(`Aperçu généré avec ${localPreview.warnings.length} avertissement(s).`, 'warning');
+    } else {
+      addToast(
+        localPreview.sourceMode === 'local_learned'
+          ? 'Aperçu résolu instantanément depuis la mémoire apprise.'
+          : 'Aperçu du workflow généré.',
+        'success'
+      );
+    }
   };
 
-  const applyGeneratedWorkflow = (mode: 'replace' | 'insert') => {
+  const applyGeneratedWorkflow = async (mode: 'replace' | 'insert') => {
     const trimmed = promptText.trim();
     if (!trimmed) {
       addToast('Saisissez une commande de workflow.', 'warning');
       return;
     }
-    const preview = buildWorkflowFromPrompt({
-      prompt: trimmed,
-      addValidationBeforeDestructive: promptAddValidation,
-      currentWorkflow: workflow,
-      customMappings: promptMappings.map(m => ({...m, enabled: m.enabled !== false})),
-    });
+
+    let preview: WorkflowPromptPreview | null =
+      promptPreview && promptPreview.prompt === trimmed ? promptPreview : null;
+
+    if (!preview) {
+      const localPreview = buildWorkflowFromPrompt({
+        prompt: trimmed,
+        addValidationBeforeDestructive: promptAddValidation,
+        currentWorkflow: workflow,
+        customMappings: promptMappings.map((m) => ({ ...m, enabled: m.enabled !== false })),
+      });
+      preview = localPreview;
+      if (promptAutoAi && localPreview.needsAiFallback && aiAvailable !== false) {
+        const aiPreview = await runStage2AiResolution(trimmed);
+        if (aiPreview) preview = aiPreview;
+      }
+    }
+
     setPromptPreview(preview);
+    activeMatchedRuleIdsRef.current = preview.matchedRuleIds;
+
+    if (preview.matchedRuleIds.length > 0) {
+      persistPromptMappings(recordRuleUsage(promptMappings, preview.matchedRuleIds, true));
+    }
 
     if (mode === 'replace') {
       setWorkflow(preview.workflow);
@@ -461,13 +609,64 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
     } else {
       const merged = appendWorkflowIntoExisting(workflow, preview.workflow);
       setWorkflow(merged);
-      const insertedId = merged.nodes[merged.nodes.length - preview.workflow.nodes.length]?.id || null;
+      const insertedId =
+        merged.nodes[merged.nodes.length - preview.workflow.nodes.length]?.id || null;
       setSelectedNodeId(insertedId);
       setSelectedEdgeId(null);
     }
 
+    if (autoDistill && preview.sourceMode === 'hybrid_ai' && preview.workflow.nodes.length > 0) {
+      distillPreviewOrWorkflow(trimmed, preview.workflow, {
+        keywords: preview.aiMetadata?.distillationKeywords || trimmed,
+        source: 'distilled_ai',
+        confidence: preview.confidence,
+        silent: true,
+      });
+    }
+
     if (promptModeSimulation) setDryRun(true);
-    addToast(mode === 'replace' ? 'Workflow généré depuis la commande.' : 'Workflow généré et inséré dans le graphe.', 'success');
+    addToast(
+      mode === 'replace'
+        ? preview.sourceMode === 'hybrid_ai'
+          ? 'Workflow généré via IA et mémorisé pour la suite.'
+          : 'Workflow généré depuis la commande.'
+        : 'Workflow généré et inséré dans le graphe.',
+      'success'
+    );
+  };
+
+  const handleExportMappings = () => {
+    const json = exportPromptMappingsJson(promptMappings);
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `kjl_workflow_mappings_${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportMappings = (ev: React.ChangeEvent<HTMLInputElement>) => {
+    const file = ev.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const res = importPromptMappingsJson(String(reader.result || ''), promptMappings);
+        persistPromptMappings(res.mappings);
+        addToast(
+          `Import terminé : ${res.added} règle(s) ajoutée(s)${res.skipped ? `, ${res.skipped} ignorée(s)` : ''}.`,
+          'success'
+        );
+      } catch (err: unknown) {
+        addToast(
+          `Import Mapping impossible : ${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        );
+      }
+    };
+    reader.readAsText(file);
+    ev.target.value = '';
   };
 
   const handleInsertSavedIntoCanvas = (snippet: WorkflowDefinition) => {
@@ -741,6 +940,11 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
       if (result.aborted) {
         addToast('Exécution du workflow arrêtée.', 'info');
       } else if (result.success) {
+        if (activeMatchedRuleIdsRef.current.length > 0) {
+          persistPromptMappings(
+            recordRuleUsage(promptMappings, activeMatchedRuleIdsRef.current, true)
+          );
+        }
         addToast(
           dryRun
             ? 'Simulation du pipeline terminée sans erreur.'
@@ -1182,173 +1386,562 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
       )}
 
       {/* Prompt-to-workflow command bar */}
-      <div className="shrink-0 border-b border-slate-200 dark:border-slate-800 bg-gradient-to-r from-emerald-50/70 via-white to-white dark:from-emerald-950/20 dark:via-slate-900 dark:to-slate-900 px-4 py-2.5">
+      <div
+        className={`shrink-0 border-b border-slate-200 dark:border-slate-800 bg-gradient-to-r from-emerald-50/70 via-white to-white dark:from-emerald-950/20 dark:via-slate-900 dark:to-slate-900 px-4 transition-all ${
+          promptBarCollapsed ? 'py-1.5' : 'py-2.5'
+        }`}
+      >
         <div className="flex flex-col gap-2">
           <div className="flex items-center justify-between gap-3 flex-wrap">
-            <div className="flex items-center gap-2 min-w-0">
+            <button
+              type="button"
+              onClick={togglePromptBarCollapsed}
+              className="flex items-center gap-2 min-w-0 text-left group"
+              title={
+                promptBarCollapsed
+                  ? 'Déplier le panneau Commande workflow'
+                  : 'Réduire le panneau Commande workflow'
+              }
+            >
               <Sparkles size={14} className="text-emerald-500 shrink-0" />
-              <p className="text-xs font-semibold text-slate-800 dark:text-slate-100">Commande workflow (texte → graphe)</p>
-              <span className="text-[11px] text-slate-400 hidden md:inline">Ex: sélectionné, blocks "Pt", export coordonnées vers excel</span>
-            </div>
-            <div className="flex items-center gap-3 text-[11px] text-slate-600 dark:text-slate-300">
-              <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                <input type="checkbox" checked={promptAddValidation} onChange={(e) => setPromptAddValidation(e.target.checked)} />
-                Validation avant actions risquées
-              </label>
-              <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                <input type="checkbox" checked={promptModeSimulation} onChange={(e) => setPromptModeSimulation(e.target.checked)} />
-                Passer en simulation
-              </label>
-            </div>
-          </div>
-
-          <div className="flex items-stretch gap-2">
-            <textarea
-              value={promptText}
-              onChange={(e) => setPromptText(e.target.value)}
-              onKeyDown={(e) => {
-                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-                  e.preventDefault();
-                  applyGeneratedWorkflow('replace');
-                }
-              }}
-              rows={2}
-              placeholder={"Tapez une suite d'actions... ex: sélectionné, blocks \"Pt\", export coordonnées vers excel"}
-              className="flex-1 min-w-0 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500 resize-y"
-            />
-            <div className="flex flex-col gap-2 shrink-0">
-              <button type="button" onClick={handlePreviewPrompt} className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-emerald-500 text-xs font-medium text-slate-700 dark:text-slate-200">Aperçu</button>
-              <div className="flex gap-2">
-                <button type="button" onClick={() => applyGeneratedWorkflow('insert')} className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-emerald-500 text-xs font-medium text-slate-700 dark:text-slate-200">Insérer</button>
-                <button type="button" onClick={() => applyGeneratedWorkflow('replace')} className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5">
-                  <CornerDownLeft size={13} /> Générer
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-[10px] text-slate-400">Exemples:</span>
-            <button type="button" onClick={() => setShowPromptMapping(v=>!v)} className="px-2 py-1 rounded-md border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 hover:border-emerald-400 text-[10px] text-emerald-700 dark:text-emerald-300">
-              {showPromptMapping ? 'Masquer Mapping MVP' : 'Mapping MVP'}
+              <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
+                Commande workflow (texte → graphe)
+              </p>
+              {promptBarCollapsed ? (
+                promptText.trim() ? (
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[320px] hidden sm:inline">
+                    — {promptText.trim()}
+                  </span>
+                ) : (
+                  <span className="text-[11px] text-slate-400 hidden md:inline">
+                    (replié · cliquer pour écrire une commande)
+                  </span>
+                )
+              ) : (
+                <span className="text-[11px] text-slate-400 hidden md:inline">
+                  Ex: sélectionné, blocks "Pt", export coordonnées vers excel
+                </span>
+              )}
             </button>
-            {[
-              'sélectionné, blocks "Pt", export coordonnées vers excel',
-              'scanner blocs, filtrer "Borne*", exporter excel',
-              'sélectionné, effacer',
-              'requête entités calque 0, modifier propriétés calque KJL_STANDARD, zoom',
-            ].map((ex) => (
+            <div className="flex items-center gap-3 text-[11px] text-slate-600 dark:text-slate-300 shrink-0 flex-wrap">
+              {!promptBarCollapsed && (
+                <>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={promptAddValidation}
+                      onChange={(e) => setPromptAddValidation(e.target.checked)}
+                    />
+                    Validation avant actions risquées
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={promptModeSimulation}
+                      onChange={(e) => setPromptModeSimulation(e.target.checked)}
+                    />
+                    Passer en simulation
+                  </label>
+                  <label
+                    className="inline-flex items-center gap-1.5 cursor-pointer"
+                    title="Active le fallback Gemini serveur si le moteur local ne reconnaît pas toute la commande"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={promptAutoAi}
+                      onChange={(e) => togglePromptAutoAi(e.target.checked)}
+                    />
+                    Hybride IA
+                  </label>
+                  <label
+                    className="inline-flex items-center gap-1.5 cursor-pointer"
+                    title="Mémorise automatiquement les commandes résolues par l’IA en règles locales réutilisables"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={autoDistill}
+                      onChange={(e) => toggleAutoDistill(e.target.checked)}
+                    />
+                    Auto-apprentissage
+                  </label>
+                </>
+              )}
               <button
-                key={ex}
                 type="button"
-                onClick={() => { setPromptText(ex); setPromptPreview(buildWorkflowFromPrompt({ prompt: ex, addValidationBeforeDestructive: promptAddValidation, currentWorkflow: workflow })); }}
-                className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-950/50 hover:border-emerald-400 text-[10px] text-slate-600 dark:text-slate-300"
-                title={ex}
+                onClick={togglePromptBarCollapsed}
+                aria-expanded={!promptBarCollapsed}
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-emerald-500 text-[11px] font-medium text-slate-600 dark:text-slate-300 transition-colors"
+                title={
+                  promptBarCollapsed
+                    ? 'Déplier Commande workflow'
+                    : 'Réduire Commande workflow'
+                }
               >
-                {ex.length > 52 ? ex.slice(0, 52) + '…' : ex}
+                {promptBarCollapsed ? (
+                  <>
+                    <ChevronDown size={13} />
+                    <span className="hidden sm:inline">Déplier</span>
+                  </>
+                ) : (
+                  <>
+                    <ChevronUp size={13} />
+                    <span className="hidden sm:inline">Réduire</span>
+                  </>
+                )}
               </button>
-            ))}
+            </div>
           </div>
 
-          {showPromptMapping && (
-            <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-white/90 dark:bg-slate-950/60 p-3 space-y-3">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div>
-                  <p className="text-[11px] font-semibold text-slate-800 dark:text-slate-100">Mapping MVP (apprentissage des commandes texte)</p>
-                  <p className="text-[10px] text-slate-500">Clique un chip <span className="text-rose-500 font-medium">Non reconnu</span> puis assigne-lui une action. Les règles sont stockées localement (MVP).</p>
-                </div>
-                <button type="button" onClick={() => persistPromptMappings([...promptMappings, { id:`map_${Date.now()}`, keywords:'', intent:'filter', nodeType:'logic_filter', configJson:'', enabled:true }])} className="px-2 py-1 rounded-md border border-emerald-300 text-[10px] text-emerald-700 hover:bg-emerald-50">+ Règle</button>
-              </div>
-
-              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 p-2 space-y-2">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <p className="text-[10px] text-slate-600 dark:text-slate-300">
-                    Segment sélectionné : <span className="font-semibold text-slate-800 dark:text-slate-100">{selectedUnknownSegment || 'Aucun (clique un chip rouge "Non reconnu")'}</span>
-                  </p>
-                  {selectedUnknownSegment && (
-                    <button type="button" onClick={() => setSelectedUnknownSegment(null)} className="text-[10px] text-slate-400 hover:text-slate-600">Effacer</button>
-                  )}
-                </div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <select
-                    defaultValue="export"
-                    onChange={(e) => {
-                      if (!selectedUnknownSegment) return;
-                      const opt = PROMPT_INTENT_OPTIONS.find(o => o.value === e.target.value);
-                      if (!opt) return;
-                      const next = [...promptMappings, { id:`map_${Date.now()}`, keywords:selectedUnknownSegment, intent:opt.value, nodeType:opt.nodeType, configJson: opt.configJson || '', enabled:true }];
-                      persistPromptMappings(next);
-                      addToast(`Règle ajoutée: "${selectedUnknownSegment}" → ${opt.label}`, 'success');
-                      setSelectedUnknownSegment(null);
-                    }}
-                    className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-[10px] min-w-[280px]"
-                    disabled={!selectedUnknownSegment}
-                  >
-                    <option value="export">Assigner ?? (choisir une action)</option>
-                    {PROMPT_INTENT_OPTIONS.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
-                  </select>
-                  <span className="text-[10px] text-slate-400">Astuce : tu peux ensuite modifier la règle (mots-clés / config JSON) ci-dessous.</span>
-                </div>
-              </div>
-
-              <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
-                {promptMappings.length === 0 && <p className="text-[10px] text-slate-400">Aucune règle personnalisée. Ajoute par ex. mots-clés «coordonnées points» → Export coordonnées.</p>}
-                {promptMappings.map((m, idx) => (
-                  <div key={m.id} className="grid grid-cols-12 gap-2 items-center">
-                    <input value={m.keywords} onChange={(e)=>{ const next=[...promptMappings]; next[idx]={...m, keywords:e.target.value}; persistPromptMappings(next); }} placeholder="mots-clés (ex: coordonnées, xyz, points)" className="col-span-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-[10px]" />
-                    <select value={m.intent} onChange={(e)=>{ const opt = PROMPT_INTENT_OPTIONS.find(o=>o.value===e.target.value); const next=[...promptMappings]; next[idx]={...m, intent:e.target.value, nodeType: opt?.nodeType || m.nodeType, configJson: m.configJson || opt?.configJson || '' }; persistPromptMappings(next); }} className="col-span-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-[10px]">
-                      {PROMPT_INTENT_OPTIONS.map(opt=> <option key={opt.value} value={opt.value}>{opt.label}</option>)}
-                    </select>
-                    <input value={m.configJson} onChange={(e)=>{ const next=[...promptMappings]; next[idx]={...m, configJson:e.target.value}; persistPromptMappings(next); }} placeholder='config JSON (ex: {"exportProfile":"coordinates"})' className="col-span-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-[10px] font-mono" />
-                    <label className="col-span-1 text-[10px] inline-flex items-center gap-1"><input type="checkbox" checked={m.enabled !== false} onChange={(e)=>{ const next=[...promptMappings]; next[idx]={...m, enabled:e.target.checked}; persistPromptMappings(next); }} />Actif</label>
-                    <button type="button" onClick={()=>persistPromptMappings(promptMappings.filter(x=>x.id!==m.id))} className="col-span-1 text-[10px] text-rose-500 hover:underline">Suppr.</button>
+          {!promptBarCollapsed && (
+            <>
+              <div className="flex items-stretch gap-2">
+                <textarea
+                  value={promptText}
+                  onChange={(e) => setPromptText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                      e.preventDefault();
+                      void applyGeneratedWorkflow('replace');
+                    }
+                  }}
+                  rows={2}
+                  placeholder={"Tapez une suite d'actions... ex: requête blocs \"PT*\", renuméroter attributs préfixe \"P-\", coloriser en vert, export coordonnées vers excel"}
+                  className="flex-1 min-w-0 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500 resize-y"
+                />
+                <div className="flex flex-col gap-2 shrink-0">
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handlePreviewPrompt(false)}
+                      disabled={isAiResolving}
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-emerald-500 text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-50"
+                    >
+                      Aperçu
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handlePreviewPrompt(true)}
+                      disabled={isAiResolving}
+                      title="Analyser directement avec Gemini (serveur) pour les phrases complexes"
+                      className="px-2.5 py-1.5 rounded-lg border border-sky-300 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/40 hover:border-sky-500 text-xs font-medium text-sky-700 dark:text-sky-300 flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      {isAiResolving ? <Loader2 size={13} className="animate-spin" /> : <Brain size={13} />}
+                      IA
+                    </button>
                   </div>
-                ))}
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void applyGeneratedWorkflow('insert')}
+                      disabled={isAiResolving}
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-emerald-500 text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-50"
+                    >
+                      Insérer
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void applyGeneratedWorkflow('replace')}
+                      disabled={isAiResolving}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <CornerDownLeft size={13} /> Générer
+                    </button>
+                  </div>
+                </div>
               </div>
-            </div>
-          )}
 
-          {promptPreview && (
-            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-950/50 p-2.5 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-[11px] font-medium text-slate-700 dark:text-slate-200">
-                  Aperçu: {promptPreview.workflow.nodes.length} étape(s) · {promptPreview.recognizedCount} reconnue(s)
-                </p>
-                <button type="button" onClick={() => setPromptPreview(null)} className="text-[10px] text-slate-400 hover:text-slate-600">Masquer</button>
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {promptPreview.chips.map((chip, idx) => (
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-[10px] text-slate-400">Exemples:</span>
+                <button
+                  type="button"
+                  onClick={() => setShowPromptMapping((v) => !v)}
+                  className="px-2 py-1 rounded-md border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 hover:border-emerald-400 text-[10px] text-emerald-700 dark:text-emerald-300 flex items-center gap-1"
+                >
+                  <Wand2 size={11} />
+                  {showPromptMapping
+                    ? `Masquer Mémoire (${promptMappings.length})`
+                    : `Mémoire & Mapping (${promptMappings.length})`}
+                </button>
+                {[
+                  'sélectionné, blocks "Pt", export coordonnées vers excel',
+                  'requête entités polylignes, calepiner polyligne pas 5 bloc "PT"',
+                  'requête blocs "PT*", renuméroter attributs préfixe "P-", coloriser vert',
+                  'nettoyage dwg, purger blocs, zoom',
+                ].map((ex) => (
                   <button
-                    key={`${chip.label}-${idx}`}
+                    key={ex}
                     type="button"
                     onClick={() => {
-                      if (chip.nodeId) { setSelectedNodeId(chip.nodeId); return; }
-                      if (chip.status === 'unknown') {
-                        const raw = (chip.detail || chip.label).replace(/^Non reconnu\s*:\s*/i, '').trim();
-                        setShowPromptMapping(true);
-                        setSelectedUnknownSegment(raw);
-                        addToast(`Segment non reconnu sélectionné: "${raw}". Choisis une action dans Mapping MVP.`, 'info');
-                      }
+                      setPromptText(ex);
+                      setAiErrorMessage(null);
+                      setPromptPreview(
+                        buildWorkflowFromPrompt({
+                          prompt: ex,
+                          addValidationBeforeDestructive: promptAddValidation,
+                          currentWorkflow: workflow,
+                          customMappings: promptMappings.map((m) => ({
+                            ...m,
+                            enabled: m.enabled !== false,
+                          })),
+                        })
+                      );
                     }}
-                    className={`px-2 py-1 rounded-md border text-[10px] ${
-                      chip.status === 'ok'
-                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-800'
-                        : chip.status === 'warning'
-                          ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/30 dark:text-amber-300 dark:border-amber-800'
-                          : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/30 dark:text-rose-300 dark:border-rose-800'
-                    }`}
-                    title={chip.detail || chip.label}
+                    className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-950/50 hover:border-emerald-400 text-[10px] text-slate-600 dark:text-slate-300"
+                    title={ex}
                   >
-                    {chip.label}
+                    {ex.length > 52 ? ex.slice(0, 52) + '…' : ex}
                   </button>
                 ))}
               </div>
-              {promptPreview.warnings.length > 0 && (
-                <div className="text-[10px] text-amber-700 dark:text-amber-300 space-y-0.5">
-                  {promptPreview.warnings.slice(0, 4).map((w, i) => <div key={i}>? {w}</div>)}
+
+              {showPromptMapping && (
+                <div className="rounded-xl border border-emerald-200 dark:border-emerald-900 bg-white/90 dark:bg-slate-950/60 p-3 space-y-3">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div>
+                      <p className="text-[11px] font-semibold text-slate-800 dark:text-slate-100">
+                        Mémoire & Mapping v2 (auto-apprentissage local par distillation)
+                      </p>
+                      <p className="text-[10px] text-slate-500">
+                        Les règles mémorisées (manuelles ou distillées depuis l’IA) résolvent vos prochaines commandes en moins de 5 ms sans appel externe.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          distillPreviewOrWorkflow(
+                            promptText.trim() || workflow.name,
+                            workflow,
+                            { source: 'workflow_macro', confidence: 0.95 }
+                          )
+                        }
+                        title="Enregistre le graphe actuel comme macro apprise associée au texte ci-dessus"
+                        className="px-2 py-1 rounded-md border border-sky-300 dark:border-sky-800 text-[10px] text-sky-700 dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-950/40"
+                      >
+                        + Mémoriser graphe
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          persistPromptMappings([
+                            ...promptMappings,
+                            createEmptyPromptMapping({ intent: 'filter', nodeType: 'logic_filter' }),
+                          ])
+                        }
+                        className="px-2 py-1 rounded-md border border-emerald-300 dark:border-emerald-800 text-[10px] text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/40"
+                      >
+                        + Règle simple
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleExportMappings}
+                        className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[10px] text-slate-600 dark:text-slate-300 hover:border-emerald-500"
+                        title="Exporter les règles apprises en JSON"
+                      >
+                        Exporter JSON
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => mappingFileInputRef.current?.click()}
+                        className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-[10px] text-slate-600 dark:text-slate-300 hover:border-emerald-500"
+                        title="Importer des règles depuis un fichier JSON"
+                      >
+                        Importer JSON
+                      </button>
+                      <input
+                        ref={mappingFileInputRef}
+                        type="file"
+                        accept=".json"
+                        onChange={handleImportMappings}
+                        className="hidden"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 p-2 space-y-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <p className="text-[10px] text-slate-600 dark:text-slate-300">
+                        Segment sélectionné :{' '}
+                        <span className="font-semibold text-slate-800 dark:text-slate-100">
+                          {selectedUnknownSegment || 'Aucun (clique un chip rouge "Non reconnu")'}
+                        </span>
+                      </p>
+                      {selectedUnknownSegment && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedUnknownSegment(null)}
+                          className="text-[10px] text-slate-400 hover:text-slate-600"
+                        >
+                          Effacer
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <select
+                        defaultValue="export"
+                        onChange={(e) => {
+                          if (!selectedUnknownSegment) return;
+                          const opt = PROMPT_INTENT_OPTIONS.find((o) => o.value === e.target.value);
+                          if (!opt) return;
+                          const next = [
+                            createEmptyPromptMapping({
+                              keywords: selectedUnknownSegment,
+                              intent: opt.value,
+                              nodeType: opt.nodeType,
+                              configJson: opt.configJson || '',
+                              source: 'user_corrected',
+                              scope: 'segment',
+                            }),
+                            ...promptMappings,
+                          ];
+                          persistPromptMappings(next);
+                          addToast(`Règle apprise: "${selectedUnknownSegment}" → ${opt.label}`, 'success');
+                          setSelectedUnknownSegment(null);
+                        }}
+                        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-[10px] min-w-[280px]"
+                        disabled={!selectedUnknownSegment}
+                      >
+                        <option value="export">Assigner → (choisir une action)</option>
+                        {PROMPT_INTENT_OPTIONS.filter((o) => o.value !== 'macro_pipeline').map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                      <span className="text-[10px] text-slate-400">
+                        Astuce : tu peux ensuite ajuster les mots-clés ou la config JSON ci-dessous.
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                    {promptMappings.length === 0 && (
+                      <p className="text-[10px] text-slate-400">
+                        Aucune règle personnalisée. Utilisez l’IA Hybride ou cliquez un segment non reconnu pour démarrer l’apprentissage progressif.
+                      </p>
+                    )}
+                    {promptMappings.map((m, idx) => {
+                      const isMacro = m.scope === 'workflow' && Array.isArray(m.steps) && m.steps.length > 0;
+                      const sourceLabel =
+                        m.source === 'distilled_ai'
+                          ? 'Distillé IA'
+                          : m.source === 'workflow_macro'
+                            ? 'Macro'
+                            : m.source === 'user_corrected'
+                              ? 'Corrigé'
+                              : 'Manuel';
+                      return (
+                        <div key={m.id} className="grid grid-cols-12 gap-2 items-center">
+                          <input
+                            value={m.keywords}
+                            onChange={(e) => {
+                              const next = [...promptMappings];
+                              next[idx] = { ...m, keywords: e.target.value };
+                              persistPromptMappings(next);
+                            }}
+                            placeholder="mots-clés ou phrase signature"
+                            className="col-span-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-[10px]"
+                          />
+                          {isMacro ? (
+                            <div className="col-span-5 px-2 py-1 rounded border border-sky-200 dark:border-sky-900 bg-sky-50/50 dark:bg-sky-950/30 text-[10px] text-sky-700 dark:text-sky-300 truncate">
+                              {sourceLabel} · {m.steps!.length} étape(s) ({m.steps!.map((s) => s.label || s.nodeType).join(' → ')})
+                            </div>
+                          ) : (
+                            <>
+                              <select
+                                value={m.intent}
+                                onChange={(e) => {
+                                  const opt = PROMPT_INTENT_OPTIONS.find((o) => o.value === e.target.value);
+                                  if (!opt) return;
+                                  const next = [...promptMappings];
+                                  next[idx] = {
+                                    ...m,
+                                    intent: opt.value,
+                                    nodeType: opt.nodeType || m.nodeType,
+                                    configJson: m.configJson || opt.configJson || '',
+                                  };
+                                  persistPromptMappings(next);
+                                }}
+                                className="col-span-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-[10px]"
+                              >
+                                {PROMPT_INTENT_OPTIONS.filter((o) => o.value !== 'macro_pipeline').map((opt) => (
+                                  <option key={opt.value} value={opt.value}>
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </select>
+                              <input
+                                value={m.configJson || ''}
+                                onChange={(e) => {
+                                  const next = [...promptMappings];
+                                  next[idx] = { ...m, configJson: e.target.value };
+                                  persistPromptMappings(next);
+                                }}
+                                placeholder='config JSON'
+                                className="col-span-2 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-[10px] font-mono"
+                              />
+                            </>
+                          )}
+                          <span className="col-span-1 text-[10px] font-mono text-slate-400 text-right tabular-nums" title="Nombre d’utilisations">
+                            ×{m.usageCount || 0}
+                          </span>
+                          <label className="col-span-1 text-[10px] inline-flex items-center gap-1">
+                            <input
+                              type="checkbox"
+                              checked={m.enabled !== false}
+                              onChange={(e) => {
+                                const next = [...promptMappings];
+                                next[idx] = { ...m, enabled: e.target.checked };
+                                persistPromptMappings(next);
+                              }}
+                            />
+                            Actif
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              persistPromptMappings(promptMappings.filter((x) => x.id !== m.id))
+                            }
+                            className="col-span-1 text-[10px] text-rose-500 hover:underline text-right"
+                          >
+                            Suppr.
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
                 </div>
               )}
-            </div>
+
+              {(promptPreview || aiErrorMessage) && (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-950/50 p-2.5 space-y-2">
+                  {aiErrorMessage && (
+                    <div className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2">
+                      <span>{aiErrorMessage}</span>
+                      <button
+                        type="button"
+                        onClick={() => setAiErrorMessage(null)}
+                        className="text-[10px] underline shrink-0"
+                      >
+                        Fermer
+                      </button>
+                    </div>
+                  )}
+
+                  {promptPreview && (
+                    <>
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <p className="text-[11px] font-medium text-slate-700 dark:text-slate-200">
+                            Aperçu: {promptPreview.workflow.nodes.length} étape(s) ·{' '}
+                            {promptPreview.recognizedCount} reconnue(s)
+                          </p>
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-medium border ${
+                              promptPreview.sourceMode === 'hybrid_ai'
+                                ? 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800'
+                                : promptPreview.sourceMode === 'local_learned'
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+                                  : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                            }`}
+                          >
+                            {promptPreview.sourceMode === 'hybrid_ai'
+                              ? `Hybride IA · ${Math.round(promptPreview.confidence * 100)}%`
+                              : promptPreview.sourceMode === 'local_learned'
+                                ? `Mémoire apprise · ${Math.round(promptPreview.confidence * 100)}%`
+                                : promptPreview.sourceMode === 'local_fuzzy'
+                                  ? `Local approximatif · ${Math.round(promptPreview.confidence * 100)}%`
+                                  : `Local rapide · ${Math.round(promptPreview.confidence * 100)}%`}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {promptPreview.workflow.nodes.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                distillPreviewOrWorkflow(
+                                  promptPreview.prompt,
+                                  promptPreview.workflow,
+                                  {
+                                    keywords:
+                                      promptPreview.aiMetadata?.distillationKeywords ||
+                                      promptPreview.prompt,
+                                    source:
+                                      promptPreview.sourceMode === 'hybrid_ai'
+                                        ? 'distilled_ai'
+                                        : 'workflow_macro',
+                                    confidence: promptPreview.confidence,
+                                  }
+                                )
+                              }
+                              className="text-[10px] text-sky-600 dark:text-sky-400 hover:underline font-medium"
+                            >
+                              Mémoriser en règle locale
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setPromptPreview(null)}
+                            className="text-[10px] text-slate-400 hover:text-slate-600"
+                          >
+                            Masquer
+                          </button>
+                        </div>
+                      </div>
+
+                      {promptPreview.aiMetadata?.reasoning && (
+                        <p className="text-[10.5px] text-slate-500 dark:text-slate-400 italic">
+                          {promptPreview.aiMetadata.reasoning}
+                        </p>
+                      )}
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {promptPreview.chips.map((chip, idx) => (
+                          <button
+                            key={`${chip.label}-${idx}`}
+                            type="button"
+                            onClick={() => {
+                              if (chip.nodeId) {
+                                setSelectedNodeId(chip.nodeId);
+                                return;
+                              }
+                              if (chip.status === 'unknown') {
+                                const raw = (chip.detail || chip.label)
+                                  .replace(/^Non reconnu\s*:\s*/i, '')
+                                  .trim();
+                                setShowPromptMapping(true);
+                                setSelectedUnknownSegment(raw);
+                                addToast(
+                                  `Segment non reconnu sélectionné: "${raw}". Choisis une action dans Mémoire & Mapping.`,
+                                  'info'
+                                );
+                              }
+                            }}
+                            className={`px-2 py-1 rounded-md border text-[10px] ${
+                              chip.status === 'ok'
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-800'
+                                : chip.status === 'warning'
+                                  ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/30 dark:text-amber-300 dark:border-amber-800'
+                                  : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/30 dark:text-rose-300 dark:border-rose-800'
+                            }`}
+                            title={chip.detail || chip.label}
+                          >
+                            {chip.label}
+                          </button>
+                        ))}
+                      </div>
+                      {promptPreview.warnings.length > 0 && (
+                        <div className="text-[10px] text-amber-700 dark:text-amber-300 space-y-0.5">
+                          {promptPreview.warnings.slice(0, 4).map((w, i) => (
+                            <div key={i}>• {w}</div>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>

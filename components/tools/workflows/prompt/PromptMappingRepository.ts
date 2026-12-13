@@ -1,12 +1,62 @@
-import type { PromptMappingRule } from './promptMappingTypes';
+import type { WorkflowDefinition } from '../workflowTypes';
+import type {
+  DistilledWorkflowStep,
+  PromptMappingRule,
+  PromptRuleSource,
+} from './promptMappingTypes';
 
 const STORAGE_KEY = 'kjl_wf_prompt_mappings_v1';
+
+function fixBrokenFrenchKeywords(txt: string): string {
+  return txt
+    .replace(/s\?lectionn\?/gi, 'sélectionné')
+    .replace(/s\?lection/gi, 'sélection')
+    .replace(/coordonn\?es/gi, 'coordonnées')
+    .replace(/d\?placer/gi, 'déplacer')
+    .replace(/requ\?te/gi, 'requête')
+    .replace(/entit\?s/gi, 'entités')
+    .replace(/propri\?t\?s/gi, 'propriétés')
+    .replace(/r\?sum\?/gi, 'résumé')
+    .replace(/m\?tr\?/gi, 'métré');
+}
+
+export function normalizeRuleText(input: string): string {
+  return String(input || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[’‘`]/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 export function loadPromptMappings(): PromptMappingRule[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? (parsed as PromptMappingRule[]) : [];
+    if (!Array.isArray(parsed)) return [];
+    let changed = false;
+    const cleaned: PromptMappingRule[] = parsed
+      .filter((r): r is PromptMappingRule => Boolean(r && typeof r === 'object'))
+      .map((rule) => {
+        const rawKw = typeof rule.keywords === 'string' ? rule.keywords : '';
+        const kw = fixBrokenFrenchKeywords(rawKw);
+        if (kw !== rawKw) changed = true;
+        return {
+          ...rule,
+          id: rule.id || `map_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          keywords: kw,
+          enabled: rule.enabled !== false,
+          scope: rule.scope || (Array.isArray(rule.steps) && rule.steps.length > 0 ? 'workflow' : 'segment'),
+          source: rule.source || 'manual',
+          usageCount: typeof rule.usageCount === 'number' ? rule.usageCount : 0,
+          successCount: typeof rule.successCount === 'number' ? rule.successCount : 0,
+        };
+      });
+    if (changed) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(cleaned));
+    }
+    return cleaned;
   } catch {
     return [];
   }
@@ -16,11 +66,13 @@ export function savePromptMappings(mappings: PromptMappingRule[]): void {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(mappings));
   } catch {
-    // ignore storage errors (private mode/quota)
+    // ignore storage quota/private mode errors
   }
 }
 
-export function createEmptyPromptMapping(partial?: Partial<PromptMappingRule>): PromptMappingRule {
+export function createEmptyPromptMapping(
+  partial?: Partial<PromptMappingRule>
+): PromptMappingRule {
   return {
     id: `map_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     keywords: '',
@@ -28,6 +80,188 @@ export function createEmptyPromptMapping(partial?: Partial<PromptMappingRule>): 
     nodeType: 'logic_filter',
     configJson: '',
     enabled: true,
+    scope: 'segment',
+    source: 'manual',
+    usageCount: 0,
+    successCount: 0,
+    createdAt: new Date().toISOString(),
     ...partial,
+  };
+}
+
+export function workflowToDistilledSteps(workflow: WorkflowDefinition): DistilledWorkflowStep[] {
+  const indexById = new Map<string, number>();
+  workflow.nodes.forEach((n, idx) => indexById.set(n.id, idx));
+
+  return workflow.nodes.map((node, idx) => {
+    const incoming = workflow.edges.find((e) => e.target === node.id);
+    const fromIdx = incoming ? indexById.get(incoming.source) : undefined;
+    return {
+      nodeType: node.type,
+      label: node.label,
+      config: { ...(node.config || {}) },
+      sourcePort: incoming?.sourcePort || 'out',
+      connectFromStepIndex:
+        typeof fromIdx === 'number' && fromIdx !== idx - 1 ? fromIdx : undefined,
+    };
+  });
+}
+
+export function distillWorkflowRule(
+  existing: PromptMappingRule[],
+  params: {
+    prompt: string;
+    keywords?: string;
+    workflow: WorkflowDefinition;
+    source?: PromptRuleSource;
+    confidence?: number;
+  }
+): { mappings: PromptMappingRule[]; rule: PromptMappingRule; isUpdate: boolean } {
+  const normalizedPrompt = normalizeRuleText(params.prompt);
+  const rawKeywords = (params.keywords || '').trim();
+  const effectiveKeywords = rawKeywords || params.prompt.trim();
+  const normalizedKeywords = normalizeRuleText(effectiveKeywords);
+  const steps = workflowToDistilledSteps(params.workflow);
+  const now = new Date().toISOString();
+
+  const existingIdx = existing.findIndex((r) => {
+    if (r.scope !== 'workflow') return false;
+    const rNormPrompt = normalizeRuleText(r.normalizedPrompt || r.keywords);
+    const rNormKw = normalizeRuleText(r.keywords);
+    return (
+      (normalizedPrompt && rNormPrompt === normalizedPrompt) ||
+      (normalizedKeywords && rNormKw === normalizedKeywords)
+    );
+  });
+
+  if (existingIdx >= 0) {
+    const prev = existing[existingIdx];
+    const updated: PromptMappingRule = {
+      ...prev,
+      keywords: effectiveKeywords,
+      normalizedPrompt: normalizedPrompt || prev.normalizedPrompt,
+      steps,
+      confidence: Math.max(prev.confidence || 0.85, params.confidence || 0.9),
+      source: params.source || prev.source || 'distilled_ai',
+      enabled: true,
+      usageCount: (prev.usageCount || 0) + 1,
+      successCount: (prev.successCount || 0) + 1,
+      lastUsedAt: now,
+    };
+    const next = [...existing];
+    next[existingIdx] = updated;
+    return { mappings: next, rule: updated, isUpdate: true };
+  }
+
+  const rule: PromptMappingRule = {
+    id: `distill_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    keywords: effectiveKeywords,
+    normalizedPrompt,
+    intent: 'macro_pipeline',
+    nodeType: 'macro_pipeline',
+    configJson: '',
+    enabled: true,
+    scope: 'workflow',
+    source: params.source || 'distilled_ai',
+    steps,
+    confidence: params.confidence ?? 0.9,
+    usageCount: 1,
+    successCount: 1,
+    createdAt: now,
+    lastUsedAt: now,
+  };
+
+  return { mappings: [rule, ...existing], rule, isUpdate: false };
+}
+
+export function recordRuleUsage(
+  existing: PromptMappingRule[],
+  ruleIds: string[],
+  succeeded = true
+): PromptMappingRule[] {
+  if (ruleIds.length === 0) return existing;
+  const set = new Set(ruleIds);
+  const now = new Date().toISOString();
+  let touched = false;
+  const next = existing.map((r) => {
+    if (!set.has(r.id)) return r;
+    touched = true;
+    return {
+      ...r,
+      usageCount: (r.usageCount || 0) + 1,
+      successCount: (r.successCount || 0) + (succeeded ? 1 : 0),
+      lastUsedAt: now,
+    };
+  });
+  return touched ? next : existing;
+}
+
+export function exportPromptMappingsJson(mappings: PromptMappingRule[]): string {
+  return JSON.stringify(
+    {
+      schema: 'kjl_prompt_mappings_v2',
+      exportedAt: new Date().toISOString(),
+      rules: mappings,
+    },
+    null,
+    2
+  );
+}
+
+export function importPromptMappingsJson(
+  rawJson: string,
+  existing: PromptMappingRule[]
+): { mappings: PromptMappingRule[]; added: number; skipped: number } {
+  const parsed = JSON.parse(rawJson);
+  const incomingRaw: any[] = Array.isArray(parsed)
+    ? parsed
+    : Array.isArray(parsed?.rules)
+      ? parsed.rules
+      : [];
+  if (!Array.isArray(incomingRaw)) {
+    throw new Error('Format de règles Mapping invalide.');
+  }
+
+  const existingKeys = new Set(
+    existing.map((r) => `${r.scope || 'segment'}::${normalizeRuleText(r.keywords)}`)
+  );
+  const toAdd: PromptMappingRule[] = [];
+  let skipped = 0;
+
+  for (const raw of incomingRaw) {
+    if (!raw || typeof raw !== 'object' || !String(raw.keywords || '').trim()) {
+      skipped++;
+      continue;
+    }
+    const scope = raw.scope === 'workflow' || (Array.isArray(raw.steps) && raw.steps.length > 0) ? 'workflow' : 'segment';
+    const kw = fixBrokenFrenchKeywords(String(raw.keywords).trim());
+    const dedupKey = `${scope}::${normalizeRuleText(kw)}`;
+    if (existingKeys.has(dedupKey)) {
+      skipped++;
+      continue;
+    }
+    existingKeys.add(dedupKey);
+    toAdd.push({
+      id: `imp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      keywords: kw,
+      normalizedPrompt: raw.normalizedPrompt ? normalizeRuleText(String(raw.normalizedPrompt)) : undefined,
+      intent: raw.intent || (scope === 'workflow' ? 'macro_pipeline' : 'filter'),
+      nodeType: raw.nodeType || 'logic_filter',
+      configJson: typeof raw.configJson === 'string' ? raw.configJson : '',
+      enabled: raw.enabled !== false,
+      scope,
+      source: raw.source || 'manual',
+      steps: Array.isArray(raw.steps) ? raw.steps : undefined,
+      confidence: typeof raw.confidence === 'number' ? raw.confidence : undefined,
+      usageCount: typeof raw.usageCount === 'number' ? raw.usageCount : 0,
+      successCount: typeof raw.successCount === 'number' ? raw.successCount : 0,
+      createdAt: raw.createdAt || new Date().toISOString(),
+    });
+  }
+
+  return {
+    mappings: [...toAdd, ...existing],
+    added: toAdd.length,
+    skipped,
   };
 }

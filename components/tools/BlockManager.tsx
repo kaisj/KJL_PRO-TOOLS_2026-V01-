@@ -1981,7 +1981,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                            <div className="flex items-center gap-3 min-w-0">
                              <div
                           onClick={(e) => handleBlockIconClick(e, block.name)}
-                          title={`Zoomer sur la premi?re occurrence de ${block.displayName || block.name}`}
+                          title={`Zoomer sur la première occurrence de ${block.displayName || block.name}`}
                           className="w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-1 shrink-0 cursor-zoom-in hover:border-emerald-500/60 hover:bg-emerald-500/5"
                         >
                                <BlockThumbnail blockName={block.name} docKey={activeFile} iconSize={16} className="w-full h-full" />
