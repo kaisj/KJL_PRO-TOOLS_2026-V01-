@@ -48,7 +48,7 @@ for new-machine setup, AutoCAD reinstall, verification, and troubleshooting.
 The Flask backend communicates with a loopback HTTP listener hosted inside the
 full AutoCAD .NET plugin; it does not use AutoCAD COM. The plugin updates its
 document/command/save snapshot from AutoCAD events. Flask reads that snapshot
-every 500 ms, and the frontend checks its watchdog endpoint sequentially without
+every 1 second, and the frontend checks its watchdog endpoint sequentially without
 overlapping requests. Use the header refresh button to recheck the real
 connection. The watchdog publishes all drawings open in AutoCAD and marks the
 active one. The Active Project label and drawing selector follow AutoCAD tab

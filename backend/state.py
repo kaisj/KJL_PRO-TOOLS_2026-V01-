@@ -1,0 +1,80 @@
+"""Shared application state for the KJL Pro Tools backend.
+
+This module holds the singletons and locks used across all Flask blueprints.
+"""
+from __future__ import annotations
+
+import os
+import threading
+from datetime import datetime
+from typing import Any
+
+BASE_DIR = os.path.abspath(os.path.dirname(os.path.dirname(__file__)))
+
+STATE_LOCK = threading.Lock()
+WATCHDOG_STATE: dict[str, Any] = {
+    "running": False,
+    "cad_connected": False,
+    "last_error": "",
+    "active_document": "",
+    "document_path": "",
+    "poll_interval_sec": 1.0,
+    "last_health_check": "",
+    "last_scanned_blocks": [],
+    "last_fetched_layers": [],
+    "open_documents": [],
+    "open_documents_error": "",
+    "cad_instances": [],
+}
+
+SCAN_STATE: dict[str, Any] = {
+    "running": False,
+    "percent": 0,
+    "phase": "idle",
+    "current": 0,
+    "total": 0,
+    "last_scan": "",
+    "last_scan_blocks_count": 0,
+    "last_scan_defs_count": 0,
+}
+
+DEFS_SCAN_STATE: dict[str, Any] = {
+    "running": False,
+    "percent": 0,
+    "phase": "idle",
+    "current": 0,
+    "total": 0,
+    "last_scan": "",
+    "last_scan_defs_count": 0,
+}
+
+
+def _sync_watchdog_from_snapshot(snap: dict, instances: list | None = None) -> None:
+    """Updates WATCHDOG_STATE from a plugin snapshot."""
+    now_str = datetime.now().strftime("%H:%M:%S")
+    doc_name = str(snap.get("active_document") or snap.get("document") or "")
+    doc_path = str(snap.get("document_path") or "")
+    cad_connected = bool(snap.get("cad_connected"))
+
+    with STATE_LOCK:
+        WATCHDOG_STATE["running"] = True
+        WATCHDOG_STATE["last_error"] = ""
+        WATCHDOG_STATE["active_document"] = doc_name
+        WATCHDOG_STATE["document_path"] = doc_path
+        WATCHDOG_STATE["last_health_check"] = now_str
+        WATCHDOG_STATE["cad_connected"] = cad_connected
+        WATCHDOG_STATE["poll_interval_sec"] = float(snap.get("poll_interval_sec") or 1.0)
+        if instances is not None:
+            WATCHDOG_STATE["cad_instances"] = list(instances)
+
+
+# Initialize singletons eagerly (same as original main_interface.py)
+from cad_backend.logger import CADLogger
+from cad_backend.library_store import LibraryStore
+from cad_backend.bridge_service import BridgeService
+from preview_cache import PreviewCacheManager
+
+cad_logger = CADLogger(log_dir=BASE_DIR)
+library_store = LibraryStore(BASE_DIR)
+preview_cache = PreviewCacheManager(os.path.join(BASE_DIR, "preview_cache"))
+bridge_service = BridgeService(cad_logger)

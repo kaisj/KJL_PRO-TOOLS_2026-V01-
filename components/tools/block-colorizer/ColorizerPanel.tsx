@@ -2,16 +2,7 @@ import React, { useState } from 'react';
 import { Check, Palette, WandSparkles } from 'lucide-react';
 import { CADService } from '../../../bridge';
 import { useToast } from '../../ToastContext';
-import { useColorManager } from '../../shared/ColorManagerContext';
-import RgbColorPicker from '../../shared/RgbColorPicker';
-import { aciHex, aciToRgbTuple, ACI_HEX } from '../../../utils/blockHighlightColors';
-
-type ColorMode = 'aci' | 'rgb';
-
-const ACI_SAMPLES = [1, 2, 3, 4, 5, 6, 7, 8, 9].map((index) => ({
-  index,
-  color: ACI_HEX[index],
-}));
+import CadColorControl from '../../shared/CadColorControl';
 
 interface ColorizerPanelProps {
   activeFile: string;
@@ -20,9 +11,7 @@ interface ColorizerPanelProps {
 }
 
 const ColorizerPanel: React.FC<ColorizerPanelProps> = ({ activeFile, isConnected, targetBlockNames }) => {
-  const [mode, setMode] = useState<ColorMode>('aci');
-  const [aci, setAci] = useState(1);
-  const { rgb, setRgb, openColorPicker } = useColorManager();
+  const [color, setColor] = useState<string>('1');
   const [isApplying, setIsApplying] = useState(false);
   const [lastResult, setLastResult] = useState<{ applied: number; modifiedEntities: number; skippedXrefs: number } | null>(null);
   const { addToast } = useToast();
@@ -33,21 +22,40 @@ const ColorizerPanel: React.FC<ColorizerPanelProps> = ({ activeFile, isConnected
       return;
     }
 
+    // Determine color mode and payload based on color value
+    const isHexColor = /^#[0-9a-f]{6}$/i.test(color);
+    const isAciIndex = /^\d+$/.test(color) && Number(color) >= 1 && Number(color) <= 255;
+    
+    if (!isHexColor && !isAciIndex) {
+      addToast('Couleur invalide. Utilisez un index ACI (1-255) ou une couleur RGB (#RRGGBB).', 'error');
+      return;
+    }
+
     setIsApplying(true);
     setLastResult(null);
     try {
-      const payload = {
-        ...(mode === 'aci'
-          ? { mode, aci }
-          : {
-            mode,
-            red: Number.parseInt(rgb.slice(1, 3), 16),
-            green: Number.parseInt(rgb.slice(3, 5), 16),
-            blue: Number.parseInt(rgb.slice(5, 7), 16),
-          }),
-        expectedDocument: activeFile,
-        ...(targetBlockNames ? { names: targetBlockNames } : {}),
-      };
+      let payload: any;
+      
+      if (isHexColor) {
+        // RGB mode
+        payload = {
+          mode: 'rgb',
+          red: Number.parseInt(color.slice(1, 3), 16),
+          green: Number.parseInt(color.slice(3, 5), 16),
+          blue: Number.parseInt(color.slice(5, 7), 16),
+          expectedDocument: activeFile,
+          ...(targetBlockNames ? { names: targetBlockNames } : {}),
+        };
+      } else {
+        // ACI mode
+        payload = {
+          mode: 'aci',
+          aci: Number(color),
+          expectedDocument: activeFile,
+          ...(targetBlockNames ? { names: targetBlockNames } : {}),
+        };
+      }
+
       const result = await CADService.colorizeSelectedBlocks(payload);
       if (result?.success !== true || typeof result.applied !== 'number' || typeof result.modifiedEntities !== 'number') {
         throw new Error(result?.error || 'Le bridge n’a pas confirmé la coloration.');
@@ -84,90 +92,19 @@ const ColorizerPanel: React.FC<ColorizerPanelProps> = ({ activeFile, isConnected
           </div>
         </div>
 
-        <div className="mb-5 inline-flex rounded-xl border border-slate-200 bg-slate-50 p-1 dark:border-slate-700 dark:bg-slate-950">
-          {(['aci', 'rgb'] as const).map((value) => (
-            <button
-              key={value}
-              type="button"
-              onClick={() => setMode(value)}
-              className={`rounded-lg px-4 py-2 text-xs font-bold uppercase tracking-wide transition-colors ${
-                mode === value
-                  ? 'bg-emerald-500 text-white shadow-sm dark:text-slate-950'
-                  : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-              }`}
-            >
-              {value === 'aci' ? 'Palette ACI' : 'Couleur RGB'}
-            </button>
-          ))}
-        </div>
-
-        {mode === 'aci' ? (
-          <div className="space-y-5">
-            <div className="flex flex-wrap gap-2">
-              {ACI_SAMPLES.map((sample) => (
-                <button
-                  key={sample.index}
-                  type="button"
-                  title={`ACI ${sample.index}`}
-                  aria-label={`Choisir la couleur ACI ${sample.index}`}
-                  onClick={() => setAci(sample.index)}
-                  className={`h-10 w-10 rounded-lg border-2 transition-transform hover:scale-105 ${
-                    aci === sample.index ? 'border-emerald-500 ring-2 ring-emerald-500/30' : 'border-slate-200 dark:border-slate-700'
-                  }`}
-                  style={{ backgroundColor: sample.color }}
-                />
-              ))}
-            </div>
-            <label className="block max-w-sm text-xs font-semibold text-slate-600 dark:text-slate-300">
-              Index ACI (1–255) · cliquer sur la couleur pour ouvrir la palette
-              <div className="mt-2 flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() =>
-                    openColorPicker({
-                      value: String(aci),
-                      title: 'Choisir une couleur ACI ou RGB',
-                      allowByLayerByBlock: false,
-                      onSelect: (nextColor) => {
-                        if (/^#[0-9a-f]{6}$/i.test(nextColor)) {
-                          setRgb(nextColor.toLowerCase());
-                          setMode('rgb');
-                        } else {
-                          const parsed = Number.parseInt(nextColor, 10);
-                          if (!Number.isNaN(parsed) && parsed >= 1 && parsed <= 255) {
-                            setAci(parsed);
-                            setMode('aci');
-                          }
-                        }
-                      },
-                    })
-                  }
-                  title={`ACI ${aci} · RGB ${aciToRgbTuple(aci).join(', ')} — cliquer pour ouvrir la palette complète`}
-                  aria-label="Ouvrir la palette complète des couleurs"
-                  className="h-9 w-9 shrink-0 rounded-lg border-2 border-slate-300 dark:border-slate-700 hover:border-emerald-500 hover:scale-105 transition-all shadow-inner cursor-pointer"
-                  style={{ backgroundColor: aciHex(aci) }}
-                />
-                <input
-                  type="number"
-                  min={1}
-                  max={255}
-                  value={aci}
-                  onChange={(event) => setAci(Number(event.target.value))}
-                  className="w-24 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-emerald-500 dark:border-slate-700 dark:bg-slate-950 dark:text-white"
-                />
-                <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
-                  ACI {aci} · ({aciToRgbTuple(aci).join(', ')})
-                </span>
-              </div>
-            </label>
-          </div>
-        ) : (
-          <RgbColorPicker
-            color={rgb}
-            onChange={setRgb}
-            onError={(message) => addToast(message, 'error')}
+        <div className="mb-5">
+          <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-2">
+            Couleur des blocs
+          </label>
+          <CadColorControl
+            value={color}
+            onChange={setColor}
+            variant="full"
+            allowByLayerByBlock={false}
+            allowRgb={true}
+            title="Choisir une couleur ACI ou RGB pour les blocs"
           />
-        )}
+        </div>
 
         <div className="mt-7 flex flex-wrap items-center gap-4">
           <button
@@ -177,7 +114,7 @@ const ColorizerPanel: React.FC<ColorizerPanelProps> = ({ activeFile, isConnected
               isApplying
               || !isConnected
               || (targetBlockNames !== undefined && targetBlockNames.length === 0)
-              || (mode === 'aci' && (aci < 1 || aci > 255))
+              || (!/^#[0-9a-f]{6}$/i.test(color) && (!/^\d+$/.test(color) || Number(color) < 1 || Number(color) > 255))
             }
             className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-bold text-white shadow-md shadow-emerald-500/20 transition hover:bg-emerald-600 disabled:cursor-not-allowed disabled:opacity-50 dark:text-slate-950"
           >
