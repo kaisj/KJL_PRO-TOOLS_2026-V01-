@@ -1,0 +1,557 @@
+import { CADService } from '../../../../../bridge';
+import { matchesWildcard } from '../../../../../utils/wildcardMatch';
+import type {
+  WorkflowEntitySnapshot,
+  WorkflowNode,
+  WorkflowNodeType,
+  WorkflowPayload,
+} from '../../workflowTypes';
+import { PayloadUtils, SimulationDataFactory } from '../PayloadHelpers';
+import type { INodeHandler, NodeExecutionResult, RunWorkflowCallbacks } from '../types';
+
+export class ActionAutomationNodeHandler implements INodeHandler {
+  public readonly supportedTypes: readonly WorkflowNodeType[] = [
+    'action_cad_command',
+    'action_cad_script',
+    'action_distribute_polyline',
+    'action_sync_takeoff_mleaders',
+    'action_edit_attributes',
+  ];
+
+  public async execute(
+    node: WorkflowNode,
+    input: WorkflowPayload,
+    callbacks: RunWorkflowCallbacks
+  ): Promise<NodeExecutionResult> {
+    const cfg = node.config || {};
+    switch (node.type) {
+      case 'action_cad_command':
+        return this.executeCadCommand(cfg, input, callbacks);
+      case 'action_cad_script':
+        return this.executeCadScript(cfg, input, callbacks);
+      case 'action_distribute_polyline':
+        return this.executeDistributePolyline(cfg, input, callbacks);
+      case 'action_sync_takeoff_mleaders':
+        return this.executeSyncTakeoffMLeaders(cfg, input, callbacks);
+      case 'action_edit_attributes':
+        return this.executeEditAttributes(cfg, input, callbacks);
+      default:
+        throw new Error(`Action automation non gérée : ${node.type}`);
+    }
+  }
+
+  private async executeCadCommand(
+    cfg: Record<string, any>,
+    input: WorkflowPayload,
+    callbacks: RunWorkflowCallbacks
+  ): Promise<NodeExecutionResult> {
+    const rawCommand = String(cfg.command || '').trim();
+    const command = PayloadUtils.interpolateVars(rawCommand, input, callbacks.activeFile);
+    if (!command) {
+      throw new Error('Précisez le nom de la commande AutoCAD à exécuter.');
+    }
+
+    const rawArgs = String(cfg.argsText ?? '').split(/\r?\n/);
+    const args = rawArgs
+      .flatMap((line) => {
+        const interpolated = PayloadUtils.interpolateVars(line, input, callbacks.activeFile);
+        if (interpolated.includes(';') && !interpolated.includes('<') && !interpolated.includes('{{')) {
+          return interpolated.split(';').map((part) => part.trim());
+        }
+        return [interpolated];
+      })
+      .map((line) => {
+        const trimmed = line.trim();
+        if (trimmed === '' || trimmed.toUpperCase() === '<ENTER>' || trimmed.toUpperCase() === '<VIDE>') {
+          return '';
+        }
+        if (trimmed.toUpperCase() === '<SELECTION>') return '__KJL_SELECTION__';
+        return line;
+      })
+      .filter(
+        (line, idx, arr) =>
+          !(line === '__KJL_SELECTION__') &&
+          (line.length > 0 || (arr.length > 1 && idx < arr.length - 1))
+      );
+
+    const selectionMode: 'pickfirst' | 'none' = cfg.selectionMode === 'none' ? 'none' : 'pickfirst';
+    const outputCaptureMode = (
+      ['created', 'modified', 'merged', 'upstream'].includes(String(cfg.outputCaptureMode))
+        ? String(cfg.outputCaptureMode)
+        : 'created'
+    ) as 'created' | 'modified' | 'merged' | 'upstream';
+
+    if (callbacks.dryRun) {
+      const previewCmd = [command, ...args.map((a) => (a === '' ? '<ENTER>' : a))].join(' ');
+      if (outputCaptureMode === 'upstream') {
+        return {
+          output: input,
+          branchTaken: 'out',
+          message: `[Simulation] Exécuterait « ${previewCmd} » (PickFirst: ${selectionMode === 'pickfirst' ? input.handles.length : 0} obj · Capture: upstream).`,
+          processedCount: input.count,
+        };
+      }
+      const simCaptured: WorkflowEntitySnapshot[] =
+        outputCaptureMode === 'created'
+          ? (
+              input.entities.length > 0
+                ? input.entities
+                : SimulationDataFactory.buildEntities(
+                    { maxResults: 3 },
+                    callbacks.simulationContext,
+                    'SIM_CMD'
+                  )
+            ).map((e, idx) => ({
+              ...e,
+              handle: `SIM_NEW_${201 + idx}`,
+              entityType: /EXPLODE/i.test(command) ? 'Polyline' : e.entityType || 'Line',
+              blockName: /EXPLODE/i.test(command) ? null : e.blockName,
+            }))
+          : input.entities.length > 0
+            ? input.entities
+            : SimulationDataFactory.buildEntities(
+                { maxResults: 3 },
+                callbacks.simulationContext,
+                'SIM_CMD'
+              );
+      const simHandles = simCaptured.map((e) => e.handle);
+      const simBlockNames = Array.from(
+        new Set(simCaptured.map((e) => e.blockName).filter((b): b is string => Boolean(b)))
+      );
+      return {
+        output: {
+          ...PayloadUtils.empty(),
+          handles: simHandles,
+          entities: simCaptured,
+          blockNames: simBlockNames,
+          summaryRows: simCaptured,
+          count: simCaptured.length,
+          meta: { ...input.meta, simulated: true, lastCommand: command },
+        },
+        branchTaken: 'out',
+        message: `[Simulation] Exécuterait « ${previewCmd} » (PickFirst: ${selectionMode === 'pickfirst' ? input.handles.length : 0} obj · ${simCaptured.length} entité(s) simulée(s) en sortie).`,
+        processedCount: simCaptured.length,
+      };
+    }
+
+    const res = await CADService.executeCadCommand({
+      command,
+      args,
+      handles: selectionMode === 'pickfirst' ? input.handles : [],
+      selectionMode,
+      suppressDialogs: cfg.suppressDialogs !== false,
+      bringToFront: Boolean(cfg.bringToFront),
+      outputCaptureMode,
+      maxCaptured: Number(cfg.maxCaptured || 1000),
+    });
+
+    if (!res?.success) {
+      throw new Error(res?.error || `Échec de la commande ${command}.`);
+    }
+
+    if (outputCaptureMode === 'upstream') {
+      return {
+        output: input,
+        branchTaken: 'out',
+        message: `Commande ${command} exécutée (${res.createdCount ?? 0} créé(s), ${res.modifiedCount ?? 0} modifié(s)). Flux amont conservé.`,
+        processedCount: input.count,
+      };
+    }
+
+    const capturedEntities = PayloadUtils.mapApiItemsToSnapshots(res.items);
+    const handles = capturedEntities.map((e) => e.handle);
+    const blockNames = Array.from(
+      new Set(capturedEntities.map((e) => e.blockName).filter((b): b is string => Boolean(b)))
+    );
+
+    return {
+      output: {
+        ...PayloadUtils.empty(),
+        handles,
+        entities: capturedEntities,
+        blockNames,
+        summaryRows: capturedEntities,
+        count: capturedEntities.length,
+        meta: {
+          ...input.meta,
+          lastCommand: command,
+          createdCount: res.createdCount ?? 0,
+          modifiedCount: res.modifiedCount ?? 0,
+        },
+      },
+      branchTaken: 'out',
+      message: `Commande ${command} exécutée : ${capturedEntities.length} entité(s) transmise(s) (créés: ${res.createdCount ?? 0}, modifiés: ${res.modifiedCount ?? 0}).`,
+      processedCount: capturedEntities.length,
+    };
+  }
+
+  private async executeCadScript(
+    cfg: Record<string, any>,
+    input: WorkflowPayload,
+    callbacks: RunWorkflowCallbacks
+  ): Promise<NodeExecutionResult> {
+    const scriptLines = String(cfg.scriptText ?? '')
+      .split(/\r?\n/)
+      .map((line) => PayloadUtils.interpolateVars(line.trim(), input, callbacks.activeFile))
+      .filter(Boolean);
+
+    if (scriptLines.length === 0) {
+      throw new Error('Le script / macro AutoCAD est vide.');
+    }
+
+    const selectionMode: 'pickfirst' | 'none' = cfg.selectionMode === 'none' ? 'none' : 'pickfirst';
+    const outputCaptureMode = (
+      ['created', 'modified', 'merged', 'upstream'].includes(String(cfg.outputCaptureMode))
+        ? String(cfg.outputCaptureMode)
+        : 'merged'
+    ) as 'created' | 'modified' | 'merged' | 'upstream';
+
+    if (callbacks.dryRun) {
+      if (outputCaptureMode === 'upstream') {
+        return {
+          output: input,
+          branchTaken: 'out',
+          message: `[Simulation] Exécuterait ${scriptLines.length} ligne(s) : ${scriptLines.slice(0, 3).join(' | ')}`,
+          processedCount: scriptLines.length,
+        };
+      }
+      const simCaptured =
+        input.entities.length > 0
+          ? input.entities
+          : SimulationDataFactory.buildEntities(
+              { maxResults: 3 },
+              callbacks.simulationContext,
+              'SIM_SCR'
+            );
+      return {
+        output: {
+          ...PayloadUtils.empty(),
+          handles: simCaptured.map((e) => e.handle),
+          entities: simCaptured,
+          blockNames: Array.from(
+            new Set(simCaptured.map((e) => e.blockName).filter((b): b is string => Boolean(b)))
+          ),
+          summaryRows: simCaptured,
+          count: simCaptured.length,
+          meta: { ...input.meta, simulated: true, scriptLinesCount: scriptLines.length },
+        },
+        branchTaken: 'out',
+        message: `[Simulation] Exécuterait ${scriptLines.length} ligne(s) : ${scriptLines.slice(0, 3).join(' | ')} (${simCaptured.length} entité(s) en sortie).`,
+        processedCount: simCaptured.length,
+      };
+    }
+
+    const res = await CADService.executeCadCommand({
+      scriptLines,
+      handles: selectionMode === 'pickfirst' ? input.handles : [],
+      selectionMode,
+      suppressDialogs: cfg.suppressDialogs !== false,
+      bringToFront: Boolean(cfg.bringToFront),
+      outputCaptureMode,
+    });
+
+    if (!res?.success) {
+      throw new Error(res?.error || 'Échec de la macro AutoCAD.');
+    }
+
+    if (outputCaptureMode === 'upstream') {
+      return {
+        output: input,
+        branchTaken: 'out',
+        message: `Script (${scriptLines.length} ligne(s)) exécuté dans AutoCAD.`,
+        processedCount: scriptLines.length,
+      };
+    }
+
+    const capturedEntities = PayloadUtils.mapApiItemsToSnapshots(res.items);
+    const handles = capturedEntities.map((e) => e.handle);
+    const blockNames = Array.from(
+      new Set(capturedEntities.map((e) => e.blockName).filter((b): b is string => Boolean(b)))
+    );
+
+    return {
+      output: {
+        ...PayloadUtils.empty(),
+        handles,
+        entities: capturedEntities,
+        blockNames,
+        summaryRows: capturedEntities,
+        count: capturedEntities.length,
+        meta: { ...input.meta, scriptLinesCount: scriptLines.length },
+      },
+      branchTaken: 'out',
+      message: `Macro (${scriptLines.length} ligne(s)) exécutée : ${capturedEntities.length} entité(s) capturée(s).`,
+      processedCount: capturedEntities.length,
+    };
+  }
+
+  private async executeDistributePolyline(
+    cfg: Record<string, any>,
+    input: WorkflowPayload,
+    callbacks: RunWorkflowCallbacks
+  ): Promise<NodeExecutionResult> {
+    const explicitHandle = String(cfg.polylineHandle || '').trim();
+    const upstreamCurve = input.entities.find((e) =>
+      /poly|line|arc|spline/i.test(e.entityType || '')
+    )?.handle;
+    const polylineHandle = explicitHandle || upstreamCurve || input.handles[0] || '';
+    const blockName = String(cfg.blockName || 'PT').trim() || 'PT';
+    const layer = PayloadUtils.interpolateVars(
+      String(cfg.layer || 'KJL_CALEPINAGE'),
+      input,
+      callbacks.activeFile
+    );
+
+    if (callbacks.dryRun) {
+      const simCount = cfg.mode === 'equal_division' ? Math.max(1, Number(cfg.count || 5)) : 5;
+      const simEntities: WorkflowEntitySnapshot[] = Array.from(
+        { length: Math.min(simCount, 10) },
+        (_, idx) => ({
+          handle: `SIM_DIST_${301 + idx}`,
+          entityType: 'BlockReference',
+          layer,
+          blockName,
+        })
+      );
+      return {
+        output: {
+          ...PayloadUtils.empty(),
+          handles: simEntities.map((e) => e.handle),
+          entities: simEntities,
+          blockNames: [blockName],
+          summaryRows: simEntities,
+          count: simEntities.length,
+          meta: { ...input.meta, simulated: true, polylineHandle: polylineHandle || 'SIM_POLY' },
+        },
+        branchTaken: 'out',
+        message: `[Simulation] Répartirait ${simEntities.length} bloc(s) « ${blockName} » sur ${polylineHandle || '(polyligne amont)'} (calque ${layer}).`,
+        processedCount: simEntities.length,
+      };
+    }
+
+    if (!polylineHandle) {
+      throw new Error(
+        'Aucune polyligne source disponible (fournissez un handle ou reliez une requête polyligne).'
+      );
+    }
+
+    const res = await CADService.distributeBlocksOnPolyline({
+      polylineHandle,
+      mode:
+        cfg.mode === 'equal_division' || cfg.mode === 'segment_midpoints'
+          ? cfg.mode
+          : 'fixed_step',
+      step: Number(cfg.step || 5),
+      count: Number(cfg.count || 10),
+      blockName,
+      scale: Number(cfg.scale || 1),
+      layer,
+      alignTangent: cfg.alignTangent !== false,
+      includeStart: cfg.includeStart !== false,
+      includeEnd: cfg.includeEnd !== false,
+      autoCreateBlock: cfg.autoCreateBlock !== false,
+      autoNumber: cfg.autoNumber !== false,
+      attrTag: String(cfg.attrTag || 'NUM'),
+      startNumber: Number(cfg.startNumber ?? 1),
+      padding: Number(cfg.padding ?? 2),
+      numberPrefix: String(cfg.numberPrefix || ''),
+    });
+
+    if (!res?.success) {
+      throw new Error(res?.error || 'Échec du calepinage sur polyligne.');
+    }
+
+    const createdHandles: string[] = Array.isArray(res?.handles) ? res.handles : [];
+    const createdEntities: WorkflowEntitySnapshot[] = createdHandles.map((h) => ({
+      handle: String(h),
+      entityType: 'BlockReference',
+      layer,
+      blockName,
+    }));
+
+    return {
+      output: {
+        ...PayloadUtils.empty(),
+        handles: createdHandles,
+        entities: createdEntities,
+        blockNames: [blockName],
+        summaryRows: createdEntities,
+        count: createdHandles.length,
+        meta: { ...input.meta, polylineHandle },
+      },
+      branchTaken: 'out',
+      message: `${createdHandles.length} bloc(s) « ${blockName} » implanté(s) sur ${polylineHandle}.`,
+      processedCount: createdHandles.length,
+    };
+  }
+
+  private async executeSyncTakeoffMLeaders(
+    cfg: Record<string, any>,
+    input: WorkflowPayload,
+    callbacks: RunWorkflowCallbacks
+  ): Promise<NodeExecutionResult> {
+    const unitScale = Number(cfg.unitScale || 1.0);
+    const layerFilter = PayloadUtils.interpolateVars(
+      String(cfg.layerName || '').trim(),
+      input,
+      callbacks.activeFile
+    );
+    const syncMLeaders = cfg.syncMLeaders !== false;
+
+    const formatRows = (rows: Array<Record<string, any>>) =>
+      rows.map((r) => {
+        const name = String(r.layer || r.name || '0');
+        const totalLen = Number(r.totalLength ?? r.length ?? 0);
+        const totalArea = Number(r.totalArea ?? r.area ?? 0);
+        const objCount = Number(r.entityCount ?? r.count ?? 0);
+        const metricLabel =
+          totalLen > 0 && totalArea > 0
+            ? `L=${totalLen.toFixed(2)} | S=${totalArea.toFixed(2)}`
+            : totalLen > 0
+              ? `L=${totalLen.toFixed(2)}`
+              : totalArea > 0
+                ? `S=${totalArea.toFixed(2)}`
+                : `${objCount} obj.`;
+        return {
+          ...r,
+          name,
+          count: metricLabel,
+          type: `${objCount} entité(s)`,
+        };
+      });
+
+    if (callbacks.dryRun) {
+      const simRaw: Array<Record<string, any>> = SimulationDataFactory.buildLayers(
+        callbacks.simulationContext
+      ).map((r) => ({
+        ...r,
+        totalLength: Number((Number(r.totalLength || 0) * unitScale).toFixed(2)),
+        totalArea: Number((Number(r.totalArea || 0) * unitScale * unitScale).toFixed(2)),
+      }));
+      const simFiltered = layerFilter
+        ? simRaw.filter((r) =>
+            matchesWildcard(String(r.layer || r.name || ''), layerFilter, {
+              multiPattern: true,
+              allowOrKeyword: true,
+            })
+          )
+        : simRaw;
+      const simTableRows = formatRows(simFiltered);
+      return {
+        output: {
+          ...input,
+          layers: simFiltered,
+          summaryRows: simTableRows,
+          count: simFiltered.length,
+        },
+        branchTaken: 'out',
+        message: `[Simulation] Calculerait le métré sur ${simFiltered.length} calque(s) (échelle ×${unitScale})${syncMLeaders ? ' + synchronisation MLeaders' : ''}.`,
+        processedCount: simFiltered.length,
+      };
+    }
+
+    const takeoffRes = await CADService.getLayerTakeoff(unitScale);
+    const rawLayers: Array<Record<string, any>> = Array.isArray(takeoffRes)
+      ? takeoffRes
+      : Array.isArray(takeoffRes?.layers)
+        ? takeoffRes.layers
+        : [];
+
+    const filteredRows = layerFilter
+      ? rawLayers.filter((r) =>
+          matchesWildcard(String(r.layer || r.name || ''), layerFilter, {
+            multiPattern: true,
+            allowOrKeyword: true,
+          })
+        )
+      : rawLayers;
+
+    let syncedCount = 0;
+    if (syncMLeaders) {
+      try {
+        const syncRes = await CADService.syncTakeoffMLeaders(layerFilter || undefined, unitScale);
+        syncedCount = Number(syncRes?.updatedCount ?? syncRes?.updated ?? syncRes?.synced ?? 0);
+      } catch {
+        // MLeader sync is optional
+      }
+    }
+
+    const tableRows = formatRows(filteredRows);
+    return {
+      output: {
+        ...input,
+        layers: filteredRows,
+        summaryRows: tableRows,
+        count: filteredRows.length,
+      },
+      branchTaken: 'out',
+      message: `Métré calculé sur ${filteredRows.length} calque(s)${syncMLeaders ? ` · ${syncedCount} repère(s) MLeader mis à jour` : ''}.`,
+      processedCount: filteredRows.length,
+    };
+  }
+
+  private async executeEditAttributes(
+    cfg: Record<string, any>,
+    input: WorkflowPayload,
+    callbacks: RunWorkflowCallbacks
+  ): Promise<NodeExecutionResult> {
+    const mode: 'set' | 'renumber' | 'prefix_suffix' =
+      cfg.mode === 'set' || cfg.mode === 'prefix_suffix' ? cfg.mode : 'renumber';
+    const attributeTag = String(cfg.attributeTag || '').trim();
+    const targetHandles =
+      input.entities.length > 0
+        ? input.entities
+            .filter((e) => !e.entityType || /block/i.test(e.entityType) || Boolean(e.blockName))
+            .map((e) => e.handle)
+        : input.handles;
+
+    if (callbacks.dryRun) {
+      return {
+        output: input,
+        branchTaken: 'out',
+        message: `[Simulation] Éditerait les attributs (${mode}${attributeTag ? `, tag ${attributeTag}` : ''}) sur ${targetHandles.length} bloc(s).`,
+        processedCount: targetHandles.length,
+      };
+    }
+
+    if (targetHandles.length === 0) {
+      return {
+        output: input,
+        branchTaken: 'out',
+        message: 'Aucun bloc transmis pour la modification d’attributs.',
+        processedCount: 0,
+      };
+    }
+
+    const res = await CADService.batchEditAttributes({
+      handles: targetHandles,
+      attributeTag: attributeTag || undefined,
+      mode,
+      value: PayloadUtils.interpolateVars(String(cfg.value || ''), input, callbacks.activeFile),
+      prefix: PayloadUtils.interpolateVars(String(cfg.prefix || ''), input, callbacks.activeFile),
+      suffix: PayloadUtils.interpolateVars(String(cfg.suffix || ''), input, callbacks.activeFile),
+      startNumber: Number(cfg.startNumber ?? 1),
+      step: Number(cfg.step ?? 1) || 1,
+      padDigits: Number(cfg.padDigits ?? 2),
+      sortMode:
+        cfg.sortMode === 'none' || cfg.sortMode === 'top_bottom' ? cfg.sortMode : 'left_right',
+    });
+
+    if (!res?.success) {
+      throw new Error(res?.error || 'Échec de modification des attributs.');
+    }
+
+    const updatedEntities = PayloadUtils.mapApiItemsToSnapshots(res.items);
+    return {
+      output: {
+        ...input,
+        entities: updatedEntities.length > 0 ? updatedEntities : input.entities,
+        summaryRows: updatedEntities.length > 0 ? updatedEntities : input.summaryRows,
+        count: Number(res.updatedAttributes ?? updatedEntities.length),
+      },
+      branchTaken: 'out',
+      message: `${res.updatedBlocks ?? 0} bloc(s) · ${res.updatedAttributes ?? 0} attribut(s) mis à jour.`,
+      processedCount: Number(res.updatedAttributes ?? 0),
+    };
+  }
+}

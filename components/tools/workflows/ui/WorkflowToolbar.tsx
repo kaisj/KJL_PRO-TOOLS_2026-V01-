@@ -1,0 +1,428 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ChevronDown,
+  Copy,
+  CopyPlus,
+  Download,
+  FilePlus2,
+  FolderOpen,
+  GitBranch,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Play,
+  Plus,
+  Save,
+  Search,
+  Square,
+  Star,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import { WorkflowHelpButton } from '../WorkflowHelpSystem';
+import { WORKFLOW_TEMPLATES } from '../workflowTemplates';
+import type { WorkflowDefinition } from '../workflowTypes';
+
+interface WorkflowToolbarProps {
+  workflow: WorkflowDefinition;
+  savedWorkflows: WorkflowDefinition[];
+  activeFile: string;
+  showPalette: boolean;
+  dryRun: boolean;
+  isRunning: boolean;
+  inspectHelpActive: boolean;
+  tourActive: boolean;
+  onTogglePalette: () => void;
+  onRenameWorkflow: (name: string) => void;
+  onLoadWorkflow: (def: WorkflowDefinition) => void;
+  onNewBlankWorkflow: () => void;
+  onInsertIntoCanvas: (def: WorkflowDefinition) => void;
+  onTogglePinSaved: (id: string) => void;
+  onDeleteSaved: (id: string) => void;
+  onSaveCurrent: () => void;
+  onOpenSaveAs: (source: WorkflowDefinition, appendCopySuffix: boolean) => void;
+  onImportJson: (ev: React.ChangeEvent<HTMLInputElement>) => void;
+  onExportJson: () => void;
+  onSetDryRun: (dryRun: boolean) => void;
+  onRunPipeline: () => void;
+  onStopPipeline: () => void;
+  onToggleInspectHelp: () => void;
+  onStartTour: () => void;
+}
+
+export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
+  workflow,
+  savedWorkflows,
+  activeFile,
+  showPalette,
+  dryRun,
+  isRunning,
+  inspectHelpActive,
+  tourActive,
+  onTogglePalette,
+  onRenameWorkflow,
+  onLoadWorkflow,
+  onNewBlankWorkflow,
+  onInsertIntoCanvas,
+  onTogglePinSaved,
+  onDeleteSaved,
+  onSaveCurrent,
+  onOpenSaveAs,
+  onImportJson,
+  onExportJson,
+  onSetDryRun,
+  onRunPipeline,
+  onStopPipeline,
+  onToggleInspectHelp,
+  onStartTour,
+}) => {
+  const [showTemplateMenu, setShowTemplateMenu] = useState(false);
+  const [menuSearch, setMenuSearch] = useState('');
+  const templateMenuRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const onOutside = (e: MouseEvent) => {
+      if (templateMenuRef.current && !templateMenuRef.current.contains(e.target as Node)) {
+        setShowTemplateMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', onOutside);
+    return () => document.removeEventListener('mousedown', onOutside);
+  }, []);
+
+  const query = menuSearch.trim().toLowerCase();
+
+  return (
+    <header className="shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+      <div className="flex items-center gap-2.5 min-w-0">
+        <button
+          type="button"
+          onClick={onTogglePalette}
+          title={showPalette ? 'Masquer la palette' : 'Afficher la palette'}
+          className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+        >
+          {showPalette ? <PanelLeftClose size={15} /> : <PanelLeftOpen size={15} />}
+        </button>
+
+        <div className="flex items-center gap-2 min-w-0">
+          <GitBranch size={17} className="text-emerald-500 shrink-0" />
+          <input
+            value={workflow.name}
+            onChange={(e) => onRenameWorkflow(e.target.value)}
+            className="bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-800 focus:border-emerald-500 focus:bg-slate-50 dark:focus:bg-slate-950 rounded-lg px-2 py-1 text-sm font-semibold text-slate-900 dark:text-white focus:outline-none min-w-[180px] max-w-[280px]"
+          />
+        </div>
+
+        <span className="hidden xl:inline text-xs font-mono tabular-nums text-slate-400 dark:text-slate-500 whitespace-nowrap">
+          {workflow.nodes.length} étapes · {workflow.edges.length} liens
+          {activeFile ? ` · ${activeFile}` : ''}
+        </span>
+      </div>
+
+      {/* Right Toolbar Actions */}
+      <div className="flex items-center gap-2 flex-wrap">
+        {/* Templates & Saved Dropdown */}
+        <div ref={templateMenuRef} data-wf-help="templates" className="relative">
+          <button
+            type="button"
+            onClick={() => setShowTemplateMenu((p) => !p)}
+            className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 hover:border-emerald-500 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap transition-colors"
+          >
+            <FolderOpen size={14} className="text-emerald-500" />
+            Modèles & Pipelines
+            <ChevronDown size={13} />
+          </button>
+
+          {showTemplateMenu && (
+            <div className="absolute left-0 mt-1.5 w-96 max-w-[calc(100vw-2rem)] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-2xl z-50 overflow-hidden">
+              <div className="p-2.5 bg-slate-50 dark:bg-slate-950 border-b border-slate-100 dark:border-slate-800 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    Bibliothèque & Modèles réutilisables
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onNewBlankWorkflow();
+                      setShowTemplateMenu(false);
+                    }}
+                    className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline flex items-center gap-1"
+                  >
+                    <FilePlus2 size={12} />
+                    Nouveau vierge
+                  </button>
+                </div>
+                <div className="relative">
+                  <Search
+                    size={12}
+                    className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400"
+                  />
+                  <input
+                    value={menuSearch}
+                    onChange={(e) => setMenuSearch(e.target.value)}
+                    placeholder="Filtrer par nom ou catégorie..."
+                    className="w-full pl-7 pr-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-800 dark:text-slate-200 focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+              </div>
+
+              {savedWorkflows.length > 0 && (
+                <>
+                  <div className="px-3 py-1.5 bg-slate-50/70 dark:bg-slate-950/70 border-b border-slate-100 dark:border-slate-800">
+                    <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                      Mes pipelines enregistrés ({savedWorkflows.length})
+                    </span>
+                  </div>
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-52 overflow-y-auto">
+                    {[...savedWorkflows]
+                      .sort((a, b) => Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned)))
+                      .filter((sw) => {
+                        if (!query) return true;
+                        return (
+                          sw.name.toLowerCase().includes(query) ||
+                          (sw.category || '').toLowerCase().includes(query) ||
+                          (sw.description || '').toLowerCase().includes(query)
+                        );
+                      })
+                      .map((sw) => (
+                        <div
+                          key={sw.id}
+                          className="px-3 py-2 flex items-center justify-between gap-2 hover:bg-slate-50 dark:hover:bg-slate-800/60"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onLoadWorkflow(sw);
+                              setShowTemplateMenu(false);
+                            }}
+                            className="flex-1 min-w-0 text-left"
+                          >
+                            <div className="flex items-center gap-1.5">
+                              {sw.isPinned && (
+                                <Star size={11} className="text-amber-500 fill-amber-500 shrink-0" />
+                              )}
+                              <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                                {sw.name}
+                              </p>
+                            </div>
+                            <p className="text-[10.5px] font-mono text-slate-400 truncate">
+                              {sw.category || 'Personnalisé'} · {sw.nodes.length} étapes
+                            </p>
+                          </button>
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => onTogglePinSaved(sw.id)}
+                              title={sw.isPinned ? 'Retirer des favoris' : 'Épingler en favori'}
+                              className={`p-1 rounded transition-colors ${
+                                sw.isPinned
+                                  ? 'text-amber-500 hover:bg-amber-500/10'
+                                  : 'text-slate-400 hover:text-amber-500'
+                              }`}
+                            >
+                              <Star size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onInsertIntoCanvas(sw);
+                                setShowTemplateMenu(false);
+                              }}
+                              title="Réutiliser : insérer dans le graphe courant"
+                              className="p-1 rounded text-slate-400 hover:text-emerald-500"
+                            >
+                              <Plus size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onOpenSaveAs(sw, true);
+                                setShowTemplateMenu(false);
+                              }}
+                              title="Dupliquer / Sauvegarder sous…"
+                              className="p-1 rounded text-slate-400 hover:text-sky-500"
+                            >
+                              <Copy size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteSaved(sw.id)}
+                              title="Supprimer"
+                              className="p-1 rounded text-slate-400 hover:text-red-500"
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                </>
+              )}
+
+              <div className="px-3 py-1.5 bg-slate-50/70 dark:bg-slate-950/70 border-y border-slate-100 dark:border-slate-800">
+                <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                  Modèles prêts à l’emploi ({WORKFLOW_TEMPLATES.length})
+                </span>
+              </div>
+              <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-56 overflow-y-auto">
+                {WORKFLOW_TEMPLATES.filter((tpl) => {
+                  if (!query) return true;
+                  return (
+                    tpl.name.toLowerCase().includes(query) ||
+                    (tpl.category || '').toLowerCase().includes(query) ||
+                    (tpl.description || '').toLowerCase().includes(query)
+                  );
+                }).map((tpl) => (
+                  <div
+                    key={tpl.id}
+                    className="px-3 py-2 flex items-start justify-between gap-2 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onLoadWorkflow(tpl);
+                        setShowTemplateMenu(false);
+                      }}
+                      className="flex-1 min-w-0 text-left"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">
+                          {tpl.name}
+                        </span>
+                        <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                          {tpl.nodes.length} nœuds
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">
+                        {tpl.description}
+                      </p>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onInsertIntoCanvas(tpl);
+                        setShowTemplateMenu(false);
+                      }}
+                      title="Insérer ce modèle dans le graphe courant"
+                      className="p-1 mt-0.5 rounded text-slate-400 hover:text-emerald-500 shrink-0"
+                    >
+                      <Plus size={12} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div data-wf-help="save-share" className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={onSaveCurrent}
+            title="Enregistrer le pipeline actif"
+            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-emerald-500 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap transition-colors"
+          >
+            <Save size={13} />
+            Sauvegarder
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onOpenSaveAs(workflow, true)}
+            title="Sauvegarder sous un nouveau nom pour réutiliser plus tard"
+            className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-sky-500 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap transition-colors"
+          >
+            <CopyPlus size={13} className="text-sky-500" />
+            Sauvegarder sous…
+          </button>
+
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            title="Importer un fichier .kjlflow.json"
+            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-emerald-500 text-slate-600 dark:text-slate-300 transition-colors"
+          >
+            <Upload size={14} />
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".json,.kjlflow.json"
+            onChange={onImportJson}
+            className="hidden"
+          />
+
+          <button
+            type="button"
+            onClick={onExportJson}
+            title="Exporter en JSON (.kjlflow.json)"
+            className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-emerald-500 text-slate-600 dark:text-slate-300 transition-colors"
+          >
+            <Download size={14} />
+          </button>
+        </div>
+
+        {/* Dry-Run vs Real Mode Segmented Switch */}
+        <div
+          data-wf-help="exec-mode"
+          className="flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+        >
+          <button
+            type="button"
+            onClick={() => onSetDryRun(true)}
+            className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
+              dryRun
+                ? 'bg-white dark:bg-slate-800 text-amber-600 dark:text-amber-400 shadow-sm'
+                : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            Simulation
+          </button>
+          <button
+            type="button"
+            onClick={() => onSetDryRun(false)}
+            className={`px-2.5 py-1 rounded-md text-xs font-medium whitespace-nowrap transition-colors ${
+              !dryRun
+                ? 'bg-white dark:bg-slate-800 text-emerald-600 dark:text-emerald-400 shadow-sm'
+                : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            AutoCAD Réel
+          </button>
+        </div>
+
+        {/* Primary Execute / Stop CTA */}
+        <div data-wf-help="run-btn">
+          {isRunning ? (
+            <button
+              type="button"
+              onClick={onStopPipeline}
+              className="px-4 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <Square size={13} />
+              Arrêter
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onRunPipeline}
+              disabled={workflow.nodes.length === 0}
+              className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shadow-sm disabled:opacity-50 transition-colors"
+            >
+              <Play size={13} />
+              {dryRun ? 'Simuler' : 'Exécuter'}
+            </button>
+          )}
+        </div>
+
+        {/* Unified Interactive Help Widget */}
+        <WorkflowHelpButton
+          inspectHelpActive={inspectHelpActive}
+          tourActive={tourActive}
+          onToggleInspectHelp={onToggleInspectHelp}
+          onStartTour={onStartTour}
+        />
+      </div>
+    </header>
+  );
+};

@@ -1,0 +1,299 @@
+import * as XLSX from 'xlsx';
+import { CADService } from '../../../../../bridge';
+import type { WorkflowNode, WorkflowNodeType, WorkflowPayload } from '../../workflowTypes';
+import { PayloadUtils } from '../PayloadHelpers';
+import type { INodeHandler, NodeExecutionResult, RunWorkflowCallbacks } from '../types';
+
+export class OutputNodeHandler implements INodeHandler {
+  public readonly supportedTypes: readonly WorkflowNodeType[] = [
+    'output_cad_table',
+    'output_zoom_entities',
+    'output_export_excel',
+    'output_summary_report',
+  ];
+
+  public async execute(
+    node: WorkflowNode,
+    input: WorkflowPayload,
+    callbacks: RunWorkflowCallbacks
+  ): Promise<NodeExecutionResult> {
+    const cfg = node.config || {};
+    switch (node.type) {
+      case 'output_cad_table':
+        return this.executeCadTable(cfg, input, callbacks);
+      case 'output_zoom_entities':
+        return this.executeZoomEntities(cfg, input, callbacks);
+      case 'output_export_excel':
+        return this.executeExportExcel(cfg, input, callbacks);
+      case 'output_summary_report':
+        return this.executeSummaryReport(cfg, input, callbacks);
+      default:
+        throw new Error(`Sortie non gérée : ${node.type}`);
+    }
+  }
+
+  private async executeCadTable(
+    cfg: Record<string, any>,
+    input: WorkflowPayload,
+    callbacks: RunWorkflowCallbacks
+  ): Promise<NodeExecutionResult> {
+    const rawRows =
+      input.summaryRows.length > 0
+        ? input.summaryRows
+        : input.blocks.length > 0
+          ? input.blocks
+          : input.layers.length > 0
+            ? input.layers
+            : input.entities;
+
+    const normalizedRows = rawRows.slice(0, 500).map((r: any, idx: number) => ({
+      name: String(
+        r?.name ??
+          r?.blockName ??
+          (r?.handle ? `${r?.entityType || 'Entité'} (${r.handle})` : r?.layer) ??
+          `Ligne ${idx + 1}`
+      ),
+      count: String(r?.count ?? r?.total ?? r?.entityType ?? r?.totalLength ?? '1'),
+      type: String(r?.type ?? r?.layer ?? r?.color ?? 'Entité'),
+    }));
+
+    const title = PayloadUtils.interpolateVars(
+      String(cfg.title || 'Synthèse Workflow KJL'),
+      input,
+      callbacks.activeFile
+    );
+
+    if (callbacks.dryRun) {
+      return {
+        output: input,
+        branchTaken: 'out',
+        message: `[Simulation] Insérerait un Tableau AutoCAD « ${title} » (${normalizedRows.length} ligne(s)).`,
+        processedCount: normalizedRows.length,
+      };
+    }
+
+    if (normalizedRows.length === 0) {
+      return {
+        output: input,
+        branchTaken: 'out',
+        message: 'Aucune donnée à insérer dans le Tableau AutoCAD.',
+        processedCount: 0,
+      };
+    }
+
+    const res = await CADService.createCADTable(normalizedRows, {
+      title,
+      headerName: String(cfg.headerName || 'Élément / Calque'),
+      headerCount: String(cfg.headerCount || 'Valeur / Qté'),
+      headerType: String(cfg.headerType || 'Détail / Type'),
+    });
+    if (res && res.success === false) {
+      throw new Error(res.error || 'Création du tableau AutoCAD impossible.');
+    }
+
+    return {
+      output: input,
+      branchTaken: 'out',
+      message: `Tableau AutoCAD « ${title} » inséré (${normalizedRows.length} ligne(s)).`,
+      processedCount: normalizedRows.length,
+    };
+  }
+
+  private async executeZoomEntities(
+    cfg: Record<string, any>,
+    input: WorkflowPayload,
+    callbacks: RunWorkflowCallbacks
+  ): Promise<NodeExecutionResult> {
+    const handle = input.handles[0];
+    if (callbacks.dryRun) {
+      return {
+        output: input,
+        branchTaken: 'out',
+        message: `[Simulation] Cadrerait AutoCAD sur le handle ${handle || '(premier objet)'}.`,
+        processedCount: handle ? 1 : 0,
+      };
+    }
+    if (!handle) {
+      return {
+        output: input,
+        branchTaken: 'out',
+        message: 'Aucun handle disponible pour le zoom.',
+        processedCount: 0,
+      };
+    }
+    await CADService.zoomEntity({
+      handle,
+      expectedDocument: callbacks.activeFile || undefined,
+      bringToFront: cfg.bringToFront !== false,
+    });
+    return {
+      output: input,
+      branchTaken: 'out',
+      message: `Vue AutoCAD cadrée sur l’objet ${handle}.`,
+      processedCount: 1,
+    };
+  }
+
+  private async executeExportExcel(
+    cfg: Record<string, any>,
+    input: WorkflowPayload,
+    callbacks: RunWorkflowCallbacks
+  ): Promise<NodeExecutionResult> {
+    const exportProfile = String(cfg.exportProfile || 'auto').trim().toLowerCase();
+    const wantsCoordinates =
+      exportProfile === 'coordinates' || /coord/i.test(String(cfg.filePrefix || ''));
+
+    const sourceRows =
+      wantsCoordinates && input.entities.length > 0
+        ? input.entities
+        : wantsCoordinates && input.handles.length > 0
+          ? input.handles.map((h) => ({ handle: h }))
+          : input.summaryRows.length > 0
+            ? input.summaryRows
+            : input.entities.length > 0
+              ? input.entities
+              : input.blocks.length > 0
+                ? input.blocks
+                : input.layers.length > 0
+                  ? input.layers
+                  : input.handles.map((h) => ({ Handle: h }));
+
+    let rows: Array<Record<string, any>> = sourceRows;
+    if (wantsCoordinates) {
+      const asNum = (v: unknown) => {
+        const n = Number(v);
+        return Number.isFinite(n) ? n : undefined;
+      };
+      const pick = (obj: any, keys: string[]) => {
+        for (const k of keys) {
+          if (obj && obj[k] !== undefined && obj[k] !== null && obj[k] !== '') return obj[k];
+        }
+        return undefined;
+      };
+
+      const coordIndex = new Map<
+        string,
+        { x?: number; y?: number; z?: number; name?: string; layer?: string }
+      >();
+      if (!callbacks.dryRun) {
+        try {
+          const pts = await CADService.getBlockInsertionPoints({ includeXrefs: false });
+          const list = Array.isArray(pts)
+            ? pts
+            : Array.isArray((pts as any)?.items)
+              ? (pts as any).items
+              : [];
+          for (const p of list as any[]) {
+            const handle = String(p?.handle || p?.Handle || '').trim().toUpperCase();
+            if (!handle) continue;
+            coordIndex.set(handle, {
+              x: asNum(p?.x ?? p?.X ?? p?.position?.x),
+              y: asNum(p?.y ?? p?.Y ?? p?.position?.y),
+              z: asNum(p?.z ?? p?.Z ?? p?.position?.z),
+              name: String(p?.name || p?.blockName || p?.BlockName || ''),
+              layer: String(p?.layer || p?.Layer || ''),
+            });
+          }
+        } catch {
+          // keep best-effort export without coordinates enrichment
+        }
+      }
+
+      rows = sourceRows.map((r: any, idx: number) => {
+        const handle = String(pick(r, ['handle', 'Handle', 'HANDLE', 'id']) || '').trim();
+        const fromIdx = coordIndex.get(handle.toUpperCase());
+        const x = asNum(pick(r, ['x', 'X', 'posX', 'positionX', 'east', 'Easting']));
+        const y = asNum(pick(r, ['y', 'Y', 'posY', 'positionY', 'north', 'Northing']));
+        const z = asNum(pick(r, ['z', 'Z', 'posZ', 'positionZ', 'elevation', 'Elevation']));
+        return {
+          Index: idx + 1,
+          Handle: handle || '',
+          Type: String(
+            pick(r, ['entityType', 'type', 'Type']) || (fromIdx ? 'BlockReference' : '')
+          ),
+          Bloc: String(pick(r, ['blockName', 'name', 'Bloc', 'Name']) || fromIdx?.name || ''),
+          Calque: String(pick(r, ['layer', 'Layer', 'Calque']) || fromIdx?.layer || ''),
+          X: x ?? fromIdx?.x ?? '',
+          Y: y ?? fromIdx?.y ?? '',
+          Z: z ?? fromIdx?.z ?? '',
+        };
+      });
+
+      if (rows.length === 0 && input.handles.length > 0) {
+        rows = input.handles.map((h, idx) => {
+          const info = coordIndex.get(h.toUpperCase());
+          return {
+            Index: idx + 1,
+            Handle: h,
+            Type: info ? 'BlockReference' : '',
+            Bloc: info?.name || '',
+            Calque: info?.layer || '',
+            X: info?.x ?? '',
+            Y: info?.y ?? '',
+            Z: info?.z ?? '',
+          };
+        });
+      }
+    }
+
+    if (callbacks.dryRun) {
+      return {
+        output: input,
+        branchTaken: 'out',
+        message: `[Simulation] Exporterait ${rows.length} ligne(s) vers ${cfg.format === 'csv' ? 'CSV' : 'Excel (.xlsx)'}${wantsCoordinates ? ' (coordonnées)' : ''}.`,
+        processedCount: rows.length,
+      };
+    }
+
+    if (rows.length === 0) {
+      return {
+        output: input,
+        branchTaken: 'out',
+        message: 'Aucune donnée à exporter.',
+        processedCount: 0,
+      };
+    }
+
+    const prefixRaw = PayloadUtils.interpolateVars(
+      String(
+        cfg.filePrefix || (wantsCoordinates ? 'KJL_Coordonnees_Export' : 'KJL_Workflow_Export')
+      ),
+      input,
+      callbacks.activeFile
+    );
+    const prefix = prefixRaw.replace(/[^\w\-]+/g, '_');
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, wantsCoordinates ? 'Coordonnees' : 'Workflow_CAD');
+    const ext = cfg.format === 'csv' ? 'csv' : 'xlsx';
+    XLSX.writeFile(wb, `${prefix}_${new Date().toISOString().slice(0, 10)}.${ext}`, {
+      bookType: ext,
+    });
+
+    return {
+      output: input,
+      branchTaken: 'out',
+      message: `Fichier ${ext.toUpperCase()} téléchargé (${rows.length} ligne(s)${wantsCoordinates ? ', coordonnées' : ''}).`,
+      processedCount: rows.length,
+    };
+  }
+
+  private executeSummaryReport(
+    cfg: Record<string, any>,
+    input: WorkflowPayload,
+    callbacks: RunWorkflowCallbacks
+  ): NodeExecutionResult {
+    const title = PayloadUtils.interpolateVars(
+      String(cfg.title || 'Bilan Workflow'),
+      input,
+      callbacks.activeFile
+    );
+    const count = input.count || input.summaryRows.length;
+    return {
+      output: input,
+      branchTaken: 'out',
+      message: `${title} — ${count} élément(s) consolidé(s).`,
+      processedCount: count,
+    };
+  }
+}

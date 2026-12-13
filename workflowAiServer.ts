@@ -1,4 +1,4 @@
-import express, { type Request, type Response } from 'express';
+import express, { type Express, type Request, type Response } from 'express';
 import fs from 'fs';
 import path from 'path';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
@@ -35,40 +35,52 @@ const VALID_NODE_TYPES = [
 
 type ValidNodeType = (typeof VALID_NODE_TYPES)[number];
 
-const ALLOWED_NODE_SET = new Set<string>(VALID_NODE_TYPES);
-const GEMINI_MODEL = 'gemini-4-hydrogen';
+export class GeminiConfigProvider {
+  public readonly modelName = 'gemini-4-hydrogen';
 
-function resolveGeminiApiKey(): string {
-  const fromEnv = String(process.env.GEMINI_API_KEY || '').trim();
-  if (fromEnv && fromEnv !== 'PLACEHOLDER_API_KEY') {
-    return fromEnv;
-  }
-
-  for (const envFile of ['.env.local', '.env']) {
-    try {
-      const fullPath = path.resolve(process.cwd(), envFile);
-      if (!fs.existsSync(fullPath)) continue;
-      const content = fs.readFileSync(fullPath, 'utf8');
-      for (const rawLine of content.split(/\r?\n/)) {
-        const line = rawLine.trim();
-        if (!line || line.startsWith('#')) continue;
-        const eqIdx = line.indexOf('=');
-        if (eqIdx <= 0) continue;
-        const k = line.slice(0, eqIdx).trim();
-        if (k !== 'GEMINI_API_KEY') continue;
-        const v = line.slice(eqIdx + 1).trim().replace(/^["']|["']$/g, '');
-        if (v && v !== 'PLACEHOLDER_API_KEY') {
-          return v;
-        }
-      }
-    } catch {
-      // ignore local file read errors
+  public resolveApiKey(): string {
+    const fromEnv = String(process.env.GEMINI_API_KEY || '').trim();
+    if (fromEnv && fromEnv !== 'PLACEHOLDER_API_KEY') {
+      return fromEnv;
     }
+
+    for (const envFile of ['.env.local', '.env']) {
+      try {
+        const fullPath = path.resolve(process.cwd(), envFile);
+        if (!fs.existsSync(fullPath)) continue;
+        const content = fs.readFileSync(fullPath, 'utf8');
+        for (const rawLine of content.split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (!line || line.startsWith('#')) continue;
+          const eqIdx = line.indexOf('=');
+          if (eqIdx <= 0) continue;
+          const k = line.slice(0, eqIdx).trim();
+          if (k !== 'GEMINI_API_KEY') continue;
+          const v = line.slice(eqIdx + 1).trim().replace(/^["']|["']$/g, '');
+          if (v && v !== 'PLACEHOLDER_API_KEY') {
+            return v;
+          }
+        }
+      } catch {
+        // ignore local file read errors
+      }
+    }
+    return '';
   }
-  return '';
 }
 
-const WORKFLOW_SYSTEM_INSTRUCTION = `Tu es un architecte d'automatisation AutoCAD expert pour l'outil "KJL Pro Tools 2026 - Workflows Studio".
+export interface ParsedAiStep {
+  nodeType: ValidNodeType;
+  label: string;
+  sourcePort: 'out' | 'true' | 'false';
+  connectFromStepIndex?: number;
+  config: Record<string, any>;
+}
+
+export class WorkflowSchemaPromptBuilder {
+  private readonly allowedNodeSet = new Set<string>(VALID_NODE_TYPES);
+
+  public readonly systemInstruction = `Tu es un architecte d'automatisation AutoCAD expert pour l'outil "KJL Pro Tools 2026 - Workflows Studio".
 Ta mission est de traduire une intention ou une séquence en langage naturel (français ou anglais, parfois avec jargon AutoCAD ou raccourcis) en un pipeline nodal structuré et exécutable.
 
 Catalogue strict des 27 nodeType autorisés et leurs clés de config utiles :
@@ -114,200 +126,115 @@ Règles métier importantes :
 4. Extraire tous les paramètres numériques et noms mentionnés (calques, blocs, motifs * ou "ou", couleurs ACI: rouge=1, jaune=2, vert=3, cyan=4, bleu=5, magenta=6, blanc=7, gris=8, orange=30, déplacements DX/DY, nombre de copies, préfixes, pas de calepinage, format xlsx/csv).
 5. Proposer distillationKeywords: 2 à 6 mots-clés normalisés (sans valeurs spécifiques si possible, ou forme canonique courte) permettant de mémoriser ce type d'intention pour les prochaines commandes locales.`;
 
-const RESPONSE_SCHEMA = {
-  type: Type.OBJECT,
-  properties: {
-    workflowName: { type: Type.STRING },
-    description: { type: Type.STRING },
-    confidence: { type: Type.NUMBER },
-    reasoning: { type: Type.STRING },
-    distillationKeywords: { type: Type.STRING },
-    steps: {
-      type: Type.ARRAY,
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          nodeType: {
-            type: Type.STRING,
-            enum: [...VALID_NODE_TYPES],
-          },
-          label: { type: Type.STRING },
-          sourcePort: {
-            type: Type.STRING,
-            enum: ['out', 'true', 'false'],
-          },
-          connectFromStepIndex: { type: Type.NUMBER },
-          configEntries: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                key: { type: Type.STRING },
-                value: { type: Type.STRING },
-                valueType: {
-                  type: Type.STRING,
-                  enum: ['string', 'number', 'boolean'],
+  public readonly responseSchema = {
+    type: Type.OBJECT,
+    properties: {
+      workflowName: { type: Type.STRING },
+      description: { type: Type.STRING },
+      confidence: { type: Type.NUMBER },
+      reasoning: { type: Type.STRING },
+      distillationKeywords: { type: Type.STRING },
+      steps: {
+        type: Type.ARRAY,
+        items: {
+          type: Type.OBJECT,
+          properties: {
+            nodeType: {
+              type: Type.STRING,
+              enum: [...VALID_NODE_TYPES],
+            },
+            label: { type: Type.STRING },
+            sourcePort: {
+              type: Type.STRING,
+              enum: ['out', 'true', 'false'],
+            },
+            connectFromStepIndex: { type: Type.NUMBER },
+            configEntries: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  key: { type: Type.STRING },
+                  value: { type: Type.STRING },
+                  valueType: {
+                    type: Type.STRING,
+                    enum: ['string', 'number', 'boolean'],
+                  },
                 },
+                required: ['key', 'value', 'valueType'],
               },
-              required: ['key', 'value', 'valueType'],
             },
           },
+          required: ['nodeType', 'label', 'configEntries'],
         },
-        required: ['nodeType', 'label', 'configEntries'],
       },
     },
-  },
-  required: [
-    'workflowName',
-    'description',
-    'confidence',
-    'reasoning',
-    'distillationKeywords',
-    'steps',
-  ],
-};
+    required: [
+      'workflowName',
+      'description',
+      'confidence',
+      'reasoning',
+      'distillationKeywords',
+      'steps',
+    ],
+  };
 
-function parseConfigEntries(
-  entries?: Array<{ key?: string; value?: string; valueType?: string }>
-): Record<string, any> {
-  const out: Record<string, any> = {};
-  if (!Array.isArray(entries)) return out;
-  for (const item of entries) {
-    const key = String(item?.key || '').trim();
-    if (!key) continue;
-    const rawVal = item?.value ?? '';
-    const vType = item?.valueType || 'string';
-    if (vType === 'number') {
-      const n = Number(String(rawVal).replace(',', '.'));
-      if (Number.isFinite(n)) out[key] = n;
-    } else if (vType === 'boolean') {
-      const low = String(rawVal).trim().toLowerCase();
-      out[key] = low === 'true' || low === '1' || low === 'oui' || low === 'yes';
-    } else {
-      out[key] = String(rawVal);
-    }
+  public buildUserContext(params: {
+    prompt: string;
+    addValidationBeforeDestructive: boolean;
+    activeFile: string;
+    availableLayers: string[];
+    availableBlocks: string[];
+  }): string {
+    return [
+      `Demande utilisateur : """${params.prompt}"""`,
+      `addValidationBeforeDestructive : ${params.addValidationBeforeDestructive}`,
+      params.activeFile ? `Fichier DWG actif : ${params.activeFile}` : '',
+      params.availableLayers.length > 0
+        ? `Calques disponibles (extrait) : ${params.availableLayers.join(', ')}`
+        : '',
+      params.availableBlocks.length > 0
+        ? `Blocs disponibles (extrait) : ${params.availableBlocks.join(', ')}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
   }
-  return out;
-}
 
-async function generateWithRetry(
-  ai: GoogleGenAI,
-  userContent: string,
-  maxRetries = 2
-) {
-  let lastErr: unknown;
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    try {
-      return await ai.models.generateContent({
-        model: GEMINI_MODEL,
-        contents: userContent,
-        config: {
-          systemInstruction: WORKFLOW_SYSTEM_INSTRUCTION,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: RESPONSE_SCHEMA,
-        },
-      });
-    } catch (err: any) {
-      lastErr = err;
-      const status = Number(err?.status ?? err?.code ?? 0);
-      const isTransient = status === 429 || status === 500 || status === 503;
-      if (!isTransient || attempt === maxRetries) {
-        throw err;
+  public parseConfigEntries(
+    entries?: Array<{ key?: string; value?: string; valueType?: string }>
+  ): Record<string, any> {
+    const out: Record<string, any> = {};
+    if (!Array.isArray(entries)) return out;
+    for (const item of entries) {
+      const key = String(item?.key || '').trim();
+      if (!key) continue;
+      const rawVal = item?.value ?? '';
+      const vType = item?.valueType || 'string';
+      if (vType === 'number') {
+        const n = Number(String(rawVal).replace(',', '.'));
+        if (Number.isFinite(n)) out[key] = n;
+      } else if (vType === 'boolean') {
+        const low = String(rawVal).trim().toLowerCase();
+        out[key] = low === 'true' || low === '1' || low === 'oui' || low === 'yes';
+      } else {
+        out[key] = String(rawVal);
       }
-      await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
     }
-  }
-  throw lastErr;
-}
-
-const app = express();
-app.use(express.json({ limit: '1mb' }));
-
-app.get('/api/workflow/ai_status', (_req: Request, res: Response) => {
-  const apiKey = resolveGeminiApiKey();
-  res.json({
-    success: true,
-    available: Boolean(apiKey),
-    model: GEMINI_MODEL,
-  });
-});
-
-app.post('/api/workflow/nl_parse', async (req: Request, res: Response) => {
-  const apiKey = resolveGeminiApiKey();
-  if (!apiKey) {
-    res.status(503).json({
-      success: false,
-      code: 'AI_NOT_CONFIGURED',
-      error:
-        'Clé Gemini serveur (GEMINI_API_KEY) non configurée. Le moteur local déterministe et vos règles mémorisées restent utilisables.',
-    });
-    return;
+    return out;
   }
 
-  const prompt = String(req.body?.prompt || '').trim();
-  if (!prompt) {
-    res.status(400).json({
-      success: false,
-      code: 'INVALID_PROMPT',
-      error: 'La commande texte est vide.',
-    });
-    return;
-  }
-  if (prompt.length > 2500) {
-    res.status(400).json({
-      success: false,
-      code: 'PROMPT_TOO_LONG',
-      error: 'La commande dépasse la limite autorisée (2500 caractères).',
-    });
-    return;
-  }
-
-  const activeFile = String(req.body?.activeFile || '').trim();
-  const availableLayers = Array.isArray(req.body?.availableLayers)
-    ? req.body.availableLayers.slice(0, 40).map(String)
-    : [];
-  const availableBlocks = Array.isArray(req.body?.availableBlocks)
-    ? req.body.availableBlocks.slice(0, 40).map(String)
-    : [];
-  const addValidationBeforeDestructive = Boolean(
-    req.body?.addValidationBeforeDestructive ?? true
-  );
-
-  const contextLines = [
-    `Demande utilisateur : """${prompt}"""`,
-    `addValidationBeforeDestructive : ${addValidationBeforeDestructive}`,
-    activeFile ? `Fichier DWG actif : ${activeFile}` : '',
-    availableLayers.length > 0
-      ? `Calques disponibles (extrait) : ${availableLayers.join(', ')}`
-      : '',
-    availableBlocks.length > 0
-      ? `Blocs disponibles (extrait) : ${availableBlocks.join(', ')}`
-      : '',
-  ]
-    .filter(Boolean)
-    .join('\n');
-
-  try {
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-    });
-    const response = await generateWithRetry(ai, contextLines);
-    const rawText = response.text || '';
-    if (!rawText.trim()) {
-      res.status(502).json({
-        success: false,
-        code: 'EMPTY_AI_RESPONSE',
-        error: 'Le modèle Gemini a renvoyé une réponse vide.',
-      });
-      return;
-    }
-
-    const parsed = JSON.parse(rawText);
+  public normalizeParsedOutput(parsed: any): {
+    workflowName: string;
+    description: string;
+    confidence: number;
+    reasoning: string;
+    distillationKeywords: string;
+    steps: ParsedAiStep[];
+  } {
     const rawSteps = Array.isArray(parsed?.steps) ? parsed.steps : [];
-    const steps = rawSteps
-      .filter((st: any) => st && ALLOWED_NODE_SET.has(String(st.nodeType)))
+    const steps: ParsedAiStep[] = rawSteps
+      .filter((st: any) => st && this.allowedNodeSet.has(String(st.nodeType)))
       .map((st: any) => ({
         nodeType: String(st.nodeType) as ValidNodeType,
         label: String(st.label || '').trim(),
@@ -316,50 +243,206 @@ app.post('/api/workflow/nl_parse', async (req: Request, res: Response) => {
             ? (st.sourcePort as 'true' | 'false')
             : ('out' as const),
         connectFromStepIndex:
-          typeof st.connectFromStepIndex === 'number'
-            ? st.connectFromStepIndex
-            : undefined,
-        config: parseConfigEntries(st.configEntries),
+          typeof st.connectFromStepIndex === 'number' ? st.connectFromStepIndex : undefined,
+        config: this.parseConfigEntries(st.configEntries),
       }));
-
-    if (steps.length === 0) {
-      res.status(422).json({
-        success: false,
-        code: 'NO_VALID_STEPS',
-        error: "L'IA n'a pu extraire aucune étape valide du catalogue KJL.",
-      });
-      return;
-    }
 
     const confidenceNum = Number(parsed?.confidence);
     const confidence = Number.isFinite(confidenceNum)
       ? Math.max(0.1, Math.min(1, confidenceNum))
       : 0.85;
 
-    res.json({
-      success: true,
-      model: GEMINI_MODEL,
+    return {
       workflowName: String(parsed?.workflowName || 'Workflow généré par IA').trim(),
       description: String(parsed?.description || '').trim(),
       confidence,
       reasoning: String(parsed?.reasoning || '').trim(),
       distillationKeywords: String(parsed?.distillationKeywords || '').trim(),
       steps,
+    };
+  }
+}
+
+export class GeminiWorkflowService {
+  private readonly configProvider: GeminiConfigProvider;
+  private readonly promptBuilder: WorkflowSchemaPromptBuilder;
+
+  constructor(
+    configProvider: GeminiConfigProvider = new GeminiConfigProvider(),
+    promptBuilder: WorkflowSchemaPromptBuilder = new WorkflowSchemaPromptBuilder()
+  ) {
+    this.configProvider = configProvider;
+    this.promptBuilder = promptBuilder;
+  }
+
+  public getStatus(): { available: boolean; model: string } {
+    return {
+      available: Boolean(this.configProvider.resolveApiKey()),
+      model: this.configProvider.modelName,
+    };
+  }
+
+  public async parseNaturalLanguageWorkflow(params: {
+    prompt: string;
+    addValidationBeforeDestructive: boolean;
+    activeFile: string;
+    availableLayers: string[];
+    availableBlocks: string[];
+  }) {
+    const apiKey = this.configProvider.resolveApiKey();
+    if (!apiKey) {
+      const err: any = new Error(
+        'Clé Gemini serveur (GEMINI_API_KEY) non configurée. Le moteur local déterministe et vos règles mémorisées restent utilisables.'
+      );
+      err.httpStatus = 503;
+      err.code = 'AI_NOT_CONFIGURED';
+      throw err;
+    }
+
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
     });
-  } catch (err: any) {
-    const status = Number(err?.status ?? err?.code ?? 500);
-    const httpStatus = status >= 400 && status < 600 ? status : 500;
-    const message =
-      err instanceof Error ? err.message : 'Erreur inattendue lors de l’appel Gemini.';
-    res.status(httpStatus).json({
-      success: false,
-      code: status === 429 ? 'RATE_LIMITED' : 'AI_UPSTREAM_ERROR',
-      error: `Échec Gemini (${httpStatus}) : ${message}`,
+    const userContent = this.promptBuilder.buildUserContext(params);
+    const response = await this.generateWithRetry(ai, userContent);
+    const rawText = response.text || '';
+    if (!rawText.trim()) {
+      const err: any = new Error('Le modèle Gemini a renvoyé une réponse vide.');
+      err.httpStatus = 502;
+      err.code = 'EMPTY_AI_RESPONSE';
+      throw err;
+    }
+
+    const parsed = JSON.parse(rawText);
+    const normalized = this.promptBuilder.normalizeParsedOutput(parsed);
+    if (normalized.steps.length === 0) {
+      const err: any = new Error("L'IA n'a pu extraire aucune étape valide du catalogue KJL.");
+      err.httpStatus = 422;
+      err.code = 'NO_VALID_STEPS';
+      throw err;
+    }
+
+    return {
+      success: true,
+      model: this.configProvider.modelName,
+      ...normalized,
+    };
+  }
+
+  private async generateWithRetry(ai: GoogleGenAI, userContent: string, maxRetries = 2) {
+    let lastErr: unknown;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      try {
+        return await ai.models.generateContent({
+          model: this.configProvider.modelName,
+          contents: userContent,
+          config: {
+            systemInstruction: this.promptBuilder.systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: this.promptBuilder.responseSchema,
+          },
+        });
+      } catch (err: any) {
+        lastErr = err;
+        const status = Number(err?.status ?? err?.code ?? 0);
+        const isTransient = status === 429 || status === 500 || status === 503;
+        if (!isTransient || attempt === maxRetries) {
+          throw err;
+        }
+        await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
+      }
+    }
+    throw lastErr;
+  }
+}
+
+export class WorkflowAiServer {
+  private readonly app: Express;
+  private readonly service: GeminiWorkflowService;
+
+  constructor(service: GeminiWorkflowService = new GeminiWorkflowService()) {
+    this.app = express();
+    this.service = service;
+    this.configureRoutes();
+  }
+
+  private configureRoutes(): void {
+    this.app.use(express.json({ limit: '1mb' }));
+
+    this.app.get('/api/workflow/ai_status', (_req: Request, res: Response) => {
+      const st = this.service.getStatus();
+      res.json({
+        success: true,
+        available: st.available,
+        model: st.model,
+      });
+    });
+
+    this.app.post('/api/workflow/nl_parse', async (req: Request, res: Response) => {
+      const prompt = String(req.body?.prompt || '').trim();
+      if (!prompt) {
+        res.status(400).json({
+          success: false,
+          code: 'INVALID_PROMPT',
+          error: 'La commande texte est vide.',
+        });
+        return;
+      }
+      if (prompt.length > 2500) {
+        res.status(400).json({
+          success: false,
+          code: 'PROMPT_TOO_LONG',
+          error: 'La commande dépasse la limite autorisée (2500 caractères).',
+        });
+        return;
+      }
+
+      try {
+        const result = await this.service.parseNaturalLanguageWorkflow({
+          prompt,
+          activeFile: String(req.body?.activeFile || '').trim(),
+          availableLayers: Array.isArray(req.body?.availableLayers)
+            ? req.body.availableLayers.slice(0, 40).map(String)
+            : [],
+          availableBlocks: Array.isArray(req.body?.availableBlocks)
+            ? req.body.availableBlocks.slice(0, 40).map(String)
+            : [],
+          addValidationBeforeDestructive: Boolean(
+            req.body?.addValidationBeforeDestructive ?? true
+          ),
+        });
+        res.json(result);
+      } catch (err: any) {
+        if (err?.httpStatus && err?.code) {
+          res.status(err.httpStatus).json({
+            success: false,
+            code: err.code,
+            error: err.message,
+          });
+          return;
+        }
+        const status = Number(err?.status ?? err?.code ?? 500);
+        const httpStatus = status >= 400 && status < 600 ? status : 500;
+        const message =
+          err instanceof Error ? err.message : 'Erreur inattendue lors de l’appel Gemini.';
+        res.status(httpStatus).json({
+          success: false,
+          code: status === 429 ? 'RATE_LIMITED' : 'AI_UPSTREAM_ERROR',
+          error: `Échec Gemini (${httpStatus}) : ${message}`,
+        });
+      }
     });
   }
-});
+
+  public start(port: number): void {
+    const model = this.service.getStatus().model;
+    this.app.listen(port, '127.0.0.1', () => {
+      console.log(`[WorkflowAI] Serveur Gemini prêt sur http://127.0.0.1:${port} (${model})`);
+    });
+  }
+}
 
 const AI_PORT = Number(process.env.KJL_AI_PORT || 5001);
-app.listen(AI_PORT, '127.0.0.1', () => {
-  console.log(`[WorkflowAI] Serveur Gemini prêt sur http://127.0.0.1:${AI_PORT} (${GEMINI_MODEL})`);
-});
+const workflowAiServer = new WorkflowAiServer();
+workflowAiServer.start(AI_PORT);

@@ -5,6 +5,7 @@ import type {
   WorkflowEntitySnapshot,
   WorkflowLogEntry,
   WorkflowNode,
+  WorkflowNodeType,
   WorkflowPayload,
   WorkflowRevertRecord,
 } from '../workflowTypes';
@@ -20,10 +21,40 @@ export interface RunWorkflowCallbacks {
   simulationContext?: WorkflowSimulationContext;
   signal: AbortSignal;
   onNodeState: (nodeId: string, state: NodeExecutionState) => void;
-  onEdgeState: (edgeId: string, status: 'idle' | 'active' | 'success' | 'skipped' | 'error') => void;
+  onEdgeState: (
+    edgeId: string,
+    status: 'idle' | 'active' | 'success' | 'skipped' | 'error'
+  ) => void;
   onLog: (entry: WorkflowLogEntry) => void;
   onPauseRequest: (node: WorkflowNode, input: WorkflowPayload) => Promise<boolean>;
   onRevertRecord: (record: WorkflowRevertRecord) => void;
 }
 
-export type { WorkflowDefinition, WorkflowEdge, WorkflowEntitySnapshot, WorkflowLogEntry, WorkflowNode, WorkflowPayload, WorkflowRevertRecord, NodeExecutionState };
+export interface NodeExecutionResult {
+  output: WorkflowPayload;
+  branchTaken: 'out' | 'true' | 'false';
+  message: string;
+  detail?: string;
+  processedCount: number;
+}
+
+export interface INodeHandler {
+  readonly supportedTypes: readonly WorkflowNodeType[];
+  execute(
+    node: WorkflowNode,
+    input: WorkflowPayload,
+    callbacks: RunWorkflowCallbacks
+  ): Promise<NodeExecutionResult>;
+}
+
+export type {
+  WorkflowDefinition,
+  WorkflowEdge,
+  WorkflowEntitySnapshot,
+  WorkflowLogEntry,
+  WorkflowNode,
+  WorkflowNodeType,
+  WorkflowPayload,
+  WorkflowRevertRecord,
+  NodeExecutionState,
+};
