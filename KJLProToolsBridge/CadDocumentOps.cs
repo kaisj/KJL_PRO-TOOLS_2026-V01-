@@ -4371,7 +4371,7 @@ public sealed class CadDocumentOps
         });
     }
 
-    public Task<object> ExecuteCadCommandAsync(JsonElement body)
+    public async Task<object> ExecuteCadCommandAsync(JsonElement body)
     {
         string command = CadHelpers.GetString(body, "command").Trim();
         string selectionMode = CadHelpers.GetString(body, "selectionMode", "pickfirst").Trim().ToLowerInvariant();
@@ -4430,13 +4430,220 @@ public sealed class CadDocumentOps
         if (string.IsNullOrEmpty(command) && scriptLines.Count == 0)
             throw new ApiException(400, "Spécifiez une commande AutoCAD ou un script à exécuter.");
 
-        return _runtime.ExecuteInCommandContextAsync<object>(doc =>
+        bool hasLisp = scriptLines.Count > 0
+            ? scriptLines.Any(l => l.StartsWith("("))
+            : command.StartsWith("(");
+
+        var createdIds = new List<ObjectId>();
+        var createdSet = new HashSet<ObjectId>();
+        var modifiedIds = new List<ObjectId>();
+        var modifiedSet = new HashSet<ObjectId>();
+        var upstreamIds = new List<ObjectId>();
+        int lispLinesSent = 0;
+
+        object? prevFiledia = null;
+        object? prevCmddia = null;
+        object? prevCmdecho = null;
+        object? prevPickfirst = null;
+        Database? hookedDb = null;
+        bool cleanedUp = false;
+
+        void OnObjectAppended(object? sender, ObjectEventArgs e)
+        {
+            if (e.DBObject is Entity ent && !ent.IsErased && createdSet.Add(ent.ObjectId))
+            {
+                createdIds.Add(ent.ObjectId);
+            }
+        }
+
+        void OnObjectModified(object? sender, ObjectEventArgs e)
+        {
+            if (e.DBObject is Entity ent && !ent.IsErased && !createdSet.Contains(ent.ObjectId) && modifiedSet.Add(ent.ObjectId))
+            {
+                modifiedIds.Add(ent.ObjectId);
+            }
+        }
+
+        void CleanupHooksAndVars()
+        {
+            if (cleanedUp) return;
+            cleanedUp = true;
+            if (hookedDb != null)
+            {
+                try { hookedDb.ObjectAppended -= OnObjectAppended; } catch { }
+                try { hookedDb.ObjectModified -= OnObjectModified; } catch { }
+            }
+            if (prevFiledia != null) try { AcadApp.SetSystemVariable("FILEDIA", prevFiledia); } catch { }
+            if (prevCmddia != null) try { AcadApp.SetSystemVariable("CMDDIA", prevCmddia); } catch { }
+            if (prevCmdecho != null) try { AcadApp.SetSystemVariable("CMDECHO", prevCmdecho); } catch { }
+            if (prevPickfirst != null) try { AcadApp.SetSystemVariable("PICKFIRST", prevPickfirst); } catch { }
+        }
+
+        object BuildCapturedResult(Document targetDoc)
+        {
+            var targetDb = targetDoc.Database;
+            var finalIds = new List<ObjectId>();
+            var seenOut = new HashSet<ObjectId>();
+            void AddRangeUnique(IEnumerable<ObjectId> source)
+            {
+                foreach (var oid in source)
+                {
+                    if (finalIds.Count >= maxCaptured) break;
+                    if (!oid.IsNull && !oid.IsErased && seenOut.Add(oid))
+                        finalIds.Add(oid);
+                }
+            }
+
+            if (outputCaptureMode == "created")
+            {
+                AddRangeUnique(createdIds);
+            }
+            else if (outputCaptureMode == "modified")
+            {
+                AddRangeUnique(modifiedIds);
+                if (finalIds.Count == 0) AddRangeUnique(upstreamIds);
+            }
+            else if (outputCaptureMode == "merged")
+            {
+                AddRangeUnique(createdIds);
+                AddRangeUnique(modifiedIds);
+                AddRangeUnique(upstreamIds);
+            }
+            else
+            {
+                AddRangeUnique(upstreamIds);
+            }
+
+            var items = new List<object>();
+            var createdHandles = new List<string>();
+            var modifiedHandles = new List<string>();
+
+            using (var readTr = targetDb.TransactionManager.StartTransaction())
+            {
+                foreach (var cid in createdIds)
+                {
+                    if (cid.IsNull || cid.IsErased) continue;
+                    if (readTr.GetObject(cid, OpenMode.ForRead) is Entity ent && !ent.IsErased)
+                        createdHandles.Add(ent.Handle.ToString());
+                }
+                foreach (var mid in modifiedIds)
+                {
+                    if (mid.IsNull || mid.IsErased) continue;
+                    if (readTr.GetObject(mid, OpenMode.ForRead) is Entity ent && !ent.IsErased)
+                        modifiedHandles.Add(ent.Handle.ToString());
+                }
+                foreach (var fid in finalIds)
+                {
+                    if (fid.IsNull || fid.IsErased) continue;
+                    if (readTr.GetObject(fid, OpenMode.ForRead) is Entity ent && !ent.IsErased)
+                        items.Add(DescribeBatchEntity(ent, readTr));
+                }
+                readTr.Commit();
+            }
+
+            return new
+            {
+                success = true,
+                command = scriptLines.Count > 0 ? $"SCRIPT({scriptLines.Count})" : command,
+                selectionInjected = selectionMode == "pickfirst" ? upstreamIds.Count : 0,
+                outputCaptureMode,
+                createdCount = createdHandles.Count,
+                modifiedCount = modifiedHandles.Count,
+                lispLinesSent,
+                createdHandles,
+                modifiedHandles,
+                count = items.Count,
+                items
+            };
+        }
+
+        if (!hasLisp)
+        {
+            return await _runtime.ExecuteInCommandContextAsync<object>(doc =>
+            {
+                var db = doc.Database;
+                var ed = doc.Editor;
+
+                if (handleList.Count > 0)
+                {
+                    using var resolveTr = db.TransactionManager.StartTransaction();
+                    foreach (var h in handleList)
+                    {
+                        if (CadHelpers.TryResolveHandle(db, h, out var oid) && !oid.IsNull && !oid.IsErased)
+                        {
+                            if (resolveTr.GetObject(oid, OpenMode.ForRead) is Entity ent && !ent.IsErased)
+                                upstreamIds.Add(oid);
+                        }
+                    }
+                    resolveTr.Commit();
+                }
+
+                if (selectionMode == "pickfirst" && upstreamIds.Count > 0)
+                    ed.SetImpliedSelection(upstreamIds.ToArray());
+                else
+                    ed.SetImpliedSelection(CadHelpers.EmptyArray<ObjectId>());
+
+                try
+                {
+                    if (suppressDialogs)
+                    {
+                        try { prevFiledia = AcadApp.GetSystemVariable("FILEDIA"); AcadApp.SetSystemVariable("FILEDIA", 0); } catch { }
+                        try { prevCmddia = AcadApp.GetSystemVariable("CMDDIA"); AcadApp.SetSystemVariable("CMDDIA", 0); } catch { }
+                        try { prevCmdecho = AcadApp.GetSystemVariable("CMDECHO"); AcadApp.SetSystemVariable("CMDECHO", 0); } catch { }
+                    }
+                    if (selectionMode == "pickfirst")
+                    {
+                        try { prevPickfirst = AcadApp.GetSystemVariable("PICKFIRST"); AcadApp.SetSystemVariable("PICKFIRST", 1); } catch { }
+                    }
+
+                    hookedDb = db;
+                    db.ObjectAppended += OnObjectAppended;
+                    db.ObjectModified += OnObjectModified;
+
+                    if (scriptLines.Count > 0)
+                    {
+                        foreach (var line in scriptLines)
+                        {
+                            var tokens = ParseCadCommandTokens(line, upstreamIds);
+                            if (tokens.Count > 0)
+                                ed.Command(tokens.ToArray());
+                        }
+                    }
+                    else
+                    {
+                        var tokens = new List<object> { command };
+                        foreach (var rawArg in argList)
+                        {
+                            var trimmedArg = rawArg.Trim();
+                            if (string.Equals(trimmedArg, "<ENTER>", StringComparison.OrdinalIgnoreCase))
+                                tokens.Add("");
+                            else if (string.Equals(trimmedArg, "<SELECTION>", StringComparison.OrdinalIgnoreCase))
+                            {
+                                if (upstreamIds.Count > 0)
+                                    tokens.Add(upstreamIds.ToArray());
+                            }
+                            else
+                                tokens.Add(rawArg);
+                        }
+                        ed.Command(tokens.ToArray());
+                    }
+
+                    return BuildCapturedResult(doc);
+                }
+                finally
+                {
+                    CleanupHooksAndVars();
+                }
+            }, timeoutMs: timeoutMs, bringToFront: bringToFront);
+        }
+
+        // LISP path: queue commands via SendStringToExecute while hooks stay attached,
+        // then wait for _.KJL_EXEC_CMD sentinel in FIFO command-line order before collecting diffs.
+        Task<object> pendingLispTask = await _runtime.ExecuteInCommandContextAsync<Task<object>>(doc =>
         {
             var db = doc.Database;
             var ed = doc.Editor;
 
-            var upstreamIds = new List<ObjectId>();
-            var upstreamHandleSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (handleList.Count > 0)
             {
                 using var resolveTr = db.TransactionManager.StartTransaction();
@@ -4445,198 +4652,97 @@ public sealed class CadDocumentOps
                     if (CadHelpers.TryResolveHandle(db, h, out var oid) && !oid.IsNull && !oid.IsErased)
                     {
                         if (resolveTr.GetObject(oid, OpenMode.ForRead) is Entity ent && !ent.IsErased)
-                        {
                             upstreamIds.Add(oid);
-                            upstreamHandleSet.Add(ent.Handle.ToString());
-                        }
                     }
                 }
                 resolveTr.Commit();
             }
 
             if (selectionMode == "pickfirst" && upstreamIds.Count > 0)
-            {
                 ed.SetImpliedSelection(upstreamIds.ToArray());
-            }
             else
-            {
                 ed.SetImpliedSelection(CadHelpers.EmptyArray<ObjectId>());
-            }
 
-            var createdIds = new List<ObjectId>();
-            var createdSet = new HashSet<ObjectId>();
-            var modifiedIds = new List<ObjectId>();
-            var modifiedSet = new HashSet<ObjectId>();
-
-            void OnObjectAppended(object? sender, ObjectEventArgs e)
+            if (suppressDialogs)
             {
-                if (e.DBObject is Entity ent && !ent.IsErased && createdSet.Add(ent.ObjectId))
-                {
-                    createdIds.Add(ent.ObjectId);
-                }
+                try { prevFiledia = AcadApp.GetSystemVariable("FILEDIA"); AcadApp.SetSystemVariable("FILEDIA", 0); } catch { }
+                try { prevCmddia = AcadApp.GetSystemVariable("CMDDIA"); AcadApp.SetSystemVariable("CMDDIA", 0); } catch { }
+                try { prevCmdecho = AcadApp.GetSystemVariable("CMDECHO"); AcadApp.SetSystemVariable("CMDECHO", 0); } catch { }
             }
-
-            void OnObjectModified(object? sender, ObjectEventArgs e)
+            if (selectionMode == "pickfirst")
             {
-                if (e.DBObject is Entity ent && !ent.IsErased && !createdSet.Contains(ent.ObjectId) && modifiedSet.Add(ent.ObjectId))
-                {
-                    modifiedIds.Add(ent.ObjectId);
-                }
+                try { prevPickfirst = AcadApp.GetSystemVariable("PICKFIRST"); AcadApp.SetSystemVariable("PICKFIRST", 1); } catch { }
             }
 
-            object? prevFiledia = null;
-            object? prevCmddia = null;
-            object? prevCmdecho = null;
-            object? prevPickfirst = null;
+            hookedDb = db;
+            db.ObjectAppended += OnObjectAppended;
+            db.ObjectModified += OnObjectModified;
 
             try
             {
-                if (suppressDialogs)
-                {
-                    try { prevFiledia = AcadApp.GetSystemVariable("FILEDIA"); AcadApp.SetSystemVariable("FILEDIA", 0); } catch { }
-                    try { prevCmddia = AcadApp.GetSystemVariable("CMDDIA"); AcadApp.SetSystemVariable("CMDDIA", 0); } catch { }
-                    try { prevCmdecho = AcadApp.GetSystemVariable("CMDECHO"); AcadApp.SetSystemVariable("CMDECHO", 0); } catch { }
-                }
-                if (selectionMode == "pickfirst")
-                {
-                    try { prevPickfirst = AcadApp.GetSystemVariable("PICKFIRST"); AcadApp.SetSystemVariable("PICKFIRST", 1); } catch { }
-                }
-
-                db.ObjectAppended += OnObjectAppended;
-                db.ObjectModified += OnObjectModified;
-
-                int lispLinesSent = 0;
                 if (scriptLines.Count > 0)
                 {
+                    bool queuedToPrompt = false;
                     foreach (var line in scriptLines)
                     {
-                        if (line.StartsWith("("))
+                        if (line.StartsWith("(") || queuedToPrompt)
                         {
                             doc.SendStringToExecute(line + "\n", true, false, false);
-                            lispLinesSent++;
+                            queuedToPrompt = true;
+                            if (line.StartsWith("(")) lispLinesSent++;
                         }
                         else
                         {
                             var tokens = ParseCadCommandTokens(line, upstreamIds);
                             if (tokens.Count > 0)
-                            {
                                 ed.Command(tokens.ToArray());
-                            }
                         }
                     }
                 }
-                else if (command.StartsWith("("))
+                else
                 {
                     doc.SendStringToExecute(command + "\n", true, false, false);
                     lispLinesSent++;
                 }
-                else
-                {
-                    var tokens = new List<object> { command };
-                    foreach (var rawArg in argList)
-                    {
-                        var trimmedArg = rawArg.Trim();
-                        if (string.Equals(trimmedArg, "<ENTER>", StringComparison.OrdinalIgnoreCase))
-                        {
-                            tokens.Add("");
-                        }
-                        else if (string.Equals(trimmedArg, "<SELECTION>", StringComparison.OrdinalIgnoreCase))
-                        {
-                            if (upstreamIds.Count > 0)
-                                tokens.Add(upstreamIds.ToArray());
-                        }
-                        else
-                        {
-                            tokens.Add(rawArg);
-                        }
-                    }
-                    ed.Command(tokens.ToArray());
-                }
 
-                var finalIds = new List<ObjectId>();
-                var seenOut = new HashSet<ObjectId>();
-                void AddRangeUnique(IEnumerable<ObjectId> source)
+                return _runtime.EnqueueAfterSentCommandsAsync<object>(doc, finalDoc =>
                 {
-                    foreach (var oid in source)
+                    try
                     {
-                        if (finalIds.Count >= maxCaptured) break;
-                        if (!oid.IsNull && !oid.IsErased && seenOut.Add(oid))
-                            finalIds.Add(oid);
+                        return BuildCapturedResult(finalDoc);
                     }
-                }
-
-                if (outputCaptureMode == "created")
-                {
-                    AddRangeUnique(createdIds);
-                }
-                else if (outputCaptureMode == "modified")
-                {
-                    AddRangeUnique(modifiedIds);
-                    if (finalIds.Count == 0) AddRangeUnique(upstreamIds);
-                }
-                else if (outputCaptureMode == "merged")
-                {
-                    AddRangeUnique(createdIds);
-                    AddRangeUnique(modifiedIds);
-                    AddRangeUnique(upstreamIds);
-                }
-                else
-                {
-                    AddRangeUnique(upstreamIds);
-                }
-
-                var items = new List<object>();
-                var createdHandles = new List<string>();
-                var modifiedHandles = new List<string>();
-
-                using (var readTr = db.TransactionManager.StartTransaction())
-                {
-                    foreach (var cid in createdIds)
+                    finally
                     {
-                        if (cid.IsNull || cid.IsErased) continue;
-                        if (readTr.GetObject(cid, OpenMode.ForRead) is Entity ent && !ent.IsErased)
-                            createdHandles.Add(ent.Handle.ToString());
+                        CleanupHooksAndVars();
                     }
-                    foreach (var mid in modifiedIds)
-                    {
-                        if (mid.IsNull || mid.IsErased) continue;
-                        if (readTr.GetObject(mid, OpenMode.ForRead) is Entity ent && !ent.IsErased)
-                            modifiedHandles.Add(ent.Handle.ToString());
-                    }
-                    foreach (var fid in finalIds)
-                    {
-                        if (fid.IsNull || fid.IsErased) continue;
-                        if (readTr.GetObject(fid, OpenMode.ForRead) is Entity ent && !ent.IsErased)
-                            items.Add(DescribeBatchEntity(ent, readTr));
-                    }
-                    readTr.Commit();
-                }
-
-                return new
-                {
-                    success = true,
-                    command = scriptLines.Count > 0 ? $"SCRIPT({scriptLines.Count})" : command,
-                    selectionInjected = selectionMode == "pickfirst" ? upstreamIds.Count : 0,
-                    outputCaptureMode,
-                    createdCount = createdHandles.Count,
-                    modifiedCount = modifiedHandles.Count,
-                    lispLinesSent,
-                    createdHandles,
-                    modifiedHandles,
-                    count = items.Count,
-                    items
-                };
+                }, timeoutMs);
             }
-            finally
+            catch
             {
-                try { db.ObjectAppended -= OnObjectAppended; } catch { }
-                try { db.ObjectModified -= OnObjectModified; } catch { }
-                if (prevFiledia != null) try { AcadApp.SetSystemVariable("FILEDIA", prevFiledia); } catch { }
-                if (prevCmddia != null) try { AcadApp.SetSystemVariable("CMDDIA", prevCmddia); } catch { }
-                if (prevCmdecho != null) try { AcadApp.SetSystemVariable("CMDECHO", prevCmdecho); } catch { }
-                if (prevPickfirst != null) try { AcadApp.SetSystemVariable("PICKFIRST", prevPickfirst); } catch { }
+                CleanupHooksAndVars();
+                throw;
             }
         }, timeoutMs: timeoutMs, bringToFront: bringToFront);
+
+        try
+        {
+            return await pendingLispTask;
+        }
+        finally
+        {
+            if (!cleanedUp)
+            {
+                try
+                {
+                    await _runtime.InvokeOnCadThreadAsync(_ =>
+                    {
+                        CleanupHooksAndVars();
+                        return true;
+                    }, requireDocument: false, timeoutMs: 5000);
+                }
+                catch { }
+            }
+        }
     }
 
     private static List<object> ParseCadCommandTokens(string line, List<ObjectId> upstreamIds)

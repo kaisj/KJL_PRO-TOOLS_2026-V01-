@@ -40,9 +40,7 @@ public sealed class BridgeRuntime
 {
     private readonly Dispatcher _uiDispatcher;
     private readonly ConcurrentQueue<Action> _idleQueue = new();
-#if ACAD2015
     private readonly ConcurrentQueue<Action<Document>> _cmdContextQueue = new();
-#endif
     private readonly HashSet<IntPtr> _hookedDocs = new();
     private readonly HashSet<IntPtr> _hookedDbs = new();
     private readonly object _eventLock = new();
@@ -281,17 +279,50 @@ public sealed class BridgeRuntime
 #endif
     }
 
-#if ACAD2015
     public void DrainCommandContextQueue()
     {
         var active = AcadApp.DocumentManager.MdiActiveDocument;
         if (active == null) return;
+        var batch = new List<Action<Document>>();
         while (_cmdContextQueue.TryDequeue(out var action))
+        {
+            batch.Add(action);
+        }
+        foreach (var action in batch)
         {
             action(active);
         }
     }
-#endif
+
+    public Task<T> EnqueueAfterSentCommandsAsync<T>(Document doc, Func<Document, T> work, int timeoutMs = 120000)
+    {
+        var tcs = CadHelpers.CreateAsyncTcs<T>();
+        var cts = new CancellationTokenSource(timeoutMs);
+        var reg = cts.Token.Register(() =>
+            tcs.TrySetException(new ApiException(504, "Délai d'attente dépassé après exécution du script AutoLISP.")));
+
+        _cmdContextQueue.Enqueue(activeDoc =>
+        {
+            try
+            {
+                var result = work(activeDoc);
+                tcs.TrySetResult(result);
+                RefreshSnapshot();
+            }
+            catch (Exception ex)
+            {
+                tcs.TrySetException(ex);
+            }
+            finally
+            {
+                reg.Dispose();
+                cts.Dispose();
+            }
+        });
+
+        doc.SendStringToExecute("_.KJL_EXEC_CMD ", true, false, false);
+        return tcs.Task;
+    }
 
     private void ScheduleRetry(Action action, int delayMs)
     {
@@ -413,7 +444,7 @@ public sealed class BridgeRuntime
                         command = trimmed,
                         document = docName,
                         layer = layerName,
-                        timestampMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                        timestampMs = CadHelpers.GetUnixTimeMilliseconds()
                     });
                     if (_recentCommands.Count > 25)
                     {

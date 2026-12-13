@@ -251,7 +251,7 @@ public sealed class CadTakeoffOps
             foreach (var item in linked)
             {
                 if (!string.IsNullOrEmpty(filterLayer)
-                    && !item.Config.TargetLayer.Equals(filterLayer, StringComparison.OrdinalIgnoreCase))
+                    && !CadHelpers.MatchesWildcardList(item.Config.TargetLayer, filterLayer))
                 {
                     continue;
                 }
@@ -319,7 +319,7 @@ public sealed class CadTakeoffOps
             foreach (var item in linked)
             {
                 if (!string.IsNullOrEmpty(filterLayer)
-                    && !item.Config.TargetLayer.Equals(filterLayer, StringComparison.OrdinalIgnoreCase))
+                    && !CadHelpers.MatchesWildcardList(item.Config.TargetLayer, filterLayer))
                 {
                     continue;
                 }

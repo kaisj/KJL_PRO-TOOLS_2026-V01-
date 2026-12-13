@@ -553,11 +553,9 @@ public sealed class PluginCommands
         );
     }
 
-#if ACAD2015
     [CommandMethod("KJL_EXEC_CMD", CommandFlags.Modal | CommandFlags.NoHistory)]
     public void ExecuteQueuedCommandWork()
     {
         PluginEntry.Runtime?.DrainCommandContextQueue();
     }
-#endif
 }
