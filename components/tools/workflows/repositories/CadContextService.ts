@@ -1,8 +1,12 @@
 import { CADService } from '../../../../bridge';
-import { readCachedJSON, writeCachedJSON } from '../../../../utils/localCache';
 import { workspaceStore } from '../../../../utils/workspaceStore';
 import type { SelectableBlockItem } from '../../BlockNameSelector';
 import type { SelectableLayerItem } from '../../LayerComboSelector';
+import type { ICadGateway } from '../ports/ICadGateway';
+import {
+  defaultBrowserStorage,
+  type IJsonCacheStorage,
+} from '../ports/IStorageProvider';
 
 export interface HydratedCadContext {
   layers: SelectableLayerItem[];
@@ -10,7 +14,31 @@ export interface HydratedCadContext {
   linetypes: string[];
 }
 
+export interface IWorkspaceContextStore {
+  getState(): { cadFileName: string };
+  getSection(key: 'layers' | 'blockCounter' | 'linetypes'): unknown;
+  updateSection(
+    key: 'layers' | 'blockCounter' | 'linetypes',
+    data: unknown,
+    cadFileName?: string
+  ): void;
+}
+
 export class CadContextService {
+  private readonly cadGateway: ICadGateway;
+  private readonly jsonStorage: IJsonCacheStorage;
+  private readonly workspace: IWorkspaceContextStore;
+
+  constructor(
+    cadGateway: ICadGateway = CADService,
+    jsonStorage: IJsonCacheStorage = defaultBrowserStorage,
+    workspace: IWorkspaceContextStore = workspaceStore
+  ) {
+    this.cadGateway = cadGateway;
+    this.jsonStorage = jsonStorage;
+    this.workspace = workspace;
+  }
+
   public normalizeLayers(raw: unknown): SelectableLayerItem[] {
     if (!Array.isArray(raw)) return [];
     const out: SelectableLayerItem[] = [];
@@ -47,16 +75,16 @@ export class CadContextService {
 
   public hydrateFromCache(activeFile: string): HydratedCadContext {
     const cacheSuffix = activeFile || 'default';
-    const wsState = workspaceStore.getState();
+    const wsState = this.workspace.getState();
     const matchesWs = !activeFile || wsState.cadFileName === activeFile;
 
     const layersData =
-      (matchesWs ? workspaceStore.getSection('layers') : undefined) ??
-      readCachedJSON<unknown[]>(`kjl_opt_layers_${cacheSuffix}`);
+      (matchesWs ? this.workspace.getSection('layers') : undefined) ??
+      this.jsonStorage.readJSON<unknown[]>(`kjl_opt_layers_${cacheSuffix}`);
     const blocksData =
-      (matchesWs ? workspaceStore.getSection('blockCounter') : undefined) ??
-      readCachedJSON<unknown[]>(`kjl_opt_block_list_${cacheSuffix}`);
-    const wsLinetypes = matchesWs ? workspaceStore.getSection('linetypes') : undefined;
+      (matchesWs ? this.workspace.getSection('blockCounter') : undefined) ??
+      this.jsonStorage.readJSON<unknown[]>(`kjl_opt_block_list_${cacheSuffix}`);
+    const wsLinetypes = matchesWs ? this.workspace.getSection('linetypes') : undefined;
 
     const linetypes =
       Array.isArray(wsLinetypes) && wsLinetypes.length > 0
@@ -82,13 +110,13 @@ export class CadContextService {
   }> {
     const cacheSuffix = activeFile || 'default';
     const [layersRaw, linetypesRaw] = await Promise.all([
-      CADService.fetchLayers(),
-      CADService.getLinetypes().catch(() => []),
+      this.cadGateway.fetchLayers(),
+      this.cadGateway.getLinetypes().catch(() => []),
     ]);
     const layers = this.normalizeLayers(layersRaw);
     if (Array.isArray(layersRaw) && layersRaw.length > 0) {
-      writeCachedJSON(`kjl_opt_layers_${cacheSuffix}`, layersRaw);
-      workspaceStore.updateSection('layers', layersRaw, activeFile);
+      this.jsonStorage.writeJSON(`kjl_opt_layers_${cacheSuffix}`, layersRaw);
+      this.workspace.updateSection('layers', layersRaw, activeFile);
     }
     let linetypes: string[] | undefined;
     if (Array.isArray(linetypesRaw) && linetypesRaw.length > 0) {
@@ -96,19 +124,19 @@ export class CadContextService {
         (lt): lt is string => typeof lt === 'string' && lt.trim().length > 0
       );
       linetypes = Array.from(new Set(['ByLayer', 'ByBlock', ...clean]));
-      workspaceStore.updateSection('linetypes', clean, activeFile);
+      this.workspace.updateSection('linetypes', clean, activeFile);
     }
     return { layers, linetypes };
   }
 
   public async refreshBlocks(activeFile: string): Promise<SelectableBlockItem[]> {
     const cacheSuffix = activeFile || 'default';
-    const res = await CADService.scanBlocks({ includeXrefs: false });
+    const res = await this.cadGateway.scanBlocks({ includeXrefs: false });
     const list = Array.isArray(res) ? res : Array.isArray(res?.blocks) ? res.blocks : [];
     const blocks = this.normalizeBlocks(list);
     if (list.length > 0) {
-      writeCachedJSON(`kjl_opt_block_list_${cacheSuffix}`, list);
-      workspaceStore.updateSection('blockCounter', list, activeFile);
+      this.jsonStorage.writeJSON(`kjl_opt_block_list_${cacheSuffix}`, list);
+      this.workspace.updateSection('blockCounter', list, activeFile);
     }
     return blocks;
   }

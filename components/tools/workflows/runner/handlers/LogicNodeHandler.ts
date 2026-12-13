@@ -47,7 +47,9 @@ export class LogicNodeHandler implements INodeHandler {
             processedCount: input.count,
           };
         }
-        const confirmed = await callbacks.onPauseRequest(node, input);
+        const confirmed = callbacks.onPauseRequest
+          ? await callbacks.onPauseRequest(node, input)
+          : false;
         if (!confirmed) {
           throw new Error('Pipeline interrompu par l’opérateur.');
         }

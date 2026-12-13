@@ -1,4 +1,5 @@
 import { CADService } from '../../../../../bridge';
+import type { ICadGateway } from '../../ports/ICadGateway';
 import type { WorkflowEntitySnapshot, WorkflowNode, WorkflowNodeType, WorkflowPayload } from '../../workflowTypes';
 import { PayloadUtils, SimulationDataFactory } from '../PayloadHelpers';
 import type { INodeHandler, NodeExecutionResult, RunWorkflowCallbacks } from '../types';
@@ -12,13 +13,19 @@ export class SourceNodeHandler implements INodeHandler {
     'source_manual_handles',
   ];
 
+  private readonly cadGateway: ICadGateway;
+
+  constructor(cadGateway: ICadGateway = CADService) {
+    this.cadGateway = cadGateway;
+  }
+
   public async execute(
     node: WorkflowNode,
     input: WorkflowPayload,
     callbacks: RunWorkflowCallbacks
   ): Promise<NodeExecutionResult> {
     const cfg = node.config || {};
-    const { dryRun } = callbacks;
+    const dryRun = Boolean(callbacks.dryRun);
 
     switch (node.type) {
       case 'source_query_entities':
@@ -67,7 +74,7 @@ export class SourceNodeHandler implements INodeHandler {
       };
     }
 
-    const res = await CADService.queryBatchObjects({
+    const res = await this.cadGateway.queryBatchObjects({
       layer: String(cfg.layer || '').trim() || undefined,
       entityType: String(cfg.entityType || 'ALL'),
       blockName: String(cfg.blockName || '').trim() || undefined,
@@ -131,7 +138,7 @@ export class SourceNodeHandler implements INodeHandler {
       };
     }
 
-    const res = await CADService.selectBatchObjects();
+    const res = await this.cadGateway.selectBatchObjects();
     const entitiesRaw = Array.isArray(res?.items)
       ? res.items
       : Array.isArray(res?.entities)
@@ -181,7 +188,7 @@ export class SourceNodeHandler implements INodeHandler {
       };
     }
 
-    const raw = await CADService.scanBlocks({ includeXrefs: Boolean(cfg.includeXrefs) });
+    const raw = await this.cadGateway.scanBlocks({ includeXrefs: Boolean(cfg.includeXrefs) });
     const blocks = Array.isArray(raw) ? raw : Array.isArray(raw?.blocks) ? raw.blocks : [];
     const blockNames = Array.from(
       new Set(
@@ -234,12 +241,12 @@ export class SourceNodeHandler implements INodeHandler {
       };
     }
 
-    const layersRaw = await CADService.fetchLayers();
+    const layersRaw = await this.cadGateway.fetchLayers();
     const layers = Array.isArray(layersRaw) ? layersRaw : [];
     let takeoffRows: any[] = [];
     if (cfg.includeTakeoff) {
       try {
-        const takeoff = await CADService.getLayerTakeoff(Number(cfg.unitScale || 1));
+        const takeoff = await this.cadGateway.getLayerTakeoff(Number(cfg.unitScale || 1));
         if (Array.isArray(takeoff)) takeoffRows = takeoff;
         else if (Array.isArray(takeoff?.layers)) takeoffRows = takeoff.layers;
       } catch {

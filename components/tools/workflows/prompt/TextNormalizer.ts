@@ -133,3 +133,5 @@ export class TextNormalizer {
     return merged;
   }
 }
+
+export const defaultTextNormalizer = new TextNormalizer();

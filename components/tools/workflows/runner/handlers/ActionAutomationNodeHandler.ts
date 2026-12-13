@@ -1,5 +1,6 @@
 import { CADService } from '../../../../../bridge';
 import { matchesWildcard } from '../../../../../utils/wildcardMatch';
+import type { ICadGateway } from '../../ports/ICadGateway';
 import type {
   WorkflowEntitySnapshot,
   WorkflowNode,
@@ -17,6 +18,12 @@ export class ActionAutomationNodeHandler implements INodeHandler {
     'action_sync_takeoff_mleaders',
     'action_edit_attributes',
   ];
+
+  private readonly cadGateway: ICadGateway;
+
+  constructor(cadGateway: ICadGateway = CADService) {
+    this.cadGateway = cadGateway;
+  }
 
   public async execute(
     node: WorkflowNode,
@@ -134,7 +141,7 @@ export class ActionAutomationNodeHandler implements INodeHandler {
       };
     }
 
-    const res = await CADService.executeCadCommand({
+    const res = await this.cadGateway.executeCadCommand({
       command,
       args,
       handles: selectionMode === 'pickfirst' ? input.handles : [],
@@ -241,7 +248,7 @@ export class ActionAutomationNodeHandler implements INodeHandler {
       };
     }
 
-    const res = await CADService.executeCadCommand({
+    const res = await this.cadGateway.executeCadCommand({
       scriptLines,
       handles: selectionMode === 'pickfirst' ? input.handles : [],
       selectionMode,
@@ -335,7 +342,7 @@ export class ActionAutomationNodeHandler implements INodeHandler {
       );
     }
 
-    const res = await CADService.distributeBlocksOnPolyline({
+    const res = await this.cadGateway.distributeBlocksOnPolyline({
       polylineHandle,
       mode:
         cfg.mode === 'equal_division' || cfg.mode === 'segment_midpoints'
@@ -450,7 +457,7 @@ export class ActionAutomationNodeHandler implements INodeHandler {
       };
     }
 
-    const takeoffRes = await CADService.getLayerTakeoff(unitScale);
+    const takeoffRes = await this.cadGateway.getLayerTakeoff(unitScale);
     const rawLayers: Array<Record<string, any>> = Array.isArray(takeoffRes)
       ? takeoffRes
       : Array.isArray(takeoffRes?.layers)
@@ -469,7 +476,7 @@ export class ActionAutomationNodeHandler implements INodeHandler {
     let syncedCount = 0;
     if (syncMLeaders) {
       try {
-        const syncRes = await CADService.syncTakeoffMLeaders(layerFilter || undefined, unitScale);
+        const syncRes = await this.cadGateway.syncTakeoffMLeaders(layerFilter || undefined, unitScale);
         syncedCount = Number(syncRes?.updatedCount ?? syncRes?.updated ?? syncRes?.synced ?? 0);
       } catch {
         // MLeader sync is optional
@@ -523,7 +530,7 @@ export class ActionAutomationNodeHandler implements INodeHandler {
       };
     }
 
-    const res = await CADService.batchEditAttributes({
+    const res = await this.cadGateway.batchEditAttributes({
       handles: targetHandles,
       attributeTag: attributeTag || undefined,
       mode,

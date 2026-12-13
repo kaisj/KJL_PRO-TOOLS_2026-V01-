@@ -1,4 +1,9 @@
+import {
+  defaultBrowserStorage,
+  type IKeyValueStorage,
+} from '../ports/IStorageProvider';
 import type { WorkflowDefinition } from '../workflowTypes';
+import { defaultTextNormalizer, TextNormalizer } from './TextNormalizer';
 import type {
   DistilledWorkflowStep,
   PromptMappingRule,
@@ -7,9 +12,17 @@ import type {
 
 export class PromptMappingRepository {
   private readonly storageKey: string;
+  private readonly storage: IKeyValueStorage;
+  private readonly normalizer: TextNormalizer;
 
-  constructor(storageKey: string = 'kjl_wf_prompt_mappings_v1') {
+  constructor(
+    storageKey: string = 'kjl_wf_prompt_mappings_v1',
+    storage: IKeyValueStorage = defaultBrowserStorage,
+    normalizer: TextNormalizer = defaultTextNormalizer
+  ) {
     this.storageKey = storageKey;
+    this.storage = storage;
+    this.normalizer = normalizer;
   }
 
   private fixBrokenFrenchKeywords(txt: string): string {
@@ -26,18 +39,12 @@ export class PromptMappingRepository {
   }
 
   public normalizeRuleText(input: string): string {
-    return String(input || '')
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '')
-      .toLowerCase()
-      .replace(/[’‘`]/g, "'")
-      .replace(/\s+/g, ' ')
-      .trim();
+    return this.normalizer.normalize(input);
   }
 
   public loadAll(): PromptMappingRule[] {
     try {
-      const raw = localStorage.getItem(this.storageKey);
+      const raw = this.storage.getItem(this.storageKey);
       const parsed = raw ? JSON.parse(raw) : [];
       if (!Array.isArray(parsed)) return [];
       let changed = false;
@@ -71,7 +78,7 @@ export class PromptMappingRepository {
 
   public saveAll(mappings: PromptMappingRule[]): void {
     try {
-      localStorage.setItem(this.storageKey, JSON.stringify(mappings));
+      this.storage.setItem(this.storageKey, JSON.stringify(mappings));
     } catch {
       // ignore storage quota/private mode errors
     }

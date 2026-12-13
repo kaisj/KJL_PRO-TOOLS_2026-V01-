@@ -1,4 +1,6 @@
 import { CADService } from '../../../../bridge';
+import type { ICadGateway } from '../ports/ICadGateway';
+import type { ISpreadsheetExporter } from '../ports/ISpreadsheetExporter';
 import type {
   WorkflowDefinition,
   WorkflowEdge,
@@ -8,6 +10,7 @@ import type {
   WorkflowRevertRecord,
 } from '../workflowTypes';
 import { PayloadUtils } from './PayloadHelpers';
+import { WorkflowEventBus } from './WorkflowEventBus';
 import { ActionAutomationNodeHandler } from './handlers/ActionAutomationNodeHandler';
 import { ActionCadNodeHandler } from './handlers/ActionCadNodeHandler';
 import { LogicNodeHandler } from './handlers/LogicNodeHandler';
@@ -16,8 +19,16 @@ import { SourceNodeHandler } from './handlers/SourceNodeHandler';
 import type {
   INodeHandler,
   NodeExecutionResult,
+  ResolvedRunCallbacks,
   RunWorkflowCallbacks,
 } from './types';
+
+export interface WorkflowEngineDependencies {
+  registry?: NodeHandlerRegistry;
+  cadGateway?: ICadGateway;
+  spreadsheetExporter?: ISpreadsheetExporter;
+  eventBus?: WorkflowEventBus;
+}
 
 export class NodeHandlerRegistry {
   private readonly handlers = new Map<WorkflowNodeType, INodeHandler>();
@@ -36,28 +47,72 @@ export class NodeHandlerRegistry {
     return this.handlers.get(type);
   }
 
-  public static createDefault(): NodeHandlerRegistry {
+  public static createDefault(
+    cadGateway: ICadGateway = CADService,
+    spreadsheetExporter?: ISpreadsheetExporter
+  ): NodeHandlerRegistry {
     return new NodeHandlerRegistry([
-      new SourceNodeHandler(),
+      new SourceNodeHandler(cadGateway),
       new LogicNodeHandler(),
-      new ActionCadNodeHandler(),
-      new ActionAutomationNodeHandler(),
-      new OutputNodeHandler(),
+      new ActionCadNodeHandler(cadGateway),
+      new ActionAutomationNodeHandler(cadGateway),
+      new OutputNodeHandler(cadGateway, spreadsheetExporter),
     ]);
   }
 }
 
 export class WorkflowExecutionEngine {
   private readonly registry: NodeHandlerRegistry;
+  private readonly defaultEventBus?: WorkflowEventBus;
 
-  constructor(registry: NodeHandlerRegistry = NodeHandlerRegistry.createDefault()) {
-    this.registry = registry;
+  constructor(depsOrRegistry?: NodeHandlerRegistry | WorkflowEngineDependencies) {
+    if (depsOrRegistry instanceof NodeHandlerRegistry) {
+      this.registry = depsOrRegistry;
+    } else if (depsOrRegistry) {
+      this.defaultEventBus = depsOrRegistry.eventBus;
+      this.registry =
+        depsOrRegistry.registry ??
+        NodeHandlerRegistry.createDefault(
+          depsOrRegistry.cadGateway ?? CADService,
+          depsOrRegistry.spreadsheetExporter
+        );
+    } else {
+      this.registry = NodeHandlerRegistry.createDefault();
+    }
+  }
+
+  private resolveCallbacks(raw: RunWorkflowCallbacks = {}): ResolvedRunCallbacks {
+    const bus = raw.eventBus ?? this.defaultEventBus;
+    return {
+      dryRun: Boolean(raw.dryRun),
+      activeFile: raw.activeFile,
+      simulationContext: raw.simulationContext,
+      signal: raw.signal ?? new AbortController().signal,
+      eventBus: bus,
+      onNodeState: (nodeId, state) => {
+        raw.onNodeState?.(nodeId, state);
+        bus?.emit('node:state', { nodeId, state });
+      },
+      onEdgeState: (edgeId, status) => {
+        raw.onEdgeState?.(edgeId, status);
+        bus?.emit('edge:state', { edgeId, status });
+      },
+      onLog: (entry) => {
+        raw.onLog?.(entry);
+        bus?.emit('log:entry', entry);
+      },
+      onPauseRequest: raw.onPauseRequest ?? (async () => false),
+      onRevertRecord: (record) => {
+        raw.onRevertRecord?.(record);
+        bus?.emit('revert:recorded', record);
+      },
+    };
   }
 
   public async executeSingleNode(
     node: WorkflowNode,
     input: WorkflowPayload,
-    callbacks: RunWorkflowCallbacks
+    callbacks: RunWorkflowCallbacks = {}
   ): Promise<NodeExecutionResult> {
     const handler = this.registry.resolve(node.type);
     if (!handler) {
@@ -102,8 +157,9 @@ export class WorkflowExecutionEngine {
 
   public async run(
     workflow: WorkflowDefinition,
-    callbacks: RunWorkflowCallbacks
+    rawCallbacks: RunWorkflowCallbacks = {}
   ): Promise<{ success: boolean; aborted: boolean }> {
+    const callbacks = this.resolveCallbacks(rawCallbacks);
     const nodeMap = new Map<string, WorkflowNode>(workflow.nodes.map((n) => [n.id, n]));
     const outgoing = new Map<string, WorkflowEdge[]>();
     const incoming = new Map<string, WorkflowEdge[]>();
@@ -328,7 +384,7 @@ export class WorkflowExecutionEngine {
     outputs: Map<string, WorkflowPayload>;
     edgeState: Map<string, 'success' | 'skipped' | 'error'>;
     loopHandledNodes: Set<string>;
-    callbacks: RunWorkflowCallbacks;
+    callbacks: ResolvedRunCallbacks;
     nextLogId: (prefix: string) => string;
   }): Promise<{ hasFatalError: boolean; aborted: boolean }> {
     const {
@@ -649,6 +705,12 @@ export class WorkflowExecutionEngine {
 }
 
 export class WorkflowReverter {
+  private readonly cadGateway: ICadGateway;
+
+  constructor(cadGateway: ICadGateway = CADService) {
+    this.cadGateway = cadGateway;
+  }
+
   public async revert(records: WorkflowRevertRecord[]): Promise<number> {
     let restoredTotal = 0;
     for (let i = records.length - 1; i >= 0; i--) {
@@ -657,7 +719,7 @@ export class WorkflowReverter {
       const created = (rec.createdHandles || []).filter(Boolean);
       if (created.length > 0) {
         try {
-          const del = await CADService.deleteHandles(created);
+          const del = await this.cadGateway.deleteHandles(created);
           restoredTotal += Number(del?.deletedCount ?? created.length);
         } catch {
           // continue; property restore may still be possible
@@ -691,7 +753,7 @@ export class WorkflowReverter {
 
       for (const g of groups.values()) {
         try {
-          const res = await CADService.batchProcessObjects({
+          const res = await this.cadGateway.batchProcessObjects({
             handles: g.handles,
             layer: g.layer,
             color: g.color,

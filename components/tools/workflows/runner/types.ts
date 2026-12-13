@@ -10,21 +10,34 @@ import type {
   WorkflowRevertRecord,
 } from '../workflowTypes';
 
+import type { WorkflowEventBus, WorkflowEdgeStatus } from './WorkflowEventBus';
+
 export interface WorkflowSimulationContext {
   layers?: Array<{ name: string; color?: string; linetype?: string }>;
   blocks?: Array<{ name: string; count?: number; type?: string }>;
 }
 
 export interface RunWorkflowCallbacks {
+  dryRun?: boolean;
+  activeFile?: string;
+  simulationContext?: WorkflowSimulationContext;
+  signal?: AbortSignal;
+  eventBus?: WorkflowEventBus;
+  onNodeState?: (nodeId: string, state: NodeExecutionState) => void;
+  onEdgeState?: (edgeId: string, status: WorkflowEdgeStatus) => void;
+  onLog?: (entry: WorkflowLogEntry) => void;
+  onPauseRequest?: (node: WorkflowNode, input: WorkflowPayload) => Promise<boolean>;
+  onRevertRecord?: (record: WorkflowRevertRecord) => void;
+}
+
+export interface ResolvedRunCallbacks {
   dryRun: boolean;
   activeFile?: string;
   simulationContext?: WorkflowSimulationContext;
   signal: AbortSignal;
+  eventBus?: WorkflowEventBus;
   onNodeState: (nodeId: string, state: NodeExecutionState) => void;
-  onEdgeState: (
-    edgeId: string,
-    status: 'idle' | 'active' | 'success' | 'skipped' | 'error'
-  ) => void;
+  onEdgeState: (edgeId: string, status: WorkflowEdgeStatus) => void;
   onLog: (entry: WorkflowLogEntry) => void;
   onPauseRequest: (node: WorkflowNode, input: WorkflowPayload) => Promise<boolean>;
   onRevertRecord: (record: WorkflowRevertRecord) => void;

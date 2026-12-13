@@ -1,7 +1,59 @@
-import express, { type Express, type Request, type Response } from 'express';
+import express, {
+  type Express,
+  type NextFunction,
+  type Request,
+  type Response,
+} from 'express';
 import fs from 'fs';
 import path from 'path';
+import { pathToFileURL } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+
+export class AiServiceError extends Error {
+  public readonly httpStatus: number;
+  public readonly code: string;
+
+  constructor(message: string, httpStatus: number, code: string) {
+    super(message);
+    this.name = new.target.name;
+    this.httpStatus = httpStatus;
+    this.code = code;
+  }
+}
+
+export class AiValidationError extends AiServiceError {
+  constructor(message: string, code: 'INVALID_PROMPT' | 'PROMPT_TOO_LONG' = 'INVALID_PROMPT') {
+    super(message, 400, code);
+  }
+}
+
+export class AiNotConfiguredError extends AiServiceError {
+  constructor(
+    message = 'Clé Gemini serveur (GEMINI_API_KEY) non configurée. Le moteur local déterministe et vos règles mémorisées restent utilisables.'
+  ) {
+    super(message, 503, 'AI_NOT_CONFIGURED');
+  }
+}
+
+export class AiEmptyResponseError extends AiServiceError {
+  constructor(message = 'Le modèle Gemini a renvoyé une réponse vide.') {
+    super(message, 502, 'EMPTY_AI_RESPONSE');
+  }
+}
+
+export class AiNoValidStepsError extends AiServiceError {
+  constructor(message = "L'IA n'a pu extraire aucune étape valide du catalogue KJL.") {
+    super(message, 422, 'NO_VALID_STEPS');
+  }
+}
+
+export class AiUpstreamError extends AiServiceError {
+  constructor(status: number, message: string) {
+    const httpStatus = status >= 400 && status < 600 ? status : 500;
+    const code = status === 429 ? 'RATE_LIMITED' : 'AI_UPSTREAM_ERROR';
+    super(`Échec Gemini (${httpStatus}) : ${message}`, httpStatus, code);
+  }
+}
 
 const VALID_NODE_TYPES = [
   'source_query_entities',
@@ -266,6 +318,8 @@ Règles métier importantes :
 export class GeminiWorkflowService {
   private readonly configProvider: GeminiConfigProvider;
   private readonly promptBuilder: WorkflowSchemaPromptBuilder;
+  private cachedApiKey = '';
+  private cachedClient: GoogleGenAI | null = null;
 
   constructor(
     configProvider: GeminiConfigProvider = new GeminiConfigProvider(),
@@ -273,6 +327,17 @@ export class GeminiWorkflowService {
   ) {
     this.configProvider = configProvider;
     this.promptBuilder = promptBuilder;
+  }
+
+  private getClient(apiKey: string): GoogleGenAI {
+    if (!this.cachedClient || this.cachedApiKey !== apiKey) {
+      this.cachedApiKey = apiKey;
+      this.cachedClient = new GoogleGenAI({
+        apiKey,
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+    }
+    return this.cachedClient;
   }
 
   public getStatus(): { available: boolean; model: string } {
@@ -291,35 +356,21 @@ export class GeminiWorkflowService {
   }) {
     const apiKey = this.configProvider.resolveApiKey();
     if (!apiKey) {
-      const err: any = new Error(
-        'Clé Gemini serveur (GEMINI_API_KEY) non configurée. Le moteur local déterministe et vos règles mémorisées restent utilisables.'
-      );
-      err.httpStatus = 503;
-      err.code = 'AI_NOT_CONFIGURED';
-      throw err;
+      throw new AiNotConfiguredError();
     }
 
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-    });
+    const ai = this.getClient(apiKey);
     const userContent = this.promptBuilder.buildUserContext(params);
     const response = await this.generateWithRetry(ai, userContent);
     const rawText = response.text || '';
     if (!rawText.trim()) {
-      const err: any = new Error('Le modèle Gemini a renvoyé une réponse vide.');
-      err.httpStatus = 502;
-      err.code = 'EMPTY_AI_RESPONSE';
-      throw err;
+      throw new AiEmptyResponseError();
     }
 
     const parsed = JSON.parse(rawText);
     const normalized = this.promptBuilder.normalizeParsedOutput(parsed);
     if (normalized.steps.length === 0) {
-      const err: any = new Error("L'IA n'a pu extraire aucune étape valide du catalogue KJL.");
-      err.httpStatus = 422;
-      err.code = 'NO_VALID_STEPS';
-      throw err;
+      throw new AiNoValidStepsError();
     }
 
     return {
@@ -365,6 +416,7 @@ export class WorkflowAiServer {
     this.app = express();
     this.service = service;
     this.configureRoutes();
+    this.configureErrorHandler();
   }
 
   private configureRoutes(): void {
@@ -379,60 +431,68 @@ export class WorkflowAiServer {
       });
     });
 
-    this.app.post('/api/workflow/nl_parse', async (req: Request, res: Response) => {
-      const prompt = String(req.body?.prompt || '').trim();
-      if (!prompt) {
-        res.status(400).json({
-          success: false,
-          code: 'INVALID_PROMPT',
-          error: 'La commande texte est vide.',
-        });
-        return;
+    this.app.post(
+      '/api/workflow/nl_parse',
+      async (req: Request, res: Response, next: NextFunction) => {
+        try {
+          const prompt = String(req.body?.prompt || '').trim();
+          if (!prompt) {
+            throw new AiValidationError('La commande texte est vide.', 'INVALID_PROMPT');
+          }
+          if (prompt.length > 2500) {
+            throw new AiValidationError(
+              'La commande dépasse la limite autorisée (2500 caractères).',
+              'PROMPT_TOO_LONG'
+            );
+          }
+
+          const result = await this.service.parseNaturalLanguageWorkflow({
+            prompt,
+            activeFile: String(req.body?.activeFile || '').trim(),
+            availableLayers: Array.isArray(req.body?.availableLayers)
+              ? req.body.availableLayers.slice(0, 40).map(String)
+              : [],
+            availableBlocks: Array.isArray(req.body?.availableBlocks)
+              ? req.body.availableBlocks.slice(0, 40).map(String)
+              : [],
+            addValidationBeforeDestructive: Boolean(
+              req.body?.addValidationBeforeDestructive ?? true
+            ),
+          });
+          res.json(result);
+        } catch (err: unknown) {
+          next(err);
+        }
       }
-      if (prompt.length > 2500) {
-        res.status(400).json({
+    );
+  }
+
+  private configureErrorHandler(): void {
+    this.app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+      if (err instanceof AiServiceError) {
+        res.status(err.httpStatus).json({
           success: false,
-          code: 'PROMPT_TOO_LONG',
-          error: 'La commande dépasse la limite autorisée (2500 caractères).',
+          code: err.code,
+          error: err.message,
         });
         return;
       }
 
-      try {
-        const result = await this.service.parseNaturalLanguageWorkflow({
-          prompt,
-          activeFile: String(req.body?.activeFile || '').trim(),
-          availableLayers: Array.isArray(req.body?.availableLayers)
-            ? req.body.availableLayers.slice(0, 40).map(String)
-            : [],
-          availableBlocks: Array.isArray(req.body?.availableBlocks)
-            ? req.body.availableBlocks.slice(0, 40).map(String)
-            : [],
-          addValidationBeforeDestructive: Boolean(
-            req.body?.addValidationBeforeDestructive ?? true
-          ),
-        });
-        res.json(result);
-      } catch (err: any) {
-        if (err?.httpStatus && err?.code) {
-          res.status(err.httpStatus).json({
-            success: false,
-            code: err.code,
-            error: err.message,
-          });
-          return;
-        }
-        const status = Number(err?.status ?? err?.code ?? 500);
-        const httpStatus = status >= 400 && status < 600 ? status : 500;
-        const message =
-          err instanceof Error ? err.message : 'Erreur inattendue lors de l’appel Gemini.';
-        res.status(httpStatus).json({
-          success: false,
-          code: status === 429 ? 'RATE_LIMITED' : 'AI_UPSTREAM_ERROR',
-          error: `Échec Gemini (${httpStatus}) : ${message}`,
-        });
-      }
+      const raw = err as { status?: number | string; code?: number | string; message?: string };
+      const status = Number(raw?.status ?? raw?.code ?? 500);
+      const message =
+        err instanceof Error ? err.message : 'Erreur inattendue lors de l’appel Gemini.';
+      const wrapped = new AiUpstreamError(status, message);
+      res.status(wrapped.httpStatus).json({
+        success: false,
+        code: wrapped.code,
+        error: wrapped.message,
+      });
     });
+  }
+
+  public getApp(): Express {
+    return this.app;
   }
 
   public start(port: number): void {
@@ -443,6 +503,13 @@ export class WorkflowAiServer {
   }
 }
 
-const AI_PORT = Number(process.env.KJL_AI_PORT || 5001);
-const workflowAiServer = new WorkflowAiServer();
-workflowAiServer.start(AI_PORT);
+const isDirectEntry =
+  typeof process !== 'undefined' &&
+  Boolean(process.argv[1]) &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+
+if (isDirectEntry) {
+  const AI_PORT = Number(process.env.KJL_AI_PORT || 5001);
+  const workflowAiServer = new WorkflowAiServer();
+  workflowAiServer.start(AI_PORT);
+}

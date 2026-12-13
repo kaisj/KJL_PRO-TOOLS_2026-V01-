@@ -1,5 +1,9 @@
-import * as XLSX from 'xlsx';
 import { CADService } from '../../../../../bridge';
+import type { ICadGateway } from '../../ports/ICadGateway';
+import {
+  XlsxSpreadsheetExporter,
+  type ISpreadsheetExporter,
+} from '../../ports/ISpreadsheetExporter';
 import type { WorkflowNode, WorkflowNodeType, WorkflowPayload } from '../../workflowTypes';
 import { PayloadUtils } from '../PayloadHelpers';
 import type { INodeHandler, NodeExecutionResult, RunWorkflowCallbacks } from '../types';
@@ -11,6 +15,17 @@ export class OutputNodeHandler implements INodeHandler {
     'output_export_excel',
     'output_summary_report',
   ];
+
+  private readonly cadGateway: ICadGateway;
+  private readonly spreadsheetExporter: ISpreadsheetExporter;
+
+  constructor(
+    cadGateway: ICadGateway = CADService,
+    spreadsheetExporter: ISpreadsheetExporter = new XlsxSpreadsheetExporter()
+  ) {
+    this.cadGateway = cadGateway;
+    this.spreadsheetExporter = spreadsheetExporter;
+  }
 
   public async execute(
     node: WorkflowNode,
@@ -81,7 +96,7 @@ export class OutputNodeHandler implements INodeHandler {
       };
     }
 
-    const res = await CADService.createCADTable(normalizedRows, {
+    const res = await this.cadGateway.createCADTable(normalizedRows, {
       title,
       headerName: String(cfg.headerName || 'Élément / Calque'),
       headerCount: String(cfg.headerCount || 'Valeur / Qté'),
@@ -121,7 +136,7 @@ export class OutputNodeHandler implements INodeHandler {
         processedCount: 0,
       };
     }
-    await CADService.zoomEntity({
+    await this.cadGateway.zoomEntity({
       handle,
       expectedDocument: callbacks.activeFile || undefined,
       bringToFront: cfg.bringToFront !== false,
@@ -177,7 +192,7 @@ export class OutputNodeHandler implements INodeHandler {
       >();
       if (!callbacks.dryRun) {
         try {
-          const pts = await CADService.getBlockInsertionPoints({ includeXrefs: false });
+          const pts = await this.cadGateway.getBlockInsertionPoints({ includeXrefs: false });
           const list = Array.isArray(pts)
             ? pts
             : Array.isArray((pts as any)?.items)
@@ -262,12 +277,12 @@ export class OutputNodeHandler implements INodeHandler {
       callbacks.activeFile
     );
     const prefix = prefixRaw.replace(/[^\w\-]+/g, '_');
-    const ws = XLSX.utils.json_to_sheet(rows);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, wantsCoordinates ? 'Coordonnees' : 'Workflow_CAD');
-    const ext = cfg.format === 'csv' ? 'csv' : 'xlsx';
-    XLSX.writeFile(wb, `${prefix}_${new Date().toISOString().slice(0, 10)}.${ext}`, {
-      bookType: ext,
+    const ext: 'xlsx' | 'csv' = cfg.format === 'csv' ? 'csv' : 'xlsx';
+    this.spreadsheetExporter.exportRows({
+      rows,
+      sheetName: wantsCoordinates ? 'Coordonnees' : 'Workflow_CAD',
+      fileName: `${prefix}_${new Date().toISOString().slice(0, 10)}.${ext}`,
+      format: ext,
     });
 
     return {

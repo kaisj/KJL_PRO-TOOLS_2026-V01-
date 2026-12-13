@@ -1,12 +1,20 @@
-import { readCachedJSON, writeCachedJSON } from '../../../../utils/localCache';
+import {
+  defaultBrowserStorage,
+  type IJsonCacheStorage,
+} from '../ports/IStorageProvider';
 import { createWorkflowNode } from '../workflowTemplates';
 import type { WorkflowDefinition, WorkflowEdge, WorkflowNode } from '../workflowTypes';
 
 export class WorkflowRepository {
   private readonly storageKey: string;
+  private readonly jsonStorage: IJsonCacheStorage;
 
-  constructor(storageKey: string = 'kjl_workflows_saved_v1') {
+  constructor(
+    storageKey: string = 'kjl_workflows_saved_v1',
+    jsonStorage: IJsonCacheStorage = defaultBrowserStorage
+  ) {
     this.storageKey = storageKey;
+    this.jsonStorage = jsonStorage;
   }
 
   public clone(def: WorkflowDefinition): WorkflowDefinition {
@@ -18,12 +26,12 @@ export class WorkflowRepository {
   }
 
   public loadAll(): WorkflowDefinition[] {
-    const stored = readCachedJSON<WorkflowDefinition[]>(this.storageKey);
+    const stored = this.jsonStorage.readJSON<WorkflowDefinition[]>(this.storageKey);
     return Array.isArray(stored) ? stored : [];
   }
 
   public saveAll(list: WorkflowDefinition[]): void {
-    writeCachedJSON(this.storageKey, list);
+    this.jsonStorage.writeJSON(this.storageKey, list);
   }
 
   public save(

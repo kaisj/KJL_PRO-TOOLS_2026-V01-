@@ -1,4 +1,5 @@
 import { CADService } from '../../../../../bridge';
+import type { ICadGateway } from '../../ports/ICadGateway';
 import type { WorkflowNode, WorkflowNodeType, WorkflowPayload } from '../../workflowTypes';
 import { PayloadUtils, SimulationDataFactory } from '../PayloadHelpers';
 import type { INodeHandler, NodeExecutionResult, RunWorkflowCallbacks } from '../types';
@@ -15,6 +16,12 @@ export class ActionCadNodeHandler implements INodeHandler {
     'action_transform_handles',
     'action_replace_blocks',
   ];
+
+  private readonly cadGateway: ICadGateway;
+
+  constructor(cadGateway: ICadGateway = CADService) {
+    this.cadGateway = cadGateway;
+  }
 
   public async execute(
     node: WorkflowNode,
@@ -70,7 +77,7 @@ export class ActionCadNodeHandler implements INodeHandler {
       };
     }
 
-    await CADService.applyLayers([
+    await this.cadGateway.applyLayers([
       {
         name,
         color: String(cfg.color || '7'),
@@ -142,14 +149,14 @@ export class ActionCadNodeHandler implements INodeHandler {
     }
 
     if (input.entities.length > 0) {
-      callbacks.onRevertRecord({
+      callbacks.onRevertRecord?.({
         nodeId: node.id,
         nodeLabel: node.label,
         snapshots: input.entities.map((e) => ({ ...e })),
       });
     }
 
-    const res = await CADService.batchProcessObjects({
+    const res = await this.cadGateway.batchProcessObjects({
       handles,
       layer: targetLayer,
       newLayerColor: String(cfg.newLayerColor || '').trim() || undefined,
@@ -196,7 +203,7 @@ export class ActionCadNodeHandler implements INodeHandler {
     if (names.length === 0) {
       throw new Error('Aucun nom de bloc fourni ou transmis en amont.');
     }
-    const res = await CADService.colorizeSelectedBlocks({
+    const res = await this.cadGateway.colorizeSelectedBlocks({
       ...colorPayload,
       names,
       expectedDocument: callbacks.activeFile || undefined,
@@ -227,7 +234,7 @@ export class ActionCadNodeHandler implements INodeHandler {
     if (names.length === 0) {
       throw new Error('Aucun bloc à mettre en surbrillance.');
     }
-    const res = await CADService.highlightBlocks(names, {
+    const res = await this.cadGateway.highlightBlocks(names, {
       expectedDocument: callbacks.activeFile || undefined,
       paddingPercent: Number(cfg.paddingPercent ?? 18),
       transparency: Number(cfg.transparency ?? 65),
@@ -253,7 +260,7 @@ export class ActionCadNodeHandler implements INodeHandler {
         processedCount: 0,
       };
     }
-    const res = await CADService.clearBlockHighlights(callbacks.activeFile || undefined);
+    const res = await this.cadGateway.clearBlockHighlights(callbacks.activeFile || undefined);
     return {
       output: input,
       branchTaken: 'out',
@@ -302,7 +309,7 @@ export class ActionCadNodeHandler implements INodeHandler {
       };
     }
 
-    const res = await CADService.runDrawingCleanup({
+    const res = await this.cadGateway.runDrawingCleanup({
       audit: cfg.audit !== false,
       fixErrors: cfg.fixErrors !== false,
       overkill: cfg.overkill !== false,
@@ -355,7 +362,7 @@ export class ActionCadNodeHandler implements INodeHandler {
           processedCount: 2,
         };
       }
-      const prev = await CADService.previewPurgeBlocks();
+      const prev = await this.cadGateway.previewPurgeBlocks();
       const count = Array.isArray(prev?.blocks) ? prev.blocks.length : Number(prev?.count ?? 0);
       return {
         output: input,
@@ -365,7 +372,7 @@ export class ActionCadNodeHandler implements INodeHandler {
       };
     }
 
-    const res = await CADService.purgeUnusedBlocks();
+    const res = await this.cadGateway.purgeUnusedBlocks();
     const purgedCount = Number(
       res?.purgedCount ?? (Array.isArray(res?.purged) ? res.purged.length : 0)
     );
@@ -439,7 +446,7 @@ export class ActionCadNodeHandler implements INodeHandler {
       throw new Error('Aucune entité à transformer (flux amont vide).');
     }
 
-    const res = await CADService.transformHandles({
+    const res = await this.cadGateway.transformHandles({
       handles,
       mode: safeMode,
       dx: Number(cfg.dx ?? 0),
@@ -479,7 +486,7 @@ export class ActionCadNodeHandler implements INodeHandler {
       : [];
 
     if (createdHandles.length > 0) {
-      callbacks.onRevertRecord({
+      callbacks.onRevertRecord?.({
         nodeId: node.id,
         nodeLabel: node.label,
         snapshots: [],
@@ -555,7 +562,7 @@ export class ActionCadNodeHandler implements INodeHandler {
     if (sourceBlockNames.length === 0 || !targetBlockName) {
       throw new Error('Précisez les blocs source et le bloc cible.');
     }
-    const res = await CADService.replaceBlocks({
+    const res = await this.cadGateway.replaceBlocks({
       expectedDocument: callbacks.activeFile || undefined,
       sourceBlockNames,
       sourceMode: 'drawing',

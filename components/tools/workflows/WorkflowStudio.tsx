@@ -14,6 +14,7 @@ import { promptMappingRepository } from './prompt/PromptMappingRepository';
 import type { PromptIntentOption, PromptMappingRule } from './prompt/promptMappingTypes';
 import { cadContextService } from './repositories/CadContextService';
 import { workflowRepository } from './repositories/WorkflowRepository';
+import { defaultBrowserStorage } from './ports/IStorageProvider';
 import { WorkflowLogsDrawer } from './ui/WorkflowLogsDrawer';
 import { WorkflowNodePalette } from './ui/WorkflowNodePalette';
 import { WorkflowPromptBar } from './ui/WorkflowPromptBar';
@@ -47,18 +48,12 @@ function downloadJsonBlob(filename: string, jsonText: string): void {
 }
 
 function readBoolPref(key: string, defaultValue: boolean): boolean {
-  try {
-    const val = localStorage.getItem(key);
-    return val === null ? defaultValue : val === '1';
-  } catch {
-    return defaultValue;
-  }
+  const val = defaultBrowserStorage.getItem(key);
+  return val === null ? defaultValue : val === '1';
 }
 
 function writeBoolPref(key: string, value: boolean): void {
-  try {
-    localStorage.setItem(key, value ? '1' : '0');
-  } catch {}
+  defaultBrowserStorage.setItem(key, value ? '1' : '0');
 }
 
 const WorkflowStudio: React.FC<WorkflowStudioProps> = ({

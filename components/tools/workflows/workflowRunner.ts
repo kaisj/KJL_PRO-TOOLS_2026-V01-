@@ -4,19 +4,31 @@ import {
   NodeHandlerRegistry,
   WorkflowExecutionEngine,
   WorkflowReverter,
+  type WorkflowEngineDependencies,
 } from './runner/WorkflowRunner';
+import { WorkflowEventBus, type WorkflowEdgeStatus } from './runner/WorkflowEventBus';
 import type {
   RunWorkflowCallbacks,
   WorkflowSimulationContext,
 } from './runner/types';
 import type { WorkflowDefinition, WorkflowRevertRecord } from './workflowTypes';
 
-export type { RunWorkflowCallbacks, WorkflowSimulationContext };
-export { NodeHandlerRegistry, WorkflowExecutionEngine, WorkflowReverter };
+export type {
+  RunWorkflowCallbacks,
+  WorkflowSimulationContext,
+  WorkflowEngineDependencies,
+  WorkflowEdgeStatus,
+};
+export {
+  NodeHandlerRegistry,
+  WorkflowExecutionEngine,
+  WorkflowReverter,
+  WorkflowEventBus,
+};
 
 export async function runWorkflowPipeline(
   workflow: WorkflowDefinition,
-  callbacks: RunWorkflowCallbacks
+  callbacks: RunWorkflowCallbacks = {}
 ): Promise<{ success: boolean; aborted: boolean }> {
   return defaultWorkflowEngine.run(workflow, callbacks);
 }
