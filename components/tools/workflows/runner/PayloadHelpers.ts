@@ -37,8 +37,10 @@ export class PayloadUtils {
       }
       for (const ent of item.entities) {
         if (ent.handle) {
+          const key = ent.handle.toUpperCase();
           handleSet.add(ent.handle);
-          entityMap.set(ent.handle.toUpperCase(), ent);
+          const prev = entityMap.get(key);
+          entityMap.set(key, prev ? { ...prev, ...ent, x: ent.x ?? prev.x, y: ent.y ?? prev.y, z: ent.z ?? prev.z, blockName: ent.blockName ?? prev.blockName } : ent);
         }
       }
       for (const bn of item.blockNames) {
@@ -229,6 +231,37 @@ export class PayloadUtils {
               matchesWildcard(n, blockPattern, { multiPattern: true, allowOrKeyword: true })
           );
 
+    const filteredSummaryRows =
+      input.entities.length > 0
+        ? filteredEntities
+        : input.blocks.length > 0
+          ? filteredBlocks
+          : input.summaryRows.filter((row) => {
+              const name = String(row.blockName || row.Bloc || row.name || row.Name || '');
+              const layer = String(row.layer || row.Layer || row.Calque || '');
+              const rowType = String(row.entityType || row.type || row.Type || '');
+              const countVal = Number(row.count ?? row.Count ?? row.total ?? 1);
+              if (
+                blockPattern &&
+                (!name || !matchesWildcard(name, blockPattern, { multiPattern: true, allowOrKeyword: true }))
+              ) {
+                return false;
+              }
+              if (
+                layerPattern &&
+                (!layer || !matchesWildcard(layer, layerPattern, { multiPattern: true, allowOrKeyword: true }))
+              ) {
+                return false;
+              }
+              if (entityType !== 'ALL' && rowType && !rowType.toUpperCase().includes(entityType)) {
+                return false;
+              }
+              if (Number.isFinite(minBlockCount) && minBlockCount > 0 && countVal < minBlockCount) {
+                return false;
+              }
+              return true;
+            });
+
     const count =
       filteredEntities.length > 0
         ? filteredEntities.length
@@ -242,6 +275,7 @@ export class PayloadUtils {
       entities: filteredEntities,
       blocks: filteredBlocks,
       blockNames,
+      summaryRows: filteredSummaryRows,
       count,
     };
   }
@@ -280,19 +314,48 @@ export class PayloadUtils {
     );
   }
 
+  private static parseFiniteCoord(val: unknown): number | undefined {
+    if (val === undefined || val === null || val === '') return undefined;
+    const n = Number(val);
+    return Number.isFinite(n) ? n : undefined;
+  }
+
+  public static extractPointCoords(raw: any): { x?: number; y?: number; z?: number } {
+    if (!raw || typeof raw !== 'object') return {};
+    const pt = raw.position ?? raw.insertionPoint ?? raw.basePoint;
+    const arrPt = Array.isArray(pt) ? pt : undefined;
+    const objPt = pt && !Array.isArray(pt) && typeof pt === 'object' ? pt : undefined;
+    const x = PayloadUtils.parseFiniteCoord(
+      raw.x ?? raw.X ?? raw.posX ?? raw.positionX ?? objPt?.x ?? objPt?.X ?? arrPt?.[0]
+    );
+    const y = PayloadUtils.parseFiniteCoord(
+      raw.y ?? raw.Y ?? raw.posY ?? raw.positionY ?? objPt?.y ?? objPt?.Y ?? arrPt?.[1]
+    );
+    const z = PayloadUtils.parseFiniteCoord(
+      raw.z ?? raw.Z ?? raw.posZ ?? raw.positionZ ?? objPt?.z ?? objPt?.Z ?? arrPt?.[2]
+    );
+    return { x, y, z };
+  }
+
   public static mapApiItemsToSnapshots(rawItems: unknown): WorkflowEntitySnapshot[] {
     if (!Array.isArray(rawItems)) return [];
     return rawItems
-      .map((e: any) => ({
-        handle: String(e?.handle || ''),
-        entityType: String(e?.entityType || ''),
-        layer: String(e?.layer || ''),
-        color: e?.color !== undefined ? String(e.color) : 'ByLayer',
-        linetype: e?.linetype ? String(e.linetype) : 'ByLayer',
-        lineweight: e?.lineweight ? String(e.lineweight) : 'ByLayer',
-        linetypeScale: typeof e?.linetypeScale === 'number' ? e.linetypeScale : undefined,
-        blockName: e?.blockName ? String(e.blockName) : null,
-      }))
+      .map((e: any) => {
+        const coords = PayloadUtils.extractPointCoords(e);
+        return {
+          handle: String(e?.handle || ''),
+          entityType: String(e?.entityType || ''),
+          layer: String(e?.layer || ''),
+          color: e?.color !== undefined ? String(e.color) : 'ByLayer',
+          linetype: e?.linetype ? String(e.linetype) : 'ByLayer',
+          lineweight: e?.lineweight ? String(e.lineweight) : 'ByLayer',
+          linetypeScale: typeof e?.linetypeScale === 'number' ? e.linetypeScale : undefined,
+          blockName: e?.blockName ? String(e.blockName) : null,
+          ...(coords.x !== undefined ? { x: coords.x } : {}),
+          ...(coords.y !== undefined ? { y: coords.y } : {}),
+          ...(coords.z !== undefined ? { z: coords.z } : {}),
+        };
+      })
       .filter((e: WorkflowEntitySnapshot) => Boolean(e.handle));
   }
 
@@ -526,8 +589,48 @@ export class SimulationDataFactory {
         lineweight: 'ByLayer',
         linetypeScale: 1,
         blockName,
+        x: Number((100 + i * 12.5).toFixed(3)),
+        y: Number((200 + (i % 3) * 8.25).toFixed(3)),
+        z: 0,
       });
     }
     return entities;
+  }
+
+  public static buildBlockInstances(
+    blocks: Array<Record<string, any>>,
+    simCtx?: WorkflowSimulationContext,
+    handlePrefix = 'SIM_BLK'
+  ): Array<Record<string, any>> {
+    const simLayers = SimulationDataFactory.buildLayers(simCtx).map((l) => String(l.name));
+    const result: Array<Record<string, any>> = [];
+    let seq = 0;
+    for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
+      const b = blocks[bIdx];
+      const name = String(b?.name || b?.blockName || b?.Bloc || '').trim();
+      if (!name) continue;
+      const rawCount = Number(b?.count ?? b?.Count ?? b?.total ?? 2);
+      const instanceCount = Math.max(1, Math.min(Number.isFinite(rawCount) ? rawCount : 2, 10));
+      const blockType = String(b?.type || b?.Type || 'Static');
+      const baseLayer = String(b?.layer || b?.Layer || b?.Calque || simLayers[bIdx % simLayers.length] || '0');
+      for (let i = 0; i < instanceCount; i++) {
+        seq += 1;
+        result.push({
+          handle: `${handlePrefix}_${1000 + seq}`,
+          Handle: `${handlePrefix}_${1000 + seq}`,
+          entityType: blockType.toLowerCase().includes('dyn') ? 'DynamicBlockReference' : 'BlockReference',
+          blockName: name,
+          Bloc: name,
+          name,
+          layer: baseLayer,
+          Calque: baseLayer,
+          type: blockType,
+          x: Number((100 + bIdx * 25 + i * 6.5).toFixed(3)),
+          y: Number((200 + bIdx * 15 + (i % 4) * 4.25).toFixed(3)),
+          z: 0,
+        });
+      }
+    }
+    return result;
   }
 }

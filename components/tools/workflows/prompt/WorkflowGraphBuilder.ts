@@ -243,16 +243,25 @@ export class WorkflowGraphBuilder {
         return { node: createWorkflowNode('output_zoom_entities', 40, 80) };
       case 'export': {
         const n = createWorkflowNode('output_export_excel', 40, 80);
+        const isCoords = intent.params.exportProfile === 'coordinates';
         n.config = {
           ...n.config,
           format: intent.params.format === 'csv' ? 'csv' : 'xlsx',
           exportProfile: intent.params.exportProfile || 'auto',
-          filePrefix:
-            intent.params.exportProfile === 'coordinates'
-              ? 'KJL_Coordonnees_Blocs'
-              : n.config.filePrefix || 'KJL_Workflow_Export',
+          dataSource: 'auto',
+          ...(isCoords
+            ? {
+                columnsPreset: 'coordinates',
+                includeCoordinates: true,
+                enrichCoordinates: true,
+                onlyBlocks: true,
+              }
+            : {}),
+          filePrefix: isCoords
+            ? 'KJL_Coordonnees_Blocs'
+            : n.config.filePrefix || 'KJL_Workflow_Export',
         };
-        if (intent.params.exportProfile === 'coordinates') {
+        if (isCoords) {
           n.label = 'Export coordonnées Excel';
         }
         return { node: n };

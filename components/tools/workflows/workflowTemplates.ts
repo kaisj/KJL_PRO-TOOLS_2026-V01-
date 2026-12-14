@@ -668,7 +668,16 @@ export const WORKFLOW_TEMPLATES: WorkflowDefinition[] = [
         x: 760,
         y: 260,
         onError: 'continue',
-        config: { format: 'xlsx', filePrefix: 'Metre_Blocs_DWG' },
+        config: {
+          format: 'xlsx',
+          exportProfile: 'coordinates',
+          dataSource: 'auto',
+          columnsPreset: 'coordinates',
+          includeCoordinates: true,
+          enrichCoordinates: true,
+          onlyBlocks: true,
+          filePrefix: 'Metre_Blocs_DWG',
+        },
       },
     ],
     edges: [

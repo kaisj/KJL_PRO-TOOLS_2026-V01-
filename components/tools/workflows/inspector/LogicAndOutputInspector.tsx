@@ -222,7 +222,7 @@ export const LogicAndOutputInspector: React.FC<InspectorSectionProps> = ({
                 const patch: Record<string, any> = { exportProfile: v };
                 if (v === 'coordinates') {
                   patch.columnsPreset = cfg.columnsPreset && cfg.columnsPreset !== 'auto' ? cfg.columnsPreset : 'coordinates';
-                  patch.dataSource = cfg.dataSource && cfg.dataSource !== 'auto' ? cfg.dataSource : 'entities';
+                  patch.dataSource = cfg.dataSource && cfg.dataSource !== 'auto' ? cfg.dataSource : 'auto';
                   patch.includeCoordinates = true;
                   patch.enrichCoordinates = cfg.enrichCoordinates !== false;
                   patch.onlyBlocks = true;

@@ -557,9 +557,31 @@ public sealed class CadSelectionOps
     private object DescribeSelectionEntity(Entity ent, Transaction tr)
     {
         string? blockName = null;
+        double? x = null, y = null, z = null;
         if (ent is BlockReference br)
         {
             blockName = CadHelpers.GetEffectiveBlockName(br, tr, out _);
+            x = br.Position.X;
+            y = br.Position.Y;
+            z = br.Position.Z;
+        }
+        else if (ent is DBPoint pt)
+        {
+            x = pt.Position.X;
+            y = pt.Position.Y;
+            z = pt.Position.Z;
+        }
+        else if (ent is DBText txt)
+        {
+            x = txt.Position.X;
+            y = txt.Position.Y;
+            z = txt.Position.Z;
+        }
+        else if (ent is MText mt)
+        {
+            x = mt.Location.X;
+            y = mt.Location.Y;
+            z = mt.Location.Z;
         }
 
         return new
@@ -571,7 +593,10 @@ public sealed class CadSelectionOps
             linetype = ent.Linetype,
             lineweight = ent.LineWeight.ToString(),
             linetypeScale = ent.LinetypeScale,
-            blockName
+            blockName,
+            x,
+            y,
+            z
         };
     }
 

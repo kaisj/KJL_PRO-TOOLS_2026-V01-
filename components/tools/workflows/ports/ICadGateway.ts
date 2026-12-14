@@ -180,6 +180,8 @@ export interface ICadGateway {
 
   getBlockInsertionPoints(options?: { includeXrefs?: boolean; allInstances?: boolean }): Promise<any>;
 
+  getBlockDetails?(name: string, maxInstances?: number, expectedDocument?: string): Promise<any>;
+
   deleteHandles(handles: string[]): Promise<{
     success: boolean;
     deletedCount: number;

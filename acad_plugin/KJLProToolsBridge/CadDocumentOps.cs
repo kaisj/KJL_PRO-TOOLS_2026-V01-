@@ -3619,6 +3619,34 @@ public sealed class CadDocumentOps
                         modifications.Add($"échelle ligne: {targetLinetypeScale.Value:0.###}");
                     }
 
+                    string? resBlockName = null;
+                    double? resX = null, resY = null, resZ = null;
+                    if (ent is BlockReference resBr)
+                    {
+                        resBlockName = CadHelpers.GetEffectiveBlockName(resBr, tr, out _);
+                        resX = resBr.Position.X;
+                        resY = resBr.Position.Y;
+                        resZ = resBr.Position.Z;
+                    }
+                    else if (ent is DBPoint resPt)
+                    {
+                        resX = resPt.Position.X;
+                        resY = resPt.Position.Y;
+                        resZ = resPt.Position.Z;
+                    }
+                    else if (ent is DBText resTxt)
+                    {
+                        resX = resTxt.Position.X;
+                        resY = resTxt.Position.Y;
+                        resZ = resTxt.Position.Z;
+                    }
+                    else if (ent is MText resMt)
+                    {
+                        resX = resMt.Location.X;
+                        resY = resMt.Location.Y;
+                        resZ = resMt.Location.Z;
+                    }
+
                     results.Add(new
                     {
                         handle,
@@ -3628,6 +3656,10 @@ public sealed class CadDocumentOps
                         linetype = ent.Linetype,
                         lineweight = ent.LineWeight.ToString(),
                         linetypeScale = ent.LinetypeScale,
+                        blockName = resBlockName,
+                        x = resX,
+                        y = resY,
+                        z = resZ,
                         modifications,
                         message = modifications.Count == 0 ? "Déjà conforme (aucun changement)" : null
                     });
@@ -3663,9 +3695,31 @@ public sealed class CadDocumentOps
     private static object DescribeBatchEntity(Entity ent, Transaction tr)
     {
         string? blockName = null;
+        double? x = null, y = null, z = null;
         if (ent is BlockReference br)
         {
             blockName = CadHelpers.GetEffectiveBlockName(br, tr, out _);
+            x = br.Position.X;
+            y = br.Position.Y;
+            z = br.Position.Z;
+        }
+        else if (ent is DBPoint pt)
+        {
+            x = pt.Position.X;
+            y = pt.Position.Y;
+            z = pt.Position.Z;
+        }
+        else if (ent is DBText txt)
+        {
+            x = txt.Position.X;
+            y = txt.Position.Y;
+            z = txt.Position.Z;
+        }
+        else if (ent is MText mt)
+        {
+            x = mt.Location.X;
+            y = mt.Location.Y;
+            z = mt.Location.Z;
         }
 
         return new
@@ -3677,7 +3731,10 @@ public sealed class CadDocumentOps
             linetype = ent.Linetype,
             lineweight = ent.LineWeight.ToString(),
             linetypeScale = ent.LinetypeScale,
-            blockName
+            blockName,
+            x,
+            y,
+            z
         };
     }
 

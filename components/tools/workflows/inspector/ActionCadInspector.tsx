@@ -314,15 +314,20 @@ export const ActionCadInspector: React.FC<InspectorSectionProps> = ({
               className={INSPECTOR_INPUT_CLASS}
             />
           </div>
-          <BlockNameSelector
-            label="Bloc cible de remplacement"
-            placeholder="Nom exact du bloc cible"
-            value={String(cfg.targetBlockName || '')}
-            onChange={(name) => setCfg('targetBlockName', name)}
-            blocks={drawingBlocks}
-            onRefreshBlocks={onRefreshBlocks}
-            isRefreshing={isRefreshingContext}
-          />
+          <div>
+            <label className="block text-[11px] text-slate-500 mb-1">
+              Bloc cible de remplacement
+            </label>
+            <BlockNameSelector
+              placeholder="Nom exact du bloc cible"
+              value={String(cfg.targetBlockName || '')}
+              onChange={(name) => setCfg('targetBlockName', name)}
+              blocks={drawingBlocks}
+              onRefresh={onRefreshBlocks}
+              isRefreshing={isRefreshingContext}
+              inputClassName={INSPECTOR_INPUT_CLASS}
+            />
+          </div>
           <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
             <input
               type="checkbox"

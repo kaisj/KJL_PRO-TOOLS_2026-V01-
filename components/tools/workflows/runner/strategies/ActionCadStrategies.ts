@@ -171,13 +171,31 @@ export class BatchModifyStrategy implements INodeStrategy {
 
     const processed = Number(res?.processed ?? handles.length);
     const apiResults = Array.isArray(res?.results) ? res.results : [];
+    const apiSnapshots = PayloadUtils.mapApiItemsToSnapshots(apiResults);
+    const prevByHandle = new Map(
+      input.entities.map((e) => [e.handle.toUpperCase(), e])
+    );
     const mergedEntities =
-      apiResults.length > 0 ? PayloadUtils.mapApiItemsToSnapshots(apiResults) : updatedSnapshots;
+      apiSnapshots.length > 0
+        ? apiSnapshots.map((snap) => {
+            const prev = prevByHandle.get(snap.handle.toUpperCase());
+            return prev
+              ? {
+                  ...prev,
+                  ...snap,
+                  blockName: snap.blockName ?? prev.blockName,
+                  x: snap.x ?? prev.x,
+                  y: snap.y ?? prev.y,
+                  z: snap.z ?? prev.z,
+                }
+              : snap;
+          })
+        : updatedSnapshots;
     return {
       output: {
         ...input,
         entities: mergedEntities,
-        summaryRows: apiResults.length > 0 ? apiResults : input.summaryRows,
+        summaryRows: mergedEntities,
         count: processed,
       },
       branchTaken: 'out',

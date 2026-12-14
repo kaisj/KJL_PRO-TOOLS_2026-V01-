@@ -404,7 +404,7 @@ public sealed class CadBlockOps
                     var layoutBtr = (BlockTableRecord)instancesTr.GetObject(layoutBtrId, OpenMode.ForRead);
                     foreach (ObjectId entId in layoutBtr)
                     {
-                        if (instancesTr.GetObject(entId, OpenMode.ForRead) is not BlockReference br) continue;
+                        if (instancesTr.GetObject(entId, OpenMode.ForRead) is not BlockReference br || br.IsErased) continue;
                         var name = CadHelpers.GetEffectiveBlockName(br, instancesTr, out _);
                         if (string.IsNullOrEmpty(name)) continue;
                         var position = br.Position;
@@ -416,12 +416,66 @@ public sealed class CadBlockOps
                             blockName = name,
                             layer = layer?.Name ?? string.Empty,
                             type = br.IsDynamicBlock ? "Dynamic" : "Static",
+                            isXRef = false,
                             x = position.X,
                             y = position.Y,
                             z = position.Z
                         });
                     }
                 }
+
+                if (includeXrefs)
+                {
+                    var placements = CadHelpers.CollectXrefPlacements(db, instancesTr);
+                    foreach (var placement in placements)
+                    {
+                        try
+                        {
+                            using var xTr = placement.XrefDatabase.TransactionManager.StartTransaction();
+                            if (xTr.GetObject(placement.XrefDatabase.BlockTableId, OpenMode.ForRead) is BlockTable xBt
+                                && xBt.Has(BlockTableRecord.ModelSpace)
+                                && xTr.GetObject(xBt[BlockTableRecord.ModelSpace], OpenMode.ForRead) is BlockTableRecord xMs)
+                            {
+                                foreach (ObjectId xEntId in xMs)
+                                {
+                                    if (xTr.GetObject(xEntId, OpenMode.ForRead) is not BlockReference xBr || xBr.IsErased)
+                                        continue;
+                                    if (!xBr.BlockTableRecord.IsNull
+                                        && xTr.GetObject(xBr.BlockTableRecord, OpenMode.ForRead) is BlockTableRecord xDefBtr
+                                        && xDefBtr.IsFromExternalReference)
+                                    {
+                                        continue;
+                                    }
+
+                                    var innerName = CadHelpers.GetEffectiveBlockName(xBr, xTr, out _);
+                                    if (string.IsNullOrEmpty(innerName)) continue;
+
+                                    string key = CadHelpers.MakeXrefBlockKey(placement.XrefChainDisplay, innerName);
+                                    var worldPos = xBr.Position.TransformBy(placement.WorldTransform);
+                                    instances.Add(new
+                                    {
+                                        handle = xBr.Handle.ToString(),
+                                        name = key,
+                                        displayName = innerName,
+                                        blockName = key,
+                                        layer = xBr.Layer ?? string.Empty,
+                                        type = xBr.IsDynamicBlock ? "Dynamic" : "Static",
+                                        isXRef = true,
+                                        x = worldPos.X,
+                                        y = worldPos.Y,
+                                        z = worldPos.Z
+                                    });
+                                }
+                            }
+                            xTr.Commit();
+                        }
+                        catch
+                        {
+                            // Ignore unreadable XRef
+                        }
+                    }
+                }
+
                 instancesTr.Commit();
                 return instances;
             }

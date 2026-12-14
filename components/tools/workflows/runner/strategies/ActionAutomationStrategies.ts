@@ -365,6 +365,9 @@ export class DistributePolylineStrategy implements INodeStrategy {
         entityType: 'BlockReference',
         layer,
         blockName,
+        x: Number((idx * Number(cfg.step || 5)).toFixed(3)),
+        y: 0,
+        z: 0,
       })
     );
     return {
@@ -428,12 +431,23 @@ export class DistributePolylineStrategy implements INodeStrategy {
     }
 
     const createdHandles: string[] = Array.isArray(res?.handles) ? res.handles : [];
-    const createdEntities: WorkflowEntitySnapshot[] = createdHandles.map((h) => ({
-      handle: String(h),
-      entityType: 'BlockReference',
-      layer,
-      blockName,
-    }));
+    const apiItems = Array.isArray(res?.items) ? PayloadUtils.mapApiItemsToSnapshots(res.items) : [];
+    const rawPts: any[] = Array.isArray(res?.points) ? res.points : Array.isArray(res?.coords) ? res.coords : [];
+    const createdEntities: WorkflowEntitySnapshot[] =
+      apiItems.length > 0
+        ? apiItems
+        : createdHandles.map((h, idx) => {
+            const ptCoords = PayloadUtils.extractPointCoords(rawPts[idx]);
+            return {
+              handle: String(h),
+              entityType: 'BlockReference',
+              layer,
+              blockName,
+              ...(ptCoords.x !== undefined ? { x: ptCoords.x } : {}),
+              ...(ptCoords.y !== undefined ? { y: ptCoords.y } : {}),
+              ...(ptCoords.z !== undefined ? { z: ptCoords.z } : {}),
+            };
+          });
 
     return {
       output: {

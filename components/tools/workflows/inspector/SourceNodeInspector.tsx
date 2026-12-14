@@ -176,6 +176,7 @@ const SelectCadInspector: React.FC<SelectCadInspectorProps> = ({
     filters: false,
     options: false,
   });
+  const [aciDraft, setAciDraft] = React.useState('1');
 
   const toggleSection = (section: string) => {
     setExpandedSections((prev) => ({ ...prev, [section]: !prev[section] }));
@@ -419,7 +420,7 @@ const SelectCadInspector: React.FC<SelectCadInspectorProps> = ({
                     </button>
                   </div>
                 ))}
-                <div className="flex gap-1">
+                <div className="flex flex-wrap items-center gap-1">
                   <button
                     type="button"
                     onClick={() => addColor({ mode: 'bylayer' })}
@@ -434,18 +435,29 @@ const SelectCadInspector: React.FC<SelectCadInspectorProps> = ({
                   >
                     ByBlock
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const aci = prompt('Numéro ACI (1-255) :');
-                      if (aci && !isNaN(Number(aci))) {
-                        addColor({ mode: 'aci', value: Number(aci) });
-                      }
-                    }}
-                    className="px-2 py-1 text-[10px] bg-slate-100 dark:bg-slate-800 rounded hover:bg-slate-200 dark:hover:bg-slate-700"
-                  >
-                    ACI
-                  </button>
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="number"
+                      min={1}
+                      max={255}
+                      value={aciDraft}
+                      onChange={(e) => setAciDraft(e.target.value)}
+                      aria-label="Numéro couleur ACI"
+                      className="w-14 px-1.5 py-0.5 text-[10px] font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const parsed = Number.parseInt(aciDraft, 10);
+                        if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 255) {
+                          addColor({ mode: 'aci', value: parsed });
+                        }
+                      }}
+                      className="px-2 py-1 text-[10px] bg-slate-100 dark:bg-slate-800 rounded hover:bg-slate-200 dark:hover:bg-slate-700"
+                    >
+                      + ACI
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>

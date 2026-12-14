@@ -129,12 +129,16 @@ export class SelectCadStrategy implements INodeStrategy {
           : [];
       const entities = PayloadUtils.mapApiItemsToSnapshots(entitiesRaw);
       const handles = entities.map((e) => e.handle);
+      const blockNames = Array.from(
+        new Set(entities.map((e) => e.blockName).filter((b): b is string => Boolean(b)))
+      );
 
       return {
         output: {
           ...PayloadUtils.empty(),
           handles,
           entities,
+          blockNames,
           summaryRows: entities,
           count: handles.length,
         },
@@ -203,7 +207,7 @@ export class ScanBlocksStrategy implements INodeStrategy {
         blockNames,
         summaryRows: blocks,
         count: totalInstances || blockNames.length,
-        meta: { ...input.meta, simulated: true },
+        meta: { ...input.meta, simulated: true, includeXrefs: Boolean(cfg.includeXrefs) },
       },
       branchTaken: 'out',
       message: `[Simulation] ${blockNames.length} définition(s) · ${totalInstances} occurrence(s) virtuelle(s)${cfg.includeXrefs ? ' (XRefs incluses)' : ''}.`,
@@ -213,7 +217,8 @@ export class ScanBlocksStrategy implements INodeStrategy {
 
   public async executeLive(node: WorkflowNode): Promise<NodeExecutionResult> {
     const cfg = node.config || {};
-    const raw = await this.cadGateway.scanBlocks({ includeXrefs: Boolean(cfg.includeXrefs) });
+    const includeXrefs = Boolean(cfg.includeXrefs);
+    const raw = await this.cadGateway.scanBlocks({ includeXrefs });
     const blocks = Array.isArray(raw) ? raw : Array.isArray(raw?.blocks) ? raw.blocks : [];
     const blockNames = Array.from(
       new Set(
@@ -232,6 +237,7 @@ export class ScanBlocksStrategy implements INodeStrategy {
         blockNames,
         summaryRows: blocks,
         count: totalInstances || blockNames.length,
+        meta: { includeXrefs },
       },
       branchTaken: 'out',
       message: `${blockNames.length} définition(s) · ${totalInstances} occurrence(s) détectée(s).`,

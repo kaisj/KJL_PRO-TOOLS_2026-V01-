@@ -20,6 +20,10 @@ export interface UseWorkflowExecutionOptions {
   isConnected: boolean;
   drawingLayers: SelectableLayerItem[];
   drawingBlocks: SelectableBlockItem[];
+  getSimulationContext?: () => {
+    layers: SelectableLayerItem[];
+    blocks: SelectableBlockItem[];
+  };
   onOpenLogsDrawer: () => void;
   onRunSuccess?: () => void;
   addToast: (msg: string, type?: 'success' | 'error' | 'warning' | 'info') => void;
@@ -30,6 +34,7 @@ export function useWorkflowExecution({
   isConnected,
   drawingLayers,
   drawingBlocks,
+  getSimulationContext,
   onOpenLogsDrawer,
   onRunSuccess,
   addToast,
@@ -96,10 +101,14 @@ export function useWorkflowExecution({
       });
 
       try {
+        const simCtx = getSimulationContext?.() ?? {
+          layers: drawingLayers,
+          blocks: drawingBlocks,
+        };
         const result = await runWorkflowPipeline(workflow, {
           dryRun,
           activeFile,
-          simulationContext: { layers: drawingLayers, blocks: drawingBlocks },
+          simulationContext: simCtx,
           signal: controller.signal,
           eventBus,
           onPauseRequest: (node, input) =>
@@ -136,6 +145,7 @@ export function useWorkflowExecution({
       activeFile,
       drawingLayers,
       drawingBlocks,
+      getSimulationContext,
       onOpenLogsDrawer,
       onRunSuccess,
       resetExecutionVisuals,

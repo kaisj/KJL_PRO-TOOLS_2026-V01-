@@ -82,7 +82,7 @@ const DEFAULT_DESCRIPTORS: WorkflowNodeDescriptor[] = [
       recommendedNext: ['action_batch_modify', 'output_export_excel', 'logic_filter'],
     },
     aiConfigHint:
-      "sÃ©lection avancÃ©e par critÃ¨res. Config: source ('all'|'current_view'|'current_selection'|'zone'|'manual'), operation ('none'|'replace'|'add'|'remove'|'invert'|'clear') où 'none'=simplement sélectionner sans action, filters { entityTypes[], layers[], colors[], maxResults }, zone { type, points }, highlight (boolean)",
+      "sélection avancée par critères. Config: source ('all'|'current_view'|'current_selection'|'zone'|'manual'), operation ('none'|'replace'|'add'|'remove'|'invert'|'clear') où 'none'=simplement sélectionner sans action, filters { entityTypes[], layers[], colors[], maxResults }, zone { type, points }, highlight (boolean)",
     promptIntent: {
       value: 'source_select',
       label: 'Source: Sélection AutoCAD',
@@ -775,7 +775,7 @@ const DEFAULT_DESCRIPTORS: WorkflowNodeDescriptor[] = [
     promptIntent: {
       value: 'export',
       label: 'Sortie: Export Excel/CSV (configurable)',
-      configJson: '{"exportProfile":"coordinates","dataSource":"entities","format":"xlsx"}',
+      configJson: '{"exportProfile":"coordinates","dataSource":"auto","columnsPreset":"coordinates","includeCoordinates":true,"enrichCoordinates":true,"onlyBlocks":true,"format":"xlsx"}',
     },
   },
   {

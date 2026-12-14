@@ -53,11 +53,14 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
     drawingBlocks: ReturnType<typeof useWorkflowLibrary>['drawingBlocks'];
   }>({ drawingLayers: [], drawingBlocks: [] });
 
+  const getSimulationContext = useCallback(() => libraryRef.current, []);
+
   const execution = useWorkflowExecution({
     activeFile,
     isConnected,
     drawingLayers: libraryRef.current.drawingLayers,
     drawingBlocks: libraryRef.current.drawingBlocks,
+    getSimulationContext,
     onOpenLogsDrawer: useCallback(() => setShowLogsDrawer(true), []),
     onRunSuccess: useCallback(() => onRunSuccessRef.current(), []),
     addToast,

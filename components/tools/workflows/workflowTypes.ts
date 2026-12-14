@@ -83,6 +83,9 @@ export interface WorkflowEntitySnapshot {
   lineweight?: string;
   linetypeScale?: number;
   blockName?: string | null;
+  x?: number;
+  y?: number;
+  z?: number;
 }
 
 export interface WorkflowPayload {
