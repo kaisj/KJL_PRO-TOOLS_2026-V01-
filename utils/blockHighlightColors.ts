@@ -157,6 +157,77 @@ export function parseCadColorToRgbTuple(color: string): [number, number, number]
   return [255, 255, 255];
 }
 
+export const ACI_MATRIX_TOP_OFFSETS = [8, 6, 4, 2, 0] as const;
+export const ACI_MATRIX_BOTTOM_OFFSETS = [1, 3, 5, 7, 9] as const;
+export const ACI_STANDARD_INDICES = [1, 2, 3, 4, 5, 6, 7, 8, 9] as const;
+export const ACI_GRAY_INDICES = [250, 251, 252, 253, 254, 255] as const;
+
+export type CadColorPayload =
+  | { mode: 'aci'; aci: number }
+  | { mode: 'rgb'; red: number; green: number; blue: number };
+
+export function isHexColor(value: string): boolean {
+  return /^#[0-9a-f]{6}$/i.test((value || '').trim());
+}
+
+export function parseAciIndex(value: unknown): number | null {
+  if (typeof value === 'number') {
+    if (!Number.isInteger(value) || value < 1 || value > 255) return null;
+    return value;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const parsed = Number.parseInt(trimmed, 10);
+    return !Number.isNaN(parsed) && parsed >= 1 && parsed <= 255 ? parsed : null;
+  }
+  return null;
+}
+
+export function hexToRgbTuple(hex: string): [number, number, number] | null {
+  const trimmed = (hex || '').trim();
+  if (!isHexColor(trimmed)) return null;
+  return [
+    Number.parseInt(trimmed.slice(1, 3), 16),
+    Number.parseInt(trimmed.slice(3, 5), 16),
+    Number.parseInt(trimmed.slice(5, 7), 16),
+  ];
+}
+
+export function getCadColorRgbDescription(value: string): string {
+  const trimmed = (value || '').trim();
+  const lower = trimmed.toLowerCase();
+  if (lower === 'bylayer' || lower === 'ducalque') return 'Héritée du calque';
+  if (lower === 'byblock' || lower === 'dubloc') return 'Héritée du bloc';
+
+  const aci = parseAciIndex(trimmed);
+  if (aci !== null) {
+    return aciToRgbTuple(aci).join(', ');
+  }
+
+  const rgbTuple = hexToRgbTuple(trimmed);
+  if (rgbTuple) {
+    return rgbTuple.join(', ');
+  }
+
+  return '';
+}
+
+export function toColorizerPayloadColor(value: string): CadColorPayload | null {
+  const aci = parseAciIndex(value);
+  if (aci !== null) {
+    return { mode: 'aci', aci };
+  }
+
+  const rgbTuple = hexToRgbTuple(value);
+  if (rgbTuple) {
+    const [red, green, blue] = rgbTuple;
+    return { mode: 'rgb', red, green, blue };
+  }
+
+  return null;
+}
+
 export function formatCadColorLabel(value: string): string {
   const trimmed = (value || '').trim();
   if (!trimmed || trimmed.toLowerCase() === 'bylayer' || trimmed.toLowerCase() === 'ducalque') {
@@ -165,11 +236,11 @@ export function formatCadColorLabel(value: string): string {
   if (trimmed.toLowerCase() === 'byblock' || trimmed.toLowerCase() === 'dubloc') {
     return 'DuBloc (ByBlock)';
   }
-  if (/^#[0-9a-f]{6}$/i.test(trimmed)) {
+  if (isHexColor(trimmed)) {
     return `RGB ${trimmed.toUpperCase()}`;
   }
-  const idx = Number.parseInt(trimmed, 10);
-  if (!Number.isNaN(idx) && idx >= 1 && idx <= 255) {
+  const idx = parseAciIndex(trimmed);
+  if (idx !== null) {
     const names: Record<number, string> = {
       1: '1 · Rouge',
       2: '2 · Jaune',
