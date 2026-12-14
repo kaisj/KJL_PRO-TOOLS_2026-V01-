@@ -104,9 +104,9 @@ export const WorkflowMappingPanel: React.FC<WorkflowMappingPanelProps> = ({
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           <select
-            defaultValue="export"
+            value=""
             onChange={(e) => {
-              if (!selectedUnknownSegment) return;
+              if (!selectedUnknownSegment || !e.target.value) return;
               const opt = PROMPT_INTENT_OPTIONS.find((o) => o.value === e.target.value);
               if (!opt) return;
               onAssignUnknownSegment(selectedUnknownSegment, opt);
@@ -114,7 +114,7 @@ export const WorkflowMappingPanel: React.FC<WorkflowMappingPanelProps> = ({
             className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-[10px] min-w-[280px]"
             disabled={!selectedUnknownSegment}
           >
-            <option value="export">Assigner → (choisir une action)</option>
+            <option value="">Assigner → (choisir une action)</option>
             {PROMPT_INTENT_OPTIONS.filter((o) => o.value !== 'macro_pipeline').map((opt) => (
               <option key={opt.value} value={opt.value}>
                 {opt.label}
@@ -189,7 +189,7 @@ export const WorkflowMappingPanel: React.FC<WorkflowMappingPanelProps> = ({
               )}
               <span
                 className="col-span-1 text-[10px] font-mono text-slate-400 text-right tabular-nums"
-                title="Nombre d’utilisations"
+                title={`Succès: ${m.successCount || 0} / Utilisations: ${m.usageCount || 0}`}
               >
                 ×{m.usageCount || 0}
               </span>

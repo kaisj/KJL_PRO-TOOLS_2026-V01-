@@ -14,6 +14,8 @@ export interface WorkflowPromptChip {
   status: PromptChipStatus;
   detail?: string;
   nodeId?: string;
+  extractedParams?: string[];
+  branchTag?: 'oui' | 'non';
 }
 
 export interface WorkflowPromptPreview {
@@ -41,6 +43,8 @@ export interface BuildWorkflowFromPromptOptions {
   addValidationBeforeDestructive?: boolean;
   currentWorkflow?: WorkflowDefinition | null;
   customMappings?: PromptMappingRule[];
+  availableLayers?: string[];
+  availableBlocks?: string[];
 }
 
 export interface AiNlParseStep {
@@ -73,4 +77,6 @@ export interface IntentMatch {
   fuzzy?: boolean;
   matchedRuleId?: string;
   explicitNodeType?: WorkflowNodeType;
+  slotBadges?: string[];
+  branchPort?: 'out' | 'true' | 'false';
 }

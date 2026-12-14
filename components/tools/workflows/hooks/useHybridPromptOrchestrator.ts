@@ -1,10 +1,10 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { SelectableBlockItem } from '../../BlockNameSelector';
+import type { SelectableLayerItem } from '../../LayerComboSelector';
 import { defaultBrowserStorage } from '../ports/IStorageProvider';
 import { promptMappingRepository } from '../prompt/PromptMappingRepository';
 import type { PromptIntentOption, PromptMappingRule } from '../prompt/promptMappingTypes';
 import { hybridPromptEngine, type WorkflowPromptPreview } from '../workflowPromptParser';
-import type { SelectableBlockItem } from '../../BlockNameSelector';
-import type { SelectableLayerItem } from '../../LayerComboSelector';
 import type { WorkflowDefinition } from '../workflowTypes';
 
 function readBoolPref(key: string, defaultValue: boolean): boolean {
@@ -44,6 +44,9 @@ export function useHybridPromptOrchestrator({
   const [promptPreview, setPromptPreview] = useState<WorkflowPromptPreview | null>(null);
   const [promptAddValidation, setPromptAddValidation] = useState(true);
   const [promptModeSimulation, setPromptModeSimulation] = useState(false);
+  const [livePreviewEnabled, setLivePreviewEnabled] = useState<boolean>(() =>
+    readBoolPref('kjl_wf_live_nlp_v1', true)
+  );
   const [promptAutoAi, setPromptAutoAi] = useState<boolean>(() =>
     readBoolPref('kjl_wf_auto_ai_v1', true)
   );
@@ -51,6 +54,7 @@ export function useHybridPromptOrchestrator({
     readBoolPref('kjl_wf_auto_distill_v1', true)
   );
   const [aiAvailable, setAiAvailable] = useState<boolean | null>(null);
+  const [aiModel, setAiModel] = useState<string | undefined>(undefined);
   const [isAiResolving, setIsAiResolving] = useState(false);
   const [aiErrorMessage, setAiErrorMessage] = useState<string | null>(null);
   const [showPromptMapping, setShowPromptMapping] = useState(false);
@@ -60,10 +64,16 @@ export function useHybridPromptOrchestrator({
   );
   const activeMatchedRuleIdsRef = useRef<string[]>([]);
 
+  const layerNames = useMemo(() => drawingLayers.map((l) => l.name), [drawingLayers]);
+  const blockNames = useMemo(() => drawingBlocks.map((b) => b.name), [drawingBlocks]);
+
   useEffect(() => {
     let cancelled = false;
     hybridPromptEngine.checkAiStatus().then((st) => {
-      if (!cancelled) setAiAvailable(st.available);
+      if (!cancelled) {
+        setAiAvailable(st.available);
+        setAiModel(st.model);
+      }
     });
     return () => {
       cancelled = true;
@@ -88,6 +98,38 @@ export function useHybridPromptOrchestrator({
     });
   }, []);
 
+  const buildLocalPreviewForText = useCallback(
+    (text: string): WorkflowPromptPreview =>
+      hybridPromptEngine.buildLocalPreview({
+        prompt: text,
+        addValidationBeforeDestructive: promptAddValidation,
+        currentWorkflow: getCurrentWorkflow(),
+        customMappings: promptMappings.map((m) => ({ ...m, enabled: m.enabled !== false })),
+        availableLayers: layerNames,
+        availableBlocks: blockNames,
+      }),
+    [promptAddValidation, getCurrentWorkflow, promptMappings, layerNames, blockNames]
+  );
+
+  // Real-time debounced local NLP preview while typing (<2ms, zero external API calls)
+  useEffect(() => {
+    if (!livePreviewEnabled || promptBarCollapsed) return;
+    const trimmed = promptText.trim();
+    if (trimmed.length < 3) {
+      if (!trimmed) setPromptPreview(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setPromptPreview((curr) => {
+        if (curr && curr.sourceMode === 'hybrid_ai' && curr.prompt === trimmed) {
+          return curr;
+        }
+        return buildLocalPreviewForText(trimmed);
+      });
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [promptText, livePreviewEnabled, promptBarCollapsed, buildLocalPreviewForText]);
+
   const runStage2AiResolution = useCallback(
     async (trimmedPrompt: string): Promise<WorkflowPromptPreview | null> => {
       setIsAiResolving(true);
@@ -96,8 +138,8 @@ export function useHybridPromptOrchestrator({
         const aiRes = await hybridPromptEngine.requestAiParse({
           prompt: trimmedPrompt,
           activeFile,
-          availableLayers: drawingLayers.map((l) => l.name),
-          availableBlocks: drawingBlocks.map((b) => b.name),
+          availableLayers: layerNames,
+          availableBlocks: blockNames,
           addValidationBeforeDestructive: promptAddValidation,
         });
         setAiAvailable(true);
@@ -113,7 +155,7 @@ export function useHybridPromptOrchestrator({
         setIsAiResolving(false);
       }
     },
-    [activeFile, drawingLayers, drawingBlocks, promptAddValidation]
+    [activeFile, layerNames, blockNames, promptAddValidation]
   );
 
   const distillPreviewOrWorkflow = useCallback(
@@ -150,17 +192,6 @@ export function useHybridPromptOrchestrator({
       }
     },
     [promptMappings, persistPromptMappings, addToast]
-  );
-
-  const buildLocalPreviewForText = useCallback(
-    (text: string): WorkflowPromptPreview =>
-      hybridPromptEngine.buildLocalPreview({
-        prompt: text,
-        addValidationBeforeDestructive: promptAddValidation,
-        currentWorkflow: getCurrentWorkflow(),
-        customMappings: promptMappings.map((m) => ({ ...m, enabled: m.enabled !== false })),
-      }),
-    [promptAddValidation, getCurrentWorkflow, promptMappings]
   );
 
   const previewPrompt = useCallback(
@@ -233,6 +264,14 @@ export function useHybridPromptOrchestrator({
           const aiPreview = await runStage2AiResolution(trimmed);
           if (aiPreview) preview = aiPreview;
         }
+      } else if (
+        preview.sourceMode !== 'hybrid_ai' &&
+        promptAutoAi &&
+        preview.needsAiFallback &&
+        aiAvailable !== false
+      ) {
+        const aiPreview = await runStage2AiResolution(trimmed);
+        if (aiPreview) preview = aiPreview;
       }
 
       setPromptPreview(preview);
@@ -303,6 +342,11 @@ export function useHybridPromptOrchestrator({
     });
   }, []);
 
+  const toggleLivePreview = useCallback((checked: boolean) => {
+    setLivePreviewEnabled(checked);
+    writeBoolPref('kjl_wf_live_nlp_v1', checked);
+  }, []);
+
   const toggleAutoAi = useCallback((checked: boolean) => {
     setPromptAutoAi(checked);
     writeBoolPref('kjl_wf_auto_ai_v1', checked);
@@ -350,16 +394,40 @@ export function useHybridPromptOrchestrator({
       persistPromptMappings(next);
       addToast(`Règle apprise: "${segment}" → ${opt.label}`, 'success');
       setSelectedUnknownSegment(null);
+      if (promptText.trim()) {
+        setPromptPreview(
+          hybridPromptEngine.buildLocalPreview({
+            prompt: promptText.trim(),
+            addValidationBeforeDestructive: promptAddValidation,
+            currentWorkflow: getCurrentWorkflow(),
+            customMappings: next.map((m) => ({ ...m, enabled: m.enabled !== false })),
+            availableLayers: layerNames,
+            availableBlocks: blockNames,
+          })
+        );
+      }
     },
-    [promptMappings, persistPromptMappings, addToast]
+    [
+      promptMappings,
+      persistPromptMappings,
+      addToast,
+      promptText,
+      promptAddValidation,
+      getCurrentWorkflow,
+      layerNames,
+      blockNames,
+    ]
   );
 
-  const exportMappings = useCallback((downloadFn: (filename: string, jsonText: string) => void) => {
-    downloadFn(
-      `kjl_workflow_mappings_${new Date().toISOString().slice(0, 10)}.json`,
-      promptMappingRepository.exportJson(promptMappings)
-    );
-  }, [promptMappings]);
+  const exportMappings = useCallback(
+    (downloadFn: (filename: string, jsonText: string) => void) => {
+      downloadFn(
+        `kjl_workflow_mappings_${new Date().toISOString().slice(0, 10)}.json`,
+        promptMappingRepository.exportJson(promptMappings)
+      );
+    },
+    [promptMappings]
+  );
 
   const importMappings = useCallback(
     (ev: React.ChangeEvent<HTMLInputElement>) => {
@@ -400,8 +468,11 @@ export function useHybridPromptOrchestrator({
     setPromptAddValidation,
     promptModeSimulation,
     setPromptModeSimulation,
+    livePreviewEnabled,
+    toggleLivePreview,
     promptAutoAi,
     autoDistill,
+    aiStatus: { available: aiAvailable, model: aiModel },
     isAiResolving,
     aiErrorMessage,
     setAiErrorMessage,

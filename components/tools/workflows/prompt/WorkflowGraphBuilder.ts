@@ -29,6 +29,12 @@ const DESTRUCTIVE_NODE_TYPES = new Set<WorkflowNodeType>([
   'action_clear_highlights',
 ]);
 
+export interface BuiltGraphItem {
+  node: WorkflowNode;
+  sourcePort?: 'out' | 'true' | 'false';
+  connectFromNodeId?: string;
+}
+
 export class WorkflowGraphBuilder {
   private readonly normalizer: TextNormalizer;
 
@@ -74,8 +80,14 @@ export class WorkflowGraphBuilder {
 
   public suggestName(prompt: string, nodes: WorkflowNode[]): string {
     const s = this.normalizer.normalize(prompt);
-    if (s.includes('coordonne') && s.includes('excel')) {
+    if (s.includes('coordonne') && (s.includes('excel') || s.includes('csv'))) {
       return 'Export coordonnées (workflow généré)';
+    }
+    if (s.includes('quantitatif') && (s.includes('excel') || s.includes('csv'))) {
+      return 'Quantitatif blocs (workflow généré)';
+    }
+    if (nodes.some((n) => n.type === 'logic_condition')) {
+      return 'Workflow conditionnel (généré)';
     }
     if (nodes.some((n) => n.type === 'action_distribute_polyline')) {
       return 'Calepinage polyligne (généré)';
@@ -107,8 +119,24 @@ export class WorkflowGraphBuilder {
     }
 
     switch (intent.kind) {
-      case 'source_select':
-        return { node: createWorkflowNode('source_select_cad', 40, 80) };
+      case 'source_select': {
+        const n = createWorkflowNode('source_select_cad', 40, 80);
+        const existingFilters =
+          n.config.filters && typeof n.config.filters === 'object' ? n.config.filters : {};
+        n.config = {
+          ...n.config,
+          source: intent.params.source || n.config.source || 'manual',
+          operation: intent.params.operation || n.config.operation || 'none',
+          filters: {
+            ...existingFilters,
+            ...(intent.params.filters || {}),
+          },
+        };
+        if (n.config.source === 'current_view') n.label = 'Sélection (Vue courante)';
+        else if (n.config.source === 'current_selection') n.label = 'Sélection courante';
+        else if (n.config.source === 'all') n.label = 'Sélection (Tout le dessin)';
+        return { node: n, warning: intent.warning };
+      }
       case 'source_query': {
         const n = createWorkflowNode('source_query_entities', 40, 80);
         n.config = {
@@ -118,8 +146,12 @@ export class WorkflowGraphBuilder {
             ? { entityType: String(intent.params.entityType) }
             : {}),
           ...(intent.params.blockName ? { blockName: String(intent.params.blockName) } : {}),
+          ...(typeof intent.params.maxResults === 'number'
+            ? { maxResults: intent.params.maxResults }
+            : {}),
         };
         if (n.config.layer) n.label = `Requête (${n.config.layer})`;
+        else if (n.config.blockName) n.label = `Requête (${n.config.blockName})`;
         return { node: n };
       }
       case 'source_scan_blocks': {
@@ -148,14 +180,18 @@ export class WorkflowGraphBuilder {
           blockPattern: pattern || n.config.blockPattern || '',
           layerPattern: layerPattern || n.config.layerPattern || '',
           entityType: intent.params.entityType || n.config.entityType || 'ALL',
+          ...(typeof intent.params.minBlockCount === 'number'
+            ? { minBlockCount: intent.params.minBlockCount }
+            : {}),
         };
         if (pattern) n.label = `Filtrer blocs (${pattern})`;
-        if (layerPattern) n.label = `Filtrer calques (${layerPattern})`;
+        else if (layerPattern) n.label = `Filtrer calques (${layerPattern})`;
         return { node: n, warning: intent.warning };
       }
       case 'condition': {
         const n = createWorkflowNode('logic_condition', 40, 80);
         n.config = { ...n.config, ...intent.params };
+        n.label = `Si ${n.config.operator || 'gt'} ${n.config.threshold ?? 0}`;
         return { node: n };
       }
       case 'foreach': {
@@ -243,12 +279,15 @@ export class WorkflowGraphBuilder {
         return { node: createWorkflowNode('output_zoom_entities', 40, 80) };
       case 'export': {
         const n = createWorkflowNode('output_export_excel', 40, 80);
-        const isCoords = intent.params.exportProfile === 'coordinates';
+        const profile = intent.params.exportProfile || 'auto';
+        const isCoords = profile === 'coordinates';
+        const isQuantities = profile === 'quantities';
         n.config = {
           ...n.config,
           format: intent.params.format === 'csv' ? 'csv' : 'xlsx',
-          exportProfile: intent.params.exportProfile || 'auto',
+          exportProfile: profile,
           dataSource: 'auto',
+          groupBy: intent.params.groupBy || '',
           ...(isCoords
             ? {
                 columnsPreset: 'coordinates',
@@ -256,14 +295,21 @@ export class WorkflowGraphBuilder {
                 enrichCoordinates: true,
                 onlyBlocks: true,
               }
-            : {}),
+            : isQuantities
+              ? {
+                  columnsPreset: 'quantities',
+                  groupBy: intent.params.groupBy || 'blockName',
+                }
+              : {}),
+          ...(intent.params.onlyBlocks ? { onlyBlocks: true } : {}),
           filePrefix: isCoords
             ? 'KJL_Coordonnees_Blocs'
-            : n.config.filePrefix || 'KJL_Workflow_Export',
+            : isQuantities
+              ? 'KJL_Quantitatif_Blocs'
+              : n.config.filePrefix || 'KJL_Workflow_Export',
         };
-        if (isCoords) {
-          n.label = 'Export coordonnées Excel';
-        }
+        if (isCoords) n.label = 'Export coordonnées Excel';
+        else if (isQuantities) n.label = 'Export quantitatif Excel';
         return { node: n };
       }
       case 'cad_table':
@@ -353,6 +399,11 @@ export class WorkflowGraphBuilder {
         status: 'ok',
         nodeId: node.id,
         detail: `Nœud: ${node.type}`,
+        ...(step.sourcePort === 'true'
+          ? { branchTag: 'oui' as const }
+          : step.sourcePort === 'false'
+            ? { branchTag: 'non' as const }
+            : {}),
       });
     });
 
@@ -375,9 +426,8 @@ export class WorkflowGraphBuilder {
 
   public shouldPrependImplicitSelect(firstSegment: string): boolean {
     const firstNorm = this.normalizer.normalize(firstSegment);
-    // Preserve explicit source guard so "requête blocs \"PT*\"" is not prefixed with selection
     const firstHasExplicitSource =
-      /\b(requete|rechercher|chercher|selection|selectionne|selectionnee|selected|scanner|scan|lire|lister|handles|query|tous|toutes)\b/.test(
+      /\b(requete|rechercher|chercher|selection|selectionne|selectionnee|selected|scanner|scan|lire|lister|handles|query|tous|toutes|vue|mettre|exporter|coloriser|surbrillance)\b/.test(
         firstNorm
       );
     return (
@@ -387,11 +437,12 @@ export class WorkflowGraphBuilder {
     );
   }
 
-  public finalizeSequentialGraph(
+  public finalizeGraphWithEdges(
     prompt: string,
     nodes: WorkflowNode[],
     chips: WorkflowPromptChip[],
-    warnings: string[]
+    warnings: string[],
+    customEdges: WorkflowEdge[] | null = null
   ): { workflow: WorkflowDefinition; chips: WorkflowPromptChip[] } {
     if (
       !nodes.some((n) => n.type.startsWith('source_')) &&
@@ -399,8 +450,21 @@ export class WorkflowGraphBuilder {
     ) {
       const src = createWorkflowNode('source_select_cad', 40, 80);
       nodes.unshift(src);
-      chips.unshift({ label: 'Source implicite: Sélection AutoCAD', status: 'warning', nodeId: src.id });
+      chips.unshift({
+        label: 'Source implicite: Sélection AutoCAD',
+        status: 'warning',
+        nodeId: src.id,
+      });
       warnings.push('Aucune source détectée : "Sélection AutoCAD" ajoutée par défaut.');
+      if (customEdges && nodes.length >= 2) {
+        customEdges.unshift({
+          id: `e_prompt_implicit_src_${Date.now().toString(36)}`,
+          source: src.id,
+          sourcePort: 'out',
+          target: nodes[1].id,
+          targetPort: 'in',
+        });
+      }
     }
 
     if (nodes.length === 0) {
@@ -409,21 +473,23 @@ export class WorkflowGraphBuilder {
       report.label = 'Bilan (à compléter)';
       nodes.push(src, report);
       warnings.push(
-        'Commande complexe ou inconnue : utilisez « Résoudre avec IA » pour une interprétation sémantique.'
+        'Commande complexe ou inconnue : utilisez « IA » pour une interprétation sémantique.'
       );
       chips.push({ label: 'Brouillon créé', status: 'warning', nodeId: src.id });
     }
 
-    const edges: WorkflowEdge[] = [];
     const stamp = Date.now().toString(36);
-    for (let i = 0; i < nodes.length - 1; i++) {
-      edges.push({
-        id: `e_prompt_${i}_${stamp}`,
-        source: nodes[i].id,
-        sourcePort: 'out',
-        target: nodes[i + 1].id,
-        targetPort: 'in',
-      });
+    const edges: WorkflowEdge[] = customEdges ? [...customEdges] : [];
+    if (!customEdges) {
+      for (let i = 0; i < nodes.length - 1; i++) {
+        edges.push({
+          id: `e_prompt_${i}_${stamp}`,
+          source: nodes[i].id,
+          sourcePort: 'out',
+          target: nodes[i + 1].id,
+          targetPort: 'in',
+        });
+      }
     }
 
     const workflow: WorkflowDefinition = autoLayoutWorkflow({
@@ -453,6 +519,15 @@ export class WorkflowGraphBuilder {
     });
 
     return { workflow, chips: chipsWithIds };
+  }
+
+  public finalizeSequentialGraph(
+    prompt: string,
+    nodes: WorkflowNode[],
+    chips: WorkflowPromptChip[],
+    warnings: string[]
+  ): { workflow: WorkflowDefinition; chips: WorkflowPromptChip[] } {
+    return this.finalizeGraphWithEdges(prompt, nodes, chips, warnings, null);
   }
 
   public appendWorkflowIntoExisting(

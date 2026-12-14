@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Brain,
   ChevronDown,
@@ -8,34 +8,76 @@ import {
   Sparkles,
   Wand2,
 } from 'lucide-react';
+import type { SelectableBlockItem } from '../../BlockNameSelector';
+import type { SelectableLayerItem } from '../../LayerComboSelector';
 import type { PromptIntentOption, PromptMappingRule } from '../prompt/promptMappingTypes';
 import type { WorkflowPromptPreview } from '../workflowPromptParser';
 import { WorkflowMappingPanel } from './WorkflowMappingPanel';
 
-const PROMPT_EXAMPLES = [
-  'sélectionné, blocks "Pt", export coordonnées vers excel',
-  'requête entités polylignes, calepiner polyligne pas 5 bloc "PT"',
-  'requête blocs "PT*", renuméroter attributs préfixe "P-", coloriser vert',
-  'nettoyage dwg, purger blocs, zoom',
+const PROMPT_EXAMPLES: Array<{ label: string; prompt: string }> = [
+  {
+    label: 'Coords Blocs → Excel',
+    prompt: 'exporter les coordonnées des blocs "PT*" vers excel',
+  },
+  {
+    label: 'Calepinage + Couleur',
+    prompt: 'requête polylignes, calepiner tous les 5m bloc "PT", coloriser en vert',
+  },
+  {
+    label: 'Attributs + Export',
+    prompt: 'requête blocs "PT*", renuméroter attributs préfixe "P-", export coordonnées vers excel',
+  },
+  {
+    label: 'Conditionnel (si/sinon)',
+    prompt: 'scanner les blocs, si > 0 alors surbrillance sinon bilan',
+  },
+  {
+    label: 'Audit & Purge',
+    prompt: 'nettoyage dwg, purger blocs inutilisés puis zoom',
+  },
 ];
+
+const QUICK_COLOR_SUGGESTIONS = [
+  'vert',
+  'rouge',
+  'bleu',
+  'jaune',
+  'orange',
+  'cyan',
+  'magenta',
+  'blanc',
+];
+
+interface AutocompleteContext {
+  kind: 'layer' | 'block' | 'color';
+  query: string;
+  replaceStart: number;
+  replaceEnd: number;
+  items: Array<{ value: string; meta?: string }>;
+}
 
 interface WorkflowPromptBarProps {
   promptText: string;
   promptBarCollapsed: boolean;
   promptAddValidation: boolean;
   promptModeSimulation: boolean;
+  livePreviewEnabled: boolean;
   promptAutoAi: boolean;
   autoDistill: boolean;
+  aiStatus: { available: boolean | null; model?: string };
   isAiResolving: boolean;
   aiErrorMessage: string | null;
   promptPreview: WorkflowPromptPreview | null;
   showPromptMapping: boolean;
   promptMappings: PromptMappingRule[];
   selectedUnknownSegment: string | null;
+  drawingLayers?: SelectableLayerItem[];
+  drawingBlocks?: SelectableBlockItem[];
   onChangePromptText: (text: string) => void;
   onToggleCollapsed: () => void;
   onChangeAddValidation: (checked: boolean) => void;
   onChangeModeSimulation: (checked: boolean) => void;
+  onToggleLivePreview: (checked: boolean) => void;
   onToggleAutoAi: (checked: boolean) => void;
   onToggleAutoDistill: (checked: boolean) => void;
   onPreviewPrompt: (forceAi: boolean) => void;
@@ -62,18 +104,23 @@ export const WorkflowPromptBar: React.FC<WorkflowPromptBarProps> = ({
   promptBarCollapsed,
   promptAddValidation,
   promptModeSimulation,
+  livePreviewEnabled,
   promptAutoAi,
   autoDistill,
+  aiStatus,
   isAiResolving,
   aiErrorMessage,
   promptPreview,
   showPromptMapping,
   promptMappings,
   selectedUnknownSegment,
+  drawingLayers = [],
+  drawingBlocks = [],
   onChangePromptText,
   onToggleCollapsed,
   onChangeAddValidation,
   onChangeModeSimulation,
+  onToggleLivePreview,
   onToggleAutoAi,
   onToggleAutoDistill,
   onPreviewPrompt,
@@ -94,6 +141,100 @@ export const WorkflowPromptBar: React.FC<WorkflowPromptBarProps> = ({
   onExportMappings,
   onImportMappings,
 }) => {
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const [cursorPos, setCursorPos] = useState(0);
+  const [activeSuggestionIdx, setActiveSuggestionIdx] = useState(0);
+  const [isInputFocused, setIsInputFocused] = useState(false);
+
+  const autocomplete = useMemo<AutocompleteContext | null>(() => {
+    if (!isInputFocused) return null;
+    const beforeCursor = promptText.slice(0, cursorPos);
+
+    const layerMatch = beforeCursor.match(
+      /(?:^|\s)(?:calque|layer)\s+"?([A-Za-z0-9_*?.-]*)$/i
+    );
+    if (layerMatch && drawingLayers.length > 0) {
+      const q = layerMatch[1].toLowerCase();
+      const items = drawingLayers
+        .filter((l) => !q || l.name.toLowerCase().includes(q))
+        .slice(0, 7)
+        .map((l) => ({ value: l.name, meta: 'Calque' }));
+      if (items.length > 0) {
+        return {
+          kind: 'layer',
+          query: layerMatch[1],
+          replaceStart: cursorPos - layerMatch[1].length,
+          replaceEnd: cursorPos,
+          items,
+        };
+      }
+    }
+
+    const blockMatch = beforeCursor.match(
+      /(?:^|\s)(?:blocs?|blocks?|@)\s*"?([A-Za-z0-9_*?.-]*)$/i
+    );
+    if (blockMatch && drawingBlocks.length > 0) {
+      const q = blockMatch[1].toLowerCase();
+      const items = drawingBlocks
+        .filter((b) => !q || b.name.toLowerCase().includes(q))
+        .slice(0, 7)
+        .map((b) => ({
+          value: b.name,
+          meta: typeof b.count === 'number' ? `${b.count}×` : 'Bloc',
+        }));
+      if (items.length > 0) {
+        return {
+          kind: 'block',
+          query: blockMatch[1],
+          replaceStart: cursorPos - blockMatch[1].length,
+          replaceEnd: cursorPos,
+          items,
+        };
+      }
+    }
+
+    const colorMatch = beforeCursor.match(/(?:^|\s)(?:couleur|color|en)\s+([a-z]*)$/i);
+    if (colorMatch) {
+      const q = colorMatch[1].toLowerCase();
+      const items = QUICK_COLOR_SUGGESTIONS.filter((c) => c.startsWith(q))
+        .slice(0, 6)
+        .map((c) => ({ value: c, meta: 'Couleur' }));
+      if (items.length > 0 && (q.length > 0 || /\b(?:couleur|color)\s+$/i.test(beforeCursor))) {
+        return {
+          kind: 'color',
+          query: colorMatch[1],
+          replaceStart: cursorPos - colorMatch[1].length,
+          replaceEnd: cursorPos,
+          items,
+        };
+      }
+    }
+
+    return null;
+  }, [isInputFocused, promptText, cursorPos, drawingLayers, drawingBlocks]);
+
+  const applyAutocompleteItem = (itemValue: string) => {
+    if (!autocomplete) return;
+    const needsQuotes = /\s/.test(itemValue) && autocomplete.kind !== 'color';
+    const insertion = needsQuotes ? `"${itemValue}"` : itemValue;
+    const before = promptText.slice(0, autocomplete.replaceStart);
+    const after = promptText.slice(autocomplete.replaceEnd);
+    const needsTrailingQuote =
+      before.endsWith('"') && !insertion.startsWith('"') && !after.startsWith('"');
+    const nextText = `${before}${insertion}${needsTrailingQuote ? '"' : ''} ${after.trimStart()}`;
+    onChangePromptText(nextText);
+    const nextCursor =
+      before.length + insertion.length + (needsTrailingQuote ? 2 : 1);
+    setActiveSuggestionIdx(0);
+    window.requestAnimationFrame(() => {
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+        textareaRef.current.setSelectionRange(nextCursor, nextCursor);
+        setCursorPos(nextCursor);
+      }
+    });
+  };
+
   return (
     <div
       className={`shrink-0 border-b border-slate-200 dark:border-slate-800 bg-gradient-to-r from-emerald-50/70 via-white to-white dark:from-emerald-950/20 dark:via-slate-900 dark:to-slate-900 px-4 transition-all ${
@@ -102,47 +243,73 @@ export const WorkflowPromptBar: React.FC<WorkflowPromptBarProps> = ({
     >
       <div className="flex flex-col gap-2">
         <div className="flex items-center justify-between gap-3 flex-wrap">
-          <button
-            type="button"
-            onClick={onToggleCollapsed}
-            className="flex items-center gap-2 min-w-0 text-left group"
-            title={
-              promptBarCollapsed
-                ? 'Déplier le panneau Commande workflow'
-                : 'Réduire le panneau Commande workflow'
-            }
-          >
-            <Sparkles size={14} className="text-emerald-500 shrink-0" />
-            <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
-              Commande workflow (texte → graphe)
-            </p>
-            {promptBarCollapsed ? (
-              promptText.trim() ? (
-                <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[320px] hidden sm:inline">
-                  — {promptText.trim()}
-                </span>
-              ) : (
-                <span className="text-[11px] text-slate-400 hidden md:inline">
-                  (replié · cliquer pour écrire une commande)
-                </span>
-              )
-            ) : (
-              <span className="text-[11px] text-slate-400 hidden md:inline">
-                Ex: sélectionné, blocks &quot;Pt&quot;, export coordonnées vers excel
+          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+            <button
+              type="button"
+              onClick={onToggleCollapsed}
+              className="flex items-center gap-2 min-w-0 text-left group"
+              title={
+                promptBarCollapsed
+                  ? 'Déplier le panneau Commande workflow'
+                  : 'Réduire le panneau Commande workflow'
+              }
+            >
+              <Sparkles size={14} className="text-emerald-500 shrink-0" />
+              <p className="text-xs font-semibold text-slate-800 dark:text-slate-100 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 transition-colors">
+                Commande workflow (NLP → graphe)
+              </p>
+              {promptBarCollapsed ? (
+                promptText.trim() ? (
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[320px] hidden sm:inline">
+                    — {promptText.trim()}
+                  </span>
+                ) : (
+                  <span className="text-[11px] text-slate-400 hidden md:inline">
+                    (replié · cliquer pour écrire une commande)
+                  </span>
+                )
+              ) : null}
+            </button>
+
+            {!promptBarCollapsed && (
+              <span
+                className={`px-1.5 py-0.5 rounded text-[10px] font-medium border ${
+                  aiStatus.available
+                    ? 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800'
+                    : 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
+                }`}
+                title={
+                  aiStatus.available
+                    ? `Moteur Hybride : NLP local instantané + Gemini (${aiStatus.model || 'prêt'})`
+                    : 'Moteur NLP local déterministe actif (contexte DWG + règles apprises)'
+                }
+              >
+                {aiStatus.available ? 'NLP Local + IA Gemini' : 'NLP Local'}
               </span>
             )}
-          </button>
+          </div>
 
           <div className="flex items-center gap-3 text-[11px] text-slate-600 dark:text-slate-300 shrink-0 flex-wrap">
             {!promptBarCollapsed && (
               <>
+                <label
+                  className="inline-flex items-center gap-1.5 cursor-pointer"
+                  title="Analyse la commande localement en temps réel pendant la frappe"
+                >
+                  <input
+                    type="checkbox"
+                    checked={livePreviewEnabled}
+                    onChange={(e) => onToggleLivePreview(e.target.checked)}
+                  />
+                  Aperçu direct
+                </label>
                 <label className="inline-flex items-center gap-1.5 cursor-pointer">
                   <input
                     type="checkbox"
                     checked={promptAddValidation}
                     onChange={(e) => onChangeAddValidation(e.target.checked)}
                   />
-                  Validation avant actions risquées
+                  Validation risquée
                 </label>
                 <label className="inline-flex items-center gap-1.5 cursor-pointer">
                   <input
@@ -150,7 +317,7 @@ export const WorkflowPromptBar: React.FC<WorkflowPromptBarProps> = ({
                     checked={promptModeSimulation}
                     onChange={(e) => onChangeModeSimulation(e.target.checked)}
                   />
-                  Passer en simulation
+                  Simulation
                 </label>
                 <label
                   className="inline-flex items-center gap-1.5 cursor-pointer"
@@ -202,22 +369,90 @@ export const WorkflowPromptBar: React.FC<WorkflowPromptBarProps> = ({
 
         {!promptBarCollapsed && (
           <>
-            <div className="flex items-stretch gap-2">
-              <textarea
-                value={promptText}
-                onChange={(e) => onChangePromptText(e.target.value)}
-                onKeyDown={(e) => {
-                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
-                    e.preventDefault();
-                    onApplyPrompt('replace');
+            <div className="flex items-stretch gap-2 relative">
+              <div className="flex-1 min-w-0 relative">
+                <textarea
+                  ref={textareaRef}
+                  value={promptText}
+                  onFocus={() => setIsInputFocused(true)}
+                  onBlur={() => {
+                    window.setTimeout(() => setIsInputFocused(false), 140);
+                  }}
+                  onClick={(e) => setCursorPos(e.currentTarget.selectionStart || 0)}
+                  onKeyUp={(e) => setCursorPos(e.currentTarget.selectionStart || 0)}
+                  onChange={(e) => {
+                    onChangePromptText(e.target.value);
+                    setCursorPos(e.target.selectionStart || 0);
+                    setActiveSuggestionIdx(0);
+                  }}
+                  onKeyDown={(e) => {
+                    if (autocomplete && autocomplete.items.length > 0) {
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        setActiveSuggestionIdx((i) => (i + 1) % autocomplete.items.length);
+                        return;
+                      }
+                      if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        setActiveSuggestionIdx(
+                          (i) => (i - 1 + autocomplete.items.length) % autocomplete.items.length
+                        );
+                        return;
+                      }
+                      if (e.key === 'Tab') {
+                        e.preventDefault();
+                        const chosen =
+                          autocomplete.items[activeSuggestionIdx] || autocomplete.items[0];
+                        if (chosen) applyAutocompleteItem(chosen.value);
+                        return;
+                      }
+                    }
+                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                      e.preventDefault();
+                      onApplyPrompt('replace');
+                    }
+                  }}
+                  rows={2}
+                  placeholder={
+                    'Ex: exporter les coordonnées des blocs "PT*" vers excel · ou · mettre les blocs VANNE* du calque VRD sur le calque EAU et coloriser en vert'
                   }
-                }}
-                rows={2}
-                placeholder={
-                  'Tapez une suite d\'actions... ex: requête blocs "PT*", renuméroter attributs préfixe "P-", coloriser en vert, export coordonnées vers excel'
-                }
-                className="flex-1 min-w-0 bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500 resize-y"
-              />
+                  className="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500 resize-y"
+                />
+
+                {autocomplete && autocomplete.items.length > 0 && (
+                  <div className="mt-1 flex items-center gap-1.5 flex-wrap px-2 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-900 bg-white/95 dark:bg-slate-900/95 shadow-sm">
+                    <span className="text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                      {autocomplete.kind === 'layer'
+                        ? 'Calques DWG :'
+                        : autocomplete.kind === 'block'
+                          ? 'Blocs DWG :'
+                          : 'Couleurs :'}
+                    </span>
+                    {autocomplete.items.map((item, idx) => (
+                      <button
+                        key={`${autocomplete.kind}-${item.value}`}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          applyAutocompleteItem(item.value);
+                        }}
+                        className={`px-2 py-0.5 rounded text-[10px] border transition-colors ${
+                          idx === activeSuggestionIdx
+                            ? 'bg-emerald-600 text-white border-emerald-600'
+                            : 'bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border-slate-200 dark:border-slate-700 hover:border-emerald-500'
+                        }`}
+                      >
+                        {item.value}
+                        {item.meta ? (
+                          <span className="ml-1 opacity-75 text-[9px]">({item.meta})</span>
+                        ) : null}
+                      </button>
+                    ))}
+                    <span className="text-[9px] text-slate-400 ml-auto">Tab pour insérer</span>
+                  </div>
+                )}
+              </div>
+
               <div className="flex flex-col gap-2 shrink-0">
                 <div className="flex gap-2">
                   <button
@@ -232,7 +467,11 @@ export const WorkflowPromptBar: React.FC<WorkflowPromptBarProps> = ({
                     type="button"
                     onClick={() => onPreviewPrompt(true)}
                     disabled={isAiResolving}
-                    title="Analyser directement avec Gemini (serveur) pour les phrases complexes"
+                    title={
+                      aiStatus.available === false
+                        ? 'Clé Gemini serveur non configurée (vérification serveur possible)'
+                        : 'Analyser directement avec Gemini (serveur) pour les phrases complexes'
+                    }
                     className="px-2.5 py-1.5 rounded-lg border border-sky-300 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/40 hover:border-sky-500 text-xs font-medium text-sky-700 dark:text-sky-300 flex items-center gap-1.5 disabled:opacity-50"
                   >
                     {isAiResolving ? <Loader2 size={13} className="animate-spin" /> : <Brain size={13} />}
@@ -252,6 +491,7 @@ export const WorkflowPromptBar: React.FC<WorkflowPromptBarProps> = ({
                     type="button"
                     onClick={() => onApplyPrompt('replace')}
                     disabled={isAiResolving}
+                    title="Générer le graphe (Ctrl+Entrée)"
                     className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
                   >
                     <CornerDownLeft size={13} /> Générer
@@ -274,13 +514,13 @@ export const WorkflowPromptBar: React.FC<WorkflowPromptBarProps> = ({
               </button>
               {PROMPT_EXAMPLES.map((ex) => (
                 <button
-                  key={ex}
+                  key={ex.label}
                   type="button"
-                  onClick={() => onSelectExample(ex)}
+                  onClick={() => onSelectExample(ex.prompt)}
                   className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-slate-950/50 hover:border-emerald-400 text-[10px] text-slate-600 dark:text-slate-300"
-                  title={ex}
+                  title={ex.prompt}
                 >
-                  {ex.length > 52 ? ex.slice(0, 52) + '…' : ex}
+                  {ex.label}
                 </button>
               ))}
             </div>
@@ -320,8 +560,8 @@ export const WorkflowPromptBar: React.FC<WorkflowPromptBarProps> = ({
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <div className="flex items-center gap-2 flex-wrap">
                         <p className="text-[11px] font-medium text-slate-700 dark:text-slate-200">
-                          Aperçu: {promptPreview.workflow.nodes.length} étape(s) ·{' '}
-                          {promptPreview.recognizedCount} reconnue(s)
+                          Analyse NLP: {promptPreview.workflow.nodes.length} nœud(s) ·{' '}
+                          {promptPreview.recognizedCount} intention(s)
                         </p>
                         <span
                           className={`px-2 py-0.5 rounded text-[10px] font-medium border ${
@@ -329,7 +569,9 @@ export const WorkflowPromptBar: React.FC<WorkflowPromptBarProps> = ({
                               ? 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800'
                               : promptPreview.sourceMode === 'local_learned'
                                 ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
-                                : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+                                : promptPreview.sourceMode === 'local_fuzzy'
+                                  ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+                                  : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
                           }`}
                         >
                           {promptPreview.sourceMode === 'hybrid_ai'
@@ -337,8 +579,8 @@ export const WorkflowPromptBar: React.FC<WorkflowPromptBarProps> = ({
                             : promptPreview.sourceMode === 'local_learned'
                               ? `Mémoire apprise · ${Math.round(promptPreview.confidence * 100)}%`
                               : promptPreview.sourceMode === 'local_fuzzy'
-                                ? `Local approximatif · ${Math.round(promptPreview.confidence * 100)}%`
-                                : `Local rapide · ${Math.round(promptPreview.confidence * 100)}%`}
+                                ? `Local tolérant · ${Math.round(promptPreview.confidence * 100)}%`
+                                : `NLP Local · ${Math.round(promptPreview.confidence * 100)}%`}
                         </span>
                       </div>
                       <div className="flex items-center gap-2">
@@ -384,16 +626,36 @@ export const WorkflowPromptBar: React.FC<WorkflowPromptBarProps> = ({
                               onSelectUnknownSegment(raw);
                             }
                           }}
-                          className={`px-2 py-1 rounded-md border text-[10px] ${
+                          className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-md border text-[10px] transition-colors ${
                             chip.status === 'ok'
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-800'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/30 dark:text-emerald-300 dark:border-emerald-800 hover:border-emerald-400'
                               : chip.status === 'warning'
-                                ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/30 dark:text-amber-300 dark:border-amber-800'
-                                : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/30 dark:text-rose-300 dark:border-rose-800'
+                                ? 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/30 dark:text-amber-300 dark:border-amber-800 hover:border-amber-400'
+                                : 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/30 dark:text-rose-300 dark:border-rose-800 hover:border-rose-400'
                           }`}
-                          title={chip.detail || chip.label}
+                          title={
+                            chip.status === 'unknown'
+                              ? 'Cliquer pour assigner une action dans Mémoire & Mapping'
+                              : chip.detail || chip.label
+                          }
                         >
-                          {chip.label}
+                          {chip.branchTag && (
+                            <span
+                              className={`px-1 rounded text-[9px] font-bold uppercase ${
+                                chip.branchTag === 'oui'
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-amber-600 text-white'
+                              }`}
+                            >
+                              {chip.branchTag}
+                            </span>
+                          )}
+                          <span className="font-medium">{chip.label}</span>
+                          {chip.extractedParams && chip.extractedParams.length > 0 && (
+                            <span className="text-[9px] opacity-80 border-l border-current/25 pl-1.5">
+                              {chip.extractedParams.join(' · ')}
+                            </span>
+                          )}
                         </button>
                       ))}
                     </div>
