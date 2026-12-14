@@ -168,7 +168,8 @@ export const LogicAndOutputInspector: React.FC<InspectorSectionProps> = ({
         </label>
       );
 
-    case 'output_cad_table':
+    case 'output_cad_table': {
+      const pMode = String(cfg.placementMode || 'interactive');
       return (
         <>
           <div>
@@ -181,6 +182,84 @@ export const LogicAndOutputInspector: React.FC<InspectorSectionProps> = ({
               className={INSPECTOR_INPUT_CLASS}
             />
           </div>
+          <div>
+            <label className="block text-[11px] text-slate-500 mb-1">
+              Positionnement dans AutoCAD
+            </label>
+            <select
+              value={pMode}
+              onChange={(e) => setCfg('placementMode', e.target.value)}
+              className={INSPECTOR_INPUT_CLASS}
+            >
+              <option value="interactive">Cliquer manuellement dans AutoCAD</option>
+              <option value="coordinates">Coordonnées fixes (X, Y, Z)</option>
+              <option value="view_center">Centre de la vue active</option>
+            </select>
+          </div>
+          {pMode === 'coordinates' && (
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">X</label>
+                <input
+                  type="number"
+                  step="any"
+                  value={cfg.insertX ?? 0}
+                  onChange={(e) => setCfg('insertX', Number(e.target.value))}
+                  className={INSPECTOR_INPUT_CLASS}
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">Y</label>
+                <input
+                  type="number"
+                  step="any"
+                  value={cfg.insertY ?? 0}
+                  onChange={(e) => setCfg('insertY', Number(e.target.value))}
+                  className={INSPECTOR_INPUT_CLASS}
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">Z</label>
+                <input
+                  type="number"
+                  step="any"
+                  value={cfg.insertZ ?? 0}
+                  onChange={(e) => setCfg('insertZ', Number(e.target.value))}
+                  className={INSPECTOR_INPUT_CLASS}
+                />
+              </div>
+            </div>
+          )}
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="block text-[11px] text-slate-500 mb-1">Calque AutoCAD</label>
+              <input
+                value={String(cfg.layer || 'KJL_TABLEAUX')}
+                onChange={(e) => setCfg('layer', e.target.value)}
+                className={INSPECTOR_INPUT_CLASS}
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] text-slate-500 mb-1">Hauteur texte</label>
+              <input
+                type="number"
+                min={0.1}
+                max={1000}
+                step={0.5}
+                value={Number(cfg.textHeight) || 2.5}
+                onChange={(e) => setCfg('textHeight', Math.max(0.1, Number(e.target.value) || 2.5))}
+                className={INSPECTOR_INPUT_CLASS}
+              />
+            </div>
+          </div>
+          <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+            <input
+              type="checkbox"
+              checked={Boolean(cfg.zoomAfterInsert)}
+              onChange={(e) => setCfg('zoomAfterInsert', e.target.checked)}
+            />
+            Zoomer sur le tableau après insertion
+          </label>
           <div>
             <label className="block text-[11px] text-slate-500 mb-1">En-tête Colonne 1</label>
             <input
@@ -209,6 +288,7 @@ export const LogicAndOutputInspector: React.FC<InspectorSectionProps> = ({
           </div>
         </>
       );
+    }
 
     case 'output_export_excel':
       return (

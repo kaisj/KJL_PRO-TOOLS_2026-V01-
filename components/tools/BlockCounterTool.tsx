@@ -10,6 +10,15 @@ import {
 import { CADService, CADHeartbeat } from '../../bridge';
 import { useToast } from '../ToastContext';
 import { matchesWildcard } from '../../utils/wildcardMatch';
+import {
+  CadTableCoordinatesInput,
+  CadTableInsertionReceipt,
+  CadTablePlacementMode,
+  CadTablePlacementSelector,
+  CadTableReceiptBanner,
+  formatReceiptCoords,
+  parseCadCoordinatesInput,
+} from './CadTablePlacementControls';
 
 interface BlockCount {
   name: string;
@@ -48,6 +57,12 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const [showSettings, setShowSettings] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [includeXrefs, setIncludeXrefs] = useState<boolean>(readIncludeXrefsPreference);
+  const [placementMode, setPlacementMode] = useState<CadTablePlacementMode>('interactive');
+  const [coordsInput, setCoordsInput] = useState<CadTableCoordinatesInput>({ x: '0', y: '0', z: '0' });
+  const [tableLayer, setTableLayer] = useState('KJL_TABLEAUX');
+  const [tableTextHeight, setTableTextHeight] = useState<number>(2.5);
+  const [zoomAfterInsert, setZoomAfterInsert] = useState<boolean>(false);
+  const [tableReceipt, setTableReceipt] = useState<CadTableInsertionReceipt | null>(null);
 
   const [settings, setSettings] = useState<CounterSettings>({
     title: "Rapport de Comptage de Blocs",
@@ -98,15 +113,55 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   };
 
   const createTableInCAD = async () => {
-    setLoading(true);
-    try {
-      const res = await CADService.createCADTable(filteredData, settings);
-      if (res.success) {
-        addToast("Tableau inséré avec succès dans AutoCAD !", "success");
+    if (filteredData.length === 0) return;
+    let parsedPoint: { x: number; y: number; z: number } | undefined;
+    if (placementMode === 'coordinates') {
+      const parsed = parseCadCoordinatesInput(coordsInput);
+      if (!parsed.valid || !parsed.point) {
+        addToast(parsed.error || 'Coordonnées invalides.', 'error');
+        return;
       }
-    } catch (e) {
+      parsedPoint = parsed.point;
+    }
+
+    setLoading(true);
+    if (placementMode === 'interactive') {
+      addToast("AutoCAD passe au premier plan : cliquez le point d'insertion du tableau.", 'info');
+    }
+    try {
+      const res = await CADService.createCADTable(filteredData, {
+        ...settings,
+        layer: tableLayer.trim() || 'KJL_TABLEAUX',
+        textHeight: Number.isFinite(tableTextHeight) && tableTextHeight >= 0.1 ? tableTextHeight : 2.5,
+        placementMode,
+        interactivePlacement: placementMode === 'interactive',
+        zoomAfterInsert,
+        expectedDocument: heartbeat.active_document || undefined,
+        ...(parsedPoint ? { insertionPoint: parsedPoint } : {}),
+      });
+      if (res?.cancelled) {
+        addToast("Insertion du tableau annulée dans AutoCAD.", "info");
+      } else if (res?.success) {
+        const receipt: CadTableInsertionReceipt = {
+          handle: res.handle,
+          rowCount: res.rowCount ?? filteredData.length,
+          layer: res.layer || tableLayer,
+          space: res.space,
+          title: res.title || settings.title,
+          placementMode: res.placementMode || placementMode,
+          insertionPoint: res.insertionPoint || parsedPoint,
+        };
+        setTableReceipt(receipt);
+        addToast(
+          `Tableau inséré dans AutoCAD${res.handle ? ` (#${res.handle})` : ''} · ${formatReceiptCoords(receipt.insertionPoint)}`,
+          "success"
+        );
+      } else {
+        addToast(res?.error || "Erreur lors de la création de la table sous AutoCAD.", "error");
+      }
+    } catch (e: any) {
       console.warn(e);
-      addToast("Erreur lors de la création de la table sous AutoCAD.", "error");
+      addToast(`Erreur lors de la création de la table : ${e?.message || String(e)}`, "error");
     } finally {
       setLoading(false);
     }
@@ -320,7 +375,40 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
           <section className="space-y-4">
              <div className="flex items-center gap-2 mb-2">
                 <Download size={14} className="text-amber-500" />
-                <h4 className="text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest">EXPORTATION</h4>
+                <h4 className="text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest">EXPORTATION &amp; TABLEAU AUTOCAD</h4>
+             </div>
+             <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3">
+               <CadTablePlacementSelector
+                 mode={placementMode}
+                 onModeChange={setPlacementMode}
+                 coords={coordsInput}
+                 onCoordsChange={setCoordsInput}
+                 zoomAfterInsert={zoomAfterInsert}
+                 onZoomAfterInsertChange={setZoomAfterInsert}
+                 compact
+               />
+               <div className="grid grid-cols-2 gap-2.5 pt-1">
+                 <div className="space-y-1">
+                   <label className="block text-[9px] font-bold text-slate-500 uppercase px-1">Calque Tableau</label>
+                   <input
+                     value={tableLayer}
+                     onChange={(e) => setTableLayer(e.target.value)}
+                     className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl py-1.5 px-3 text-xs font-bold text-slate-700 dark:text-slate-200"
+                   />
+                 </div>
+                 <div className="space-y-1">
+                   <label className="block text-[9px] font-bold text-slate-500 uppercase px-1">Hauteur Texte</label>
+                   <input
+                     type="number"
+                     min="0.1"
+                     max="1000"
+                     step="0.5"
+                     value={tableTextHeight}
+                     onChange={(e) => setTableTextHeight(Math.max(0.1, Number(e.target.value) || 2.5))}
+                     className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl py-1.5 px-3 text-xs font-mono font-bold text-slate-700 dark:text-slate-200"
+                   />
+                 </div>
+               </div>
              </div>
              <div className="grid grid-cols-3 gap-3">
                 <button 
@@ -341,13 +429,18 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
                 </button>
                 <button 
                   onClick={createTableInCAD}
-                  disabled={data.length === 0 || loading}
-                  className="py-3 bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-xl font-black text-[9px] uppercase tracking-widest transition-all flex flex-col items-center justify-center gap-2 shadow-xl shadow-emerald-500/10"
+                  disabled={filteredData.length === 0 || loading}
+                  className="py-3 bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-xl font-black text-[9px] uppercase tracking-widest transition-all flex flex-col items-center justify-center gap-2 shadow-xl shadow-emerald-500/10 disabled:opacity-50"
                 >
-                  <Table size={16} />
+                  {loading ? <Loader2 size={16} className="animate-spin" /> : <Table size={16} />}
                   <span>Tableau CAD</span>
                 </button>
              </div>
+             <CadTableReceiptBanner
+               receipt={tableReceipt}
+               onDismiss={() => setTableReceipt(null)}
+               onZoomError={(msg) => addToast(msg, 'error')}
+             />
           </section>
 
         </div>

@@ -23,6 +23,15 @@ import {
 import PolylineCalepinagePanel from './PolylineCalepinagePanel';
 import PolylineTakeoffPanel, { LayerTakeoffRow } from './PolylineTakeoffPanel';
 import BlockNameSelector, { SelectableBlockItem } from './BlockNameSelector';
+import {
+  CadTableCoordinatesInput,
+  CadTableInsertionReceipt,
+  CadTablePlacementMode,
+  CadTablePlacementSelector,
+  CadTableReceiptBanner,
+  formatReceiptCoords,
+  parseCadCoordinatesInput,
+} from './CadTablePlacementControls';
 
 interface PolylineToolsProps {
   activeFile?: string;
@@ -102,8 +111,11 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
   const [tablePrefix, setTablePrefix] = useState<string>('PT-');
   const [tableLayer, setTableLayer] = useState<string>('KJL_IMPLANTATION');
   const [tableTextHeight, setTableTextHeight] = useState<number>(2.5);
-  const [tableInteractive, setTableInteractive] = useState<boolean>(true);
+  const [tablePlacementMode, setTablePlacementMode] = useState<CadTablePlacementMode>('interactive');
+  const [tableCoords, setTableCoords] = useState<CadTableCoordinatesInput>({ x: '0', y: '0', z: '0' });
+  const [tableZoomAfterInsert, setTableZoomAfterInsert] = useState<boolean>(false);
   const [tableIncludeSegInfo, setTableIncludeSegInfo] = useState<boolean>(true);
+  const [tableReceipt, setTableReceipt] = useState<CadTableInsertionReceipt | null>(null);
 
   // Calepinage State
   const [calepinageConfig, setCalepinageConfig] = useState<CalepinageConfig>(DEFAULT_CALEPINAGE);
@@ -168,7 +180,10 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
     tablePrefix,
     tableLayer,
     tableTextHeight,
-    tableInteractive,
+    tablePlacementMode,
+    tableCoords,
+    tableZoomAfterInsert,
+    tableInteractive: tablePlacementMode === 'interactive',
     tableIncludeSegInfo,
     calepinageConfig,
     calepinageLayer,
@@ -204,7 +219,23 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
     const nextTablePrefix = typeof s.tablePrefix === 'string' ? s.tablePrefix : 'PT-';
     const nextTableLayer = typeof s.tableLayer === 'string' ? s.tableLayer : 'KJL_IMPLANTATION';
     const nextTableTextHeight = typeof s.tableTextHeight === 'number' ? s.tableTextHeight : 2.5;
-    const nextTableInteractive = typeof s.tableInteractive === 'boolean' ? s.tableInteractive : true;
+    const nextTablePlacementMode: CadTablePlacementMode =
+      s.tablePlacementMode === 'interactive' ||
+      s.tablePlacementMode === 'coordinates' ||
+      s.tablePlacementMode === 'view_center'
+        ? s.tablePlacementMode
+        : typeof s.tableInteractive === 'boolean'
+          ? (s.tableInteractive ? 'interactive' : 'view_center')
+          : 'interactive';
+    const nextTableCoords: CadTableCoordinatesInput =
+      s.tableCoords && typeof s.tableCoords === 'object'
+        ? {
+            x: String(s.tableCoords.x ?? '0'),
+            y: String(s.tableCoords.y ?? '0'),
+            z: String(s.tableCoords.z ?? '0'),
+          }
+        : { x: '0', y: '0', z: '0' };
+    const nextTableZoomAfterInsert = typeof s.tableZoomAfterInsert === 'boolean' ? s.tableZoomAfterInsert : false;
     const nextTableIncludeSegInfo = typeof s.tableIncludeSegInfo === 'boolean' ? s.tableIncludeSegInfo : true;
     const nextCalepinageConfig = s.calepinageConfig && typeof s.calepinageConfig === 'object'
       ? { ...DEFAULT_CALEPINAGE, ...s.calepinageConfig }
@@ -239,7 +270,10 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
       tablePrefix: nextTablePrefix,
       tableLayer: nextTableLayer,
       tableTextHeight: nextTableTextHeight,
-      tableInteractive: nextTableInteractive,
+      tablePlacementMode: nextTablePlacementMode,
+      tableCoords: nextTableCoords,
+      tableZoomAfterInsert: nextTableZoomAfterInsert,
+      tableInteractive: nextTablePlacementMode === 'interactive',
       tableIncludeSegInfo: nextTableIncludeSegInfo,
       calepinageConfig: nextCalepinageConfig,
       calepinageLayer: nextCalepinageLayer,
@@ -272,7 +306,9 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
     setTablePrefix(nextTablePrefix);
     setTableLayer(nextTableLayer);
     setTableTextHeight(nextTableTextHeight);
-    setTableInteractive(nextTableInteractive);
+    setTablePlacementMode(nextTablePlacementMode);
+    setTableCoords(nextTableCoords);
+    setTableZoomAfterInsert(nextTableZoomAfterInsert);
     setTableIncludeSegInfo(nextTableIncludeSegInfo);
     setCalepinageConfig(nextCalepinageConfig);
     setCalepinageLayer(nextCalepinageLayer);
@@ -554,7 +590,9 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
     tablePrefix,
     tableLayer,
     tableTextHeight,
-    tableInteractive,
+    tablePlacementMode,
+    tableCoords,
+    tableZoomAfterInsert,
     tableIncludeSegInfo,
     calepinageConfig,
     calepinageLayer,
@@ -1428,7 +1466,20 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
 
   const handleInsertTableInCAD = async () => {
     if (coords.length === 0) return;
+    let parsedPoint: { x: number; y: number; z: number } | undefined;
+    if (tablePlacementMode === 'coordinates') {
+      const parsed = parseCadCoordinatesInput(tableCoords);
+      if (!parsed.valid || !parsed.point) {
+        addToast(parsed.error || 'Coordonnées invalides.', 'error');
+        return;
+      }
+      parsedPoint = parsed.point;
+    }
+
     setIsScanning(true);
+    if (tablePlacementMode === 'interactive') {
+      addToast("AutoCAD passe au premier plan : cliquez le point d'insertion du tableau.", 'info');
+    }
     try {
       const res = await CADService.createImplantationTable({
         polylineHandle: polylineHandle || undefined,
@@ -1440,13 +1491,26 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
         layer: tableLayer,
         textHeight: tableTextHeight,
         includeSegmentInfo: tableIncludeSegInfo,
-        interactivePlacement: tableInteractive,
+        interactivePlacement: tablePlacementMode === 'interactive',
+        placementMode: tablePlacementMode,
+        zoomAfterInsert: tableZoomAfterInsert,
+        ...(parsedPoint ? { insertionPoint: parsedPoint } : {}),
       });
       if (res?.cancelled) {
         addToast("Insertion du tableau d'implantation annulée.", 'info');
       } else if (res?.success) {
+        const receipt: CadTableInsertionReceipt = {
+          handle: res.handle,
+          rowCount: res.rowCount ?? coords.length,
+          layer: res.layer || tableLayer,
+          space: res.space,
+          title: res.title || tableTitle,
+          placementMode: res.placementMode || tablePlacementMode,
+          insertionPoint: res.insertionPoint || parsedPoint,
+        };
+        setTableReceipt(receipt);
         addToast(
-          `Tableau d'implantation créé dans AutoCAD (${res.rowCount} points • calque ${res.layer}).`,
+          `Tableau d'implantation créé${res.handle ? ` (#${res.handle})` : ''} · ${res.rowCount} points · ${formatReceiptCoords(receipt.insertionPoint)}`,
           'success'
         );
       } else {
@@ -1796,18 +1860,7 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
                     className={inputClass}
                   />
                 </div>
-                <div className="flex flex-col justify-end gap-1.5 pb-1">
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={tableInteractive}
-                      onChange={(e) => setTableInteractive(e.target.checked)}
-                      className="accent-emerald-500 w-3.5 h-3.5"
-                    />
-                    <span className="text-[10px] font-bold text-slate-600 dark:text-slate-300">
-                      Cliquer position
-                    </span>
-                  </label>
+                <div className="flex items-end pb-1">
                   <label className="flex items-center gap-1.5 cursor-pointer">
                     <input
                       type="checkbox"
@@ -1820,6 +1873,17 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
                     </span>
                   </label>
                 </div>
+                <div className="col-span-2 pt-1">
+                  <CadTablePlacementSelector
+                    mode={tablePlacementMode}
+                    onModeChange={setTablePlacementMode}
+                    coords={tableCoords}
+                    onCoordsChange={setTableCoords}
+                    zoomAfterInsert={tableZoomAfterInsert}
+                    onZoomAfterInsertChange={setTableZoomAfterInsert}
+                    compact
+                  />
+                </div>
               </div>
               <button
                 type="button"
@@ -1830,6 +1894,11 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
                 {isScanning ? <Loader2 size={14} className="animate-spin" /> : <Table size={14} />}
                 Générer Tableau d&apos;Implantation
               </button>
+              <CadTableReceiptBanner
+                receipt={tableReceipt}
+                onDismiss={() => setTableReceipt(null)}
+                onZoomError={(msg) => addToast(msg, 'error')}
+              />
             </section>
 
             {/* Block Config */}

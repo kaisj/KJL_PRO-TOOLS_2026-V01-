@@ -312,8 +312,11 @@ export class WorkflowGraphBuilder {
         else if (isQuantities) n.label = 'Export quantitatif Excel';
         return { node: n };
       }
-      case 'cad_table':
-        return { node: createWorkflowNode('output_cad_table', 40, 80) };
+      case 'cad_table': {
+        const n = createWorkflowNode('output_cad_table', 40, 80);
+        n.config = { ...n.config, ...intent.params };
+        return { node: n };
+      }
       case 'takeoff': {
         const n = createWorkflowNode('action_sync_takeoff_mleaders', 40, 80);
         n.config = { ...n.config, ...intent.params };

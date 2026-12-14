@@ -48,20 +48,51 @@ export class CadTableStrategy implements INodeStrategy {
     return { normalizedRows, title };
   }
 
+  private resolvePlacement(cfg: Record<string, any>) {
+    const rawMode = String(cfg.placementMode || 'interactive').trim().toLowerCase();
+    const placementMode: 'interactive' | 'coordinates' | 'view_center' =
+      rawMode === 'coordinates' || rawMode === 'view_center' || rawMode === 'interactive'
+        ? rawMode
+        : 'interactive';
+    const x = Number(cfg.insertX ?? cfg.x ?? 0);
+    const y = Number(cfg.insertY ?? cfg.y ?? 0);
+    const z = Number(cfg.insertZ ?? cfg.z ?? 0);
+    if (placementMode === 'coordinates' && (!Number.isFinite(x) || !Number.isFinite(y))) {
+      throw new Error("Coordonnées d'insertion X/Y invalides pour le Tableau AutoCAD.");
+    }
+    const insertionPoint =
+      placementMode === 'coordinates'
+        ? { x, y, z: Number.isFinite(z) ? z : 0 }
+        : undefined;
+    const layer = String(cfg.layer || 'KJL_TABLEAUX').trim() || 'KJL_TABLEAUX';
+    const rawHeight = Number(cfg.textHeight);
+    const textHeight = Number.isFinite(rawHeight) && rawHeight >= 0.1 ? Math.min(1000, rawHeight) : 2.5;
+    const zoomAfterInsert = Boolean(cfg.zoomAfterInsert);
+    return { placementMode, insertionPoint, layer, textHeight, zoomAfterInsert };
+  }
+
   public async simulate(
     node: WorkflowNode,
     input: WorkflowPayload,
     callbacks: RunWorkflowCallbacks
   ): Promise<NodeExecutionResult> {
+    const cfg = node.config || {};
     const { normalizedRows, title } = this.prepareTable(
-      node.config || {},
+      cfg,
       input,
       callbacks.activeFile
     );
+    const { placementMode, insertionPoint, layer } = this.resolvePlacement(cfg);
+    const posLabel =
+      placementMode === 'coordinates' && insertionPoint
+        ? `aux coordonnées (${insertionPoint.x}, ${insertionPoint.y}, ${insertionPoint.z})`
+        : placementMode === 'view_center'
+          ? 'au centre de la vue active'
+          : 'par pointage manuel dans AutoCAD';
     return {
       output: input,
       branchTaken: 'out',
-      message: `[Simulation] Insérerait un Tableau AutoCAD « ${title} » (${normalizedRows.length} ligne(s)).`,
+      message: `[Simulation] Insérerait un Tableau AutoCAD « ${title} » (${normalizedRows.length} ligne(s), calque ${layer}) ${posLabel}.`,
       processedCount: normalizedRows.length,
     };
   }
@@ -83,21 +114,55 @@ export class CadTableStrategy implements INodeStrategy {
       };
     }
 
+    const { placementMode, insertionPoint, layer, textHeight, zoomAfterInsert } =
+      this.resolvePlacement(cfg);
+
     const res = await this.cadGateway.createCADTable(normalizedRows, {
       title,
       headerName: String(cfg.headerName || 'Élément / Calque'),
       headerCount: String(cfg.headerCount || 'Valeur / Qté'),
       headerType: String(cfg.headerType || 'Détail / Type'),
+      layer,
+      textHeight,
+      placementMode,
+      interactivePlacement: placementMode === 'interactive',
+      zoomAfterInsert,
+      expectedDocument: callbacks.activeFile || undefined,
+      ...(insertionPoint ? { insertionPoint } : {}),
     });
+
+    if (res?.cancelled) {
+      return {
+        output: input,
+        branchTaken: 'out',
+        message: "Insertion du Tableau AutoCAD annulée par l'utilisateur dans AutoCAD.",
+        processedCount: 0,
+      };
+    }
+
     if (res && res.success === false) {
       throw new Error(res.error || 'Création du tableau AutoCAD impossible.');
     }
 
+    const pt = res?.insertionPoint || insertionPoint;
+    const coordStr =
+      pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)
+        ? ` · X=${Number(pt.x).toFixed(2)} Y=${Number(pt.y).toFixed(2)} Z=${Number(pt.z ?? 0).toFixed(2)}`
+        : '';
+    const handleStr = res?.handle ? ` · Handle #${res.handle}` : '';
+    const layerStr = res?.layer ? ` · Calque ${res.layer}` : '';
+    const spaceStr = res?.space ? ` (${res.space})` : '';
+
     return {
-      output: input,
+      output: res?.handle
+        ? {
+            ...input,
+            handles: [res.handle],
+          }
+        : input,
       branchTaken: 'out',
-      message: `Tableau AutoCAD « ${title} » inséré (${normalizedRows.length} ligne(s)).`,
-      processedCount: normalizedRows.length,
+      message: `Tableau AutoCAD « ${title} » inséré (${res?.rowCount ?? normalizedRows.length} ligne(s)${handleStr}${layerStr}${spaceStr}${coordStr}).`,
+      processedCount: res?.rowCount ?? normalizedRows.length,
     };
   }
 }

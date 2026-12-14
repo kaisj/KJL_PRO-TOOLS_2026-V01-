@@ -1654,62 +1654,276 @@ public sealed class CadDocumentOps
         });
     }
 
+    private static string ResolveSpaceDisplayName(BlockTableRecord space, Transaction tr)
+    {
+        if (space.Name.Equals(BlockTableRecord.ModelSpace, StringComparison.OrdinalIgnoreCase))
+            return "Model";
+        try
+        {
+            if (!space.LayoutId.IsNull && tr.GetObject(space.LayoutId, OpenMode.ForRead) is Layout layout && !string.IsNullOrWhiteSpace(layout.LayoutName))
+                return layout.LayoutName;
+        }
+        catch { }
+        return "PaperSpace";
+    }
+
+    private static bool TryParseTablePlacementPoint(JsonElement primary, JsonElement secondary, out Point3d point)
+    {
+        point = Point3d.Origin;
+        JsonElement[] containers = { primary, secondary };
+        foreach (var src in containers)
+        {
+            if (src.ValueKind != JsonValueKind.Object) continue;
+            if (src.TryGetProperty("insertionPoint", out var ptEl) && ptEl.ValueKind == JsonValueKind.Object)
+            {
+                double px = CadHelpers.GetDouble(ptEl, "x", double.NaN);
+                double py = CadHelpers.GetDouble(ptEl, "y", double.NaN);
+                double pz = CadHelpers.GetDouble(ptEl, "z", 0.0);
+                if (CadHelpers.IsFinite(px) && CadHelpers.IsFinite(py))
+                {
+                    point = new Point3d(px, py, CadHelpers.IsFinite(pz) ? pz : 0.0);
+                    return true;
+                }
+            }
+            double x = CadHelpers.GetDouble(src, "x", CadHelpers.GetDouble(src, "insertX", double.NaN));
+            double y = CadHelpers.GetDouble(src, "y", CadHelpers.GetDouble(src, "insertY", double.NaN));
+            double z = CadHelpers.GetDouble(src, "z", CadHelpers.GetDouble(src, "insertZ", 0.0));
+            if (CadHelpers.IsFinite(x) && CadHelpers.IsFinite(y))
+            {
+                point = new Point3d(x, y, CadHelpers.IsFinite(z) ? z : 0.0);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void FocusDocumentViewOnEntity(Document doc, Extents3d? extents, Point3d fallbackPoint)
+    {
+        try
+        {
+            var center = extents.HasValue
+                ? new Point3d(
+                    (extents.Value.MinPoint.X + extents.Value.MaxPoint.X) * 0.5,
+                    (extents.Value.MinPoint.Y + extents.Value.MaxPoint.Y) * 0.5,
+                    (extents.Value.MinPoint.Z + extents.Value.MaxPoint.Z) * 0.5)
+                : fallbackPoint;
+            double entityW = extents.HasValue ? Math.Abs(extents.Value.MaxPoint.X - extents.Value.MinPoint.X) : 0.0;
+            double entityH = extents.HasValue ? Math.Abs(extents.Value.MaxPoint.Y - extents.Value.MinPoint.Y) : 0.0;
+            using var view = doc.Editor.GetCurrentView();
+            double currentAspect = view.Height > 1e-9 ? (view.Width / view.Height) : 1.6;
+            double safeAspect = Math.Max(currentAspect, 0.25);
+            double targetH = Math.Max(entityH * 3.5, (entityW * 3.5) / safeAspect);
+            targetH = Math.Max(targetH, 5.0);
+            view.Target = center;
+            view.CenterPoint = Point2d.Origin;
+            view.Height = targetH;
+            view.Width = targetH * safeAspect;
+            doc.Editor.SetCurrentView(view);
+        }
+        catch { }
+    }
+
     public Task<object> CreateCadTableAsync(JsonElement body)
     {
         if (!body.TryGetProperty("data", out var dataEl) || dataEl.ValueKind != JsonValueKind.Array)
             throw new ApiException(400, "Données de table manquantes.");
 
         body.TryGetProperty("settings", out var settings);
-        string title = CadHelpers.GetString(settings, "title", "Rapport de Comptage de Blocs");
+        string title = CadHelpers.GetString(settings, "title", "Rapport de Comptage de Blocs").Trim();
+        if (string.IsNullOrEmpty(title)) title = "Rapport de Comptage de Blocs";
         string hName = CadHelpers.GetString(settings, "headerName", "Nom du Bloc");
         string hCount = CadHelpers.GetString(settings, "headerCount", "Quantité");
         string hType = CadHelpers.GetString(settings, "headerType", "Type");
+        string layerName = CadHelpers.GetString(settings, "layer", CadHelpers.GetString(body, "layer", "KJL_TABLEAUX")).Trim();
+        if (string.IsNullOrEmpty(layerName)) layerName = "KJL_TABLEAUX";
+        double textHeight = CadHelpers.Clamp(
+            CadHelpers.GetDouble(settings, "textHeight", CadHelpers.GetDouble(body, "textHeight", 2.5)),
+            0.1,
+            1000.0
+        );
+        bool zoomAfterInsert = CadHelpers.GetBool(settings, "zoomAfterInsert", CadHelpers.GetBool(body, "zoomAfterInsert", false));
+        string expectedDocument = CadHelpers.GetString(settings, "expectedDocument", CadHelpers.GetString(body, "expectedDocument")).Trim();
+
+        bool hasExplicitCoords = TryParseTablePlacementPoint(settings, body, out var explicitPoint);
+        string rawMode = CadHelpers.GetString(settings, "placementMode", CadHelpers.GetString(body, "placementMode")).Trim().ToLowerInvariant();
+        string placementMode;
+        if (rawMode is "interactive" or "coordinates" or "view_center")
+        {
+            placementMode = rawMode;
+        }
+        else if (hasExplicitCoords)
+        {
+            placementMode = "coordinates";
+        }
+        else
+        {
+            bool interactiveFlag = CadHelpers.GetBool(settings, "interactivePlacement", CadHelpers.GetBool(body, "interactivePlacement", true));
+            placementMode = interactiveFlag ? "interactive" : "view_center";
+        }
+
+        if (placementMode == "coordinates" && !hasExplicitCoords)
+            throw new ApiException(400, "Coordonnées d'insertion (X, Y) invalides ou manquantes.");
+
         var rows = dataEl.EnumerateArray().ToList();
 
-        return _runtime.InvokeOnCadThreadAsync<object>(doc =>
+        Func<Document, object> buildTable = doc =>
         {
+            if (!string.IsNullOrEmpty(expectedDocument))
+                CadHelpers.EnsureExpectedDocument(doc, expectedDocument, required: false);
+
             var db = doc.Database;
             Point3d insertion = Point3d.Origin;
+            if (placementMode == "interactive")
+            {
+                var pOpts = new PromptPointOptions("\n[KJL Tableau] Point d'insertion du tableau : ")
+                {
+                    AllowNone = true
+                };
+                var pRes = doc.Editor.GetPoint(pOpts);
+                if (pRes.Status == PromptStatus.Cancel)
+                {
+                    return new
+                    {
+                        success = false,
+                        cancelled = true,
+                        placementMode,
+                        error = "Insertion du tableau annulée dans AutoCAD."
+                    };
+                }
+                if (pRes.Status == PromptStatus.OK)
+                {
+                    insertion = pRes.Value;
+                }
+                else
+                {
+                    try
+                    {
+                        using var view = doc.Editor.GetCurrentView();
+                        insertion = new Point3d(view.CenterPoint.X, view.CenterPoint.Y, 0.0);
+                    }
+                    catch { insertion = Point3d.Origin; }
+                }
+            }
+            else if (placementMode == "coordinates")
+            {
+                insertion = explicitPoint;
+            }
+            else
+            {
+                try
+                {
+                    using var view = doc.Editor.GetCurrentView();
+                    insertion = new Point3d(view.CenterPoint.X, view.CenterPoint.Y, 0.0);
+                }
+                catch
+                {
+                    insertion = Point3d.Origin;
+                }
+            }
+
+            string tableHandle;
+            string spaceName;
+            ObjectId tableId;
+            Extents3d? tableExtents = null;
+
+            using (var tr = db.TransactionManager.StartTransaction())
+            {
+                var layerId = EnsureLayer(db, tr, layerName);
+                var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+                var spaceId = db.CurrentSpaceId.IsNull ? bt[BlockTableRecord.ModelSpace] : db.CurrentSpaceId;
+                var space = (BlockTableRecord)tr.GetObject(spaceId, OpenMode.ForWrite);
+                spaceName = ResolveSpaceDisplayName(space, tr);
+
+                var table = new Table();
+                table.SetDatabaseDefaults(db);
+                table.LayerId = layerId;
+                table.SetSize(2 + rows.Count, 3);
+                table.SetRowHeight(textHeight * 2.4);
+                table.Columns[0].Width = textHeight * 18.0;
+                table.Columns[1].Width = textHeight * 8.0;
+                table.Columns[2].Width = textHeight * 10.0;
+                table.Position = insertion;
+
+                var titleRange = CellRange.Create(table, 0, 0, 0, 2);
+                table.MergeCells(titleRange);
+                table.Cells[0, 0].TextString = title;
+                table.Cells[0, 0].TextHeight = textHeight * 1.25;
+                table.Cells[0, 0].Alignment = CellAlignment.MiddleCenter;
+                try
+                {
+                    table.Cells[0, 0].BackgroundColor = Color.FromColorIndex(ColorMethod.ByAci, 8);
+                    table.Cells[0, 0].ContentColor = Color.FromColorIndex(ColorMethod.ByAci, 7);
+                }
+                catch { }
+
+                string[] headers = { hName, hCount, hType };
+                for (int c = 0; c < 3; c++)
+                {
+                    table.Cells[1, c].TextString = headers[c];
+                    table.Cells[1, c].TextHeight = textHeight;
+                    table.Cells[1, c].Alignment = CellAlignment.MiddleCenter;
+                    try
+                    {
+                        table.Cells[1, c].BackgroundColor = Color.FromColorIndex(ColorMethod.ByAci, 9);
+                    }
+                    catch { }
+                }
+
+                for (int i = 0; i < rows.Count; i++)
+                {
+                    int r = i + 2;
+                    table.Cells[r, 0].TextString = CadHelpers.GetString(rows[i], "name");
+                    table.Cells[r, 0].Alignment = CellAlignment.MiddleLeft;
+                    table.Cells[r, 1].TextString = CadHelpers.GetString(rows[i], "count", "0");
+                    table.Cells[r, 1].Alignment = CellAlignment.MiddleRight;
+                    table.Cells[r, 2].TextString = CadHelpers.GetString(rows[i], "type", "Static");
+                    table.Cells[r, 2].Alignment = CellAlignment.MiddleCenter;
+                    for (int c = 0; c < 3; c++)
+                        table.Cells[r, c].TextHeight = textHeight * 0.9;
+                }
+
+                table.GenerateLayout();
+                space.AppendEntity(table);
+                tr.AddNewlyCreatedDBObject(table, true);
+                tableHandle = table.Handle.ToString();
+                tableId = table.ObjectId;
+                if (TryGetSearchEntityExtents(table, out var ext))
+                    tableExtents = ext;
+                tr.Commit();
+            }
+
+            doc.Editor.Regen();
             try
             {
-                using var view = doc.Editor.GetCurrentView();
-                insertion = new Point3d(view.CenterPoint.X, view.CenterPoint.Y, 0.0);
+                doc.Editor.SetImpliedSelection(new[] { tableId });
             }
-            catch
+            catch { }
+
+            if (zoomAfterInsert)
+                FocusDocumentViewOnEntity(doc, tableExtents, insertion);
+
+            doc.Editor.UpdateScreen();
+            _runtime.RefreshSnapshot();
+
+            return new
             {
-                insertion = Point3d.Origin;
-            }
+                success = true,
+                cancelled = false,
+                handle = tableHandle,
+                rowCount = rows.Count,
+                layer = layerName,
+                space = spaceName,
+                title,
+                placementMode,
+                insertionPoint = new { x = insertion.X, y = insertion.Y, z = insertion.Z },
+                error = (string?)null
+            };
+        };
 
-            using var tr = db.TransactionManager.StartTransaction();
-            var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
-            var ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
+        if (placementMode == "interactive")
+            return _runtime.ExecuteInCommandContextAsync(buildTable, bringToFront: true);
 
-            var table = new Table();
-            table.SetDatabaseDefaults(db);
-            table.SetSize(2 + rows.Count, 3);
-            table.SetRowHeight(10.0);
-            table.SetColumnWidth(40.0);
-            table.Position = insertion;
-            table.Cells[0, 0].TextString = title;
-            table.Cells[1, 0].TextString = hName;
-            table.Cells[1, 1].TextString = hCount;
-            table.Cells[1, 2].TextString = hType;
-
-            for (int i = 0; i < rows.Count; i++)
-            {
-                int r = i + 2;
-                table.Cells[r, 0].TextString = CadHelpers.GetString(rows[i], "name");
-                table.Cells[r, 1].TextString = CadHelpers.GetString(rows[i], "count", "0");
-                table.Cells[r, 2].TextString = CadHelpers.GetString(rows[i], "type", "Static");
-            }
-
-            table.GenerateLayout();
-            ms.AppendEntity(table);
-            tr.AddNewlyCreatedDBObject(table, true);
-            tr.Commit();
-
-            return new { success = true, error = (string?)null };
-        });
+        return _runtime.InvokeOnCadThreadAsync(buildTable);
     }
 
     public Task<object> GetDrawingStatsAsync()
@@ -2029,8 +2243,28 @@ public sealed class CadDocumentOps
         if (string.IsNullOrEmpty(layerName)) layerName = "KJL_IMPLANTATION";
         double textHeight = CadHelpers.Clamp(CadHelpers.GetDouble(body, "textHeight", 2.5), 0.1, 1000.0);
         bool includeSegmentInfo = CadHelpers.GetBool(body, "includeSegmentInfo", true);
-        bool interactivePlacement = CadHelpers.GetBool(body, "interactivePlacement", true);
+        bool zoomAfterInsert = CadHelpers.GetBool(body, "zoomAfterInsert", false);
         bool isClosed = CadHelpers.GetBool(body, "isClosed", false);
+
+        bool hasExplicitCoords = TryParseTablePlacementPoint(body, default, out var explicitPoint);
+        string rawMode = CadHelpers.GetString(body, "placementMode").Trim().ToLowerInvariant();
+        string placementMode;
+        if (rawMode is "interactive" or "coordinates" or "view_center")
+        {
+            placementMode = rawMode;
+        }
+        else if (hasExplicitCoords)
+        {
+            placementMode = "coordinates";
+        }
+        else
+        {
+            bool interactivePlacement = CadHelpers.GetBool(body, "interactivePlacement", true);
+            placementMode = interactivePlacement ? "interactive" : "view_center";
+        }
+
+        if (placementMode == "coordinates" && !hasExplicitCoords)
+            throw new ApiException(400, "Coordonnées d'insertion (X, Y) invalides ou manquantes.");
 
         var inputPoints = ParseInputVertices(body);
 
@@ -2041,18 +2275,21 @@ public sealed class CadDocumentOps
             double totalLength = 0.0;
             double totalArea = 0.0;
 
-            using var tr = db.TransactionManager.StartTransaction();
-            if (!string.IsNullOrEmpty(polylineHandle) && CadHelpers.TryResolveHandle(db, polylineHandle, out var polyId))
+            using (var readTr = db.TransactionManager.StartTransaction())
             {
-                var ent = tr.GetObject(polyId, OpenMode.ForRead);
-                var snap = BuildPolylineSnapshot(ent, tr);
-                if (snap != null && snap.Coords.Count > 0)
+                if (!string.IsNullOrEmpty(polylineHandle) && CadHelpers.TryResolveHandle(db, polylineHandle, out var polyId))
                 {
-                    rows = snap.Coords;
-                    isClosed = snap.IsClosed;
-                    totalLength = snap.TrueLength;
-                    totalArea = snap.TrueArea;
+                    var ent = readTr.GetObject(polyId, OpenMode.ForRead);
+                    var snap = BuildPolylineSnapshot(ent, readTr);
+                    if (snap != null && snap.Coords.Count > 0)
+                    {
+                        rows = snap.Coords;
+                        isClosed = snap.IsClosed;
+                        totalLength = snap.TrueLength;
+                        totalArea = snap.TrueArea;
+                    }
                 }
+                readTr.Commit();
             }
 
             if (rows.Count == 0)
@@ -2070,7 +2307,7 @@ public sealed class CadDocumentOps
             }
 
             Point3d insertion = Point3d.Origin;
-            if (interactivePlacement)
+            if (placementMode == "interactive")
             {
                 var pOpts = new PromptPointOptions("\n[KJL Implantation] Point d'insertion du tableau : ")
                 {
@@ -2078,7 +2315,7 @@ public sealed class CadDocumentOps
                 };
                 var pRes = doc.Editor.GetPoint(pOpts);
                 if (pRes.Status == PromptStatus.Cancel)
-                    return new { success = false, cancelled = true, error = "Insertion annulée." };
+                    return new { success = false, cancelled = true, placementMode, error = "Insertion annulée." };
                 if (pRes.Status == PromptStatus.OK)
                     insertion = pRes.Value;
                 else
@@ -2091,6 +2328,10 @@ public sealed class CadDocumentOps
                     catch { insertion = Point3d.Origin; }
                 }
             }
+            else if (placementMode == "coordinates")
+            {
+                insertion = explicitPoint;
+            }
             else
             {
                 try
@@ -2101,127 +2342,156 @@ public sealed class CadDocumentOps
                 catch { insertion = Point3d.Origin; }
             }
 
-            var layerId = EnsureLayer(db, tr, layerName);
-            var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
-            var ms = (BlockTableRecord)tr.GetObject(bt[BlockTableRecord.ModelSpace], OpenMode.ForWrite);
+            string tableHandle;
+            string spaceName;
+            ObjectId tableId;
+            Extents3d? tableExtents = null;
 
-            int colCount = includeSegmentInfo ? 6 : 5;
-            int totalRows = 2 + rows.Count + 1; // title + headers + points + summary
-            var table = new Table();
-            table.SetDatabaseDefaults(db);
-            table.LayerId = layerId;
-            table.Position = insertion;
-            table.SetSize(totalRows, colCount);
+            using (var tr = db.TransactionManager.StartTransaction())
+            {
+                var layerId = EnsureLayer(db, tr, layerName);
+                var bt = (BlockTable)tr.GetObject(db.BlockTableId, OpenMode.ForRead);
+                var spaceId = db.CurrentSpaceId.IsNull ? bt[BlockTableRecord.ModelSpace] : db.CurrentSpaceId;
+                var space = (BlockTableRecord)tr.GetObject(spaceId, OpenMode.ForWrite);
+                spaceName = ResolveSpaceDisplayName(space, tr);
 
-            double rowH = textHeight * 2.4;
-            table.SetRowHeight(rowH);
-            double[] widths = includeSegmentInfo
-                ? new[] { textHeight * 8.0, textHeight * 11.0, textHeight * 11.0, textHeight * 9.0, textHeight * 11.0, textHeight * 13.0 }
-                : new[] { textHeight * 8.0, textHeight * 11.0, textHeight * 11.0, textHeight * 9.0, textHeight * 11.0 };
+                int colCount = includeSegmentInfo ? 6 : 5;
+                int totalRows = 2 + rows.Count + 1; // title + headers + points + summary
+                var table = new Table();
+                table.SetDatabaseDefaults(db);
+                table.LayerId = layerId;
+                table.Position = insertion;
+                table.SetSize(totalRows, colCount);
 
-            for (int c = 0; c < colCount; c++)
-                table.Columns[c].Width = widths[c];
+                double rowH = textHeight * 2.4;
+                table.SetRowHeight(rowH);
+                double[] widths = includeSegmentInfo
+                    ? new[] { textHeight * 8.0, textHeight * 11.0, textHeight * 11.0, textHeight * 9.0, textHeight * 11.0, textHeight * 13.0 }
+                    : new[] { textHeight * 8.0, textHeight * 11.0, textHeight * 11.0, textHeight * 9.0, textHeight * 11.0 };
 
-            var inv = CultureInfo.InvariantCulture;
-            var fmt = $"F{precision}";
+                for (int c = 0; c < colCount; c++)
+                    table.Columns[c].Width = widths[c];
 
-            // Title row
-            var titleRange = CellRange.Create(table, 0, 0, 0, colCount - 1);
-            table.MergeCells(titleRange);
-            table.Cells[0, 0].TextString = title;
-            table.Cells[0, 0].TextHeight = textHeight * 1.25;
-            table.Cells[0, 0].Alignment = CellAlignment.MiddleCenter;
+                var inv = CultureInfo.InvariantCulture;
+                var fmt = $"F{precision}";
+
+                // Title row
+                var titleRange = CellRange.Create(table, 0, 0, 0, colCount - 1);
+                table.MergeCells(titleRange);
+                table.Cells[0, 0].TextString = title;
+                table.Cells[0, 0].TextHeight = textHeight * 1.25;
+                table.Cells[0, 0].Alignment = CellAlignment.MiddleCenter;
+                try
+                {
+                    table.Cells[0, 0].BackgroundColor = Color.FromColorIndex(ColorMethod.ByAci, 8);
+                    table.Cells[0, 0].ContentColor = Color.FromColorIndex(ColorMethod.ByAci, 7);
+                }
+                catch { }
+
+                // Header row
+                string[] headers = includeSegmentInfo
+                    ? new[] { "Point", "X", "Y", "Z", "Cumul", "Segment / Rayon" }
+                    : new[] { "Point", "X", "Y", "Z", "Cumul" };
+
+                for (int c = 0; c < colCount; c++)
+                {
+                    table.Cells[1, c].TextString = headers[c];
+                    table.Cells[1, c].TextHeight = textHeight;
+                    table.Cells[1, c].Alignment = CellAlignment.MiddleCenter;
+                    try
+                    {
+                        table.Cells[1, c].BackgroundColor = Color.FromColorIndex(ColorMethod.ByAci, 9);
+                    }
+                    catch { }
+                }
+
+                // Data rows
+                for (int i = 0; i < rows.Count; i++)
+                {
+                    int r = i + 2;
+                    var v = rows[i];
+                    table.Cells[r, 0].TextString = $"{prefix}{v.Id}";
+                    table.Cells[r, 0].Alignment = CellAlignment.MiddleCenter;
+                    table.Cells[r, 1].TextString = v.X.ToString(fmt, inv);
+                    table.Cells[r, 1].Alignment = CellAlignment.MiddleRight;
+                    table.Cells[r, 2].TextString = v.Y.ToString(fmt, inv);
+                    table.Cells[r, 2].Alignment = CellAlignment.MiddleRight;
+                    table.Cells[r, 3].TextString = v.Z.ToString(fmt, inv);
+                    table.Cells[r, 3].Alignment = CellAlignment.MiddleRight;
+                    table.Cells[r, 4].TextString = v.Dist.ToString(fmt, inv);
+                    table.Cells[r, 4].Alignment = CellAlignment.MiddleRight;
+
+                    if (includeSegmentInfo)
+                    {
+                        string segText;
+                        if (i == rows.Count - 1 && !isClosed)
+                            segText = "Fin";
+                        else if (Math.Abs(v.Bulge) > 1e-7 && v.Radius.HasValue)
+                            segText = $"Arc R={v.Radius.Value.ToString(fmt, inv)}";
+                        else if (string.Equals(v.SegmentType, "Spline", StringComparison.OrdinalIgnoreCase))
+                            segText = "Spline";
+                        else
+                            segText = "Droite";
+
+                        table.Cells[r, 5].TextString = segText;
+                        table.Cells[r, 5].Alignment = CellAlignment.MiddleCenter;
+                    }
+
+                    for (int c = 0; c < colCount; c++)
+                        table.Cells[r, c].TextHeight = textHeight * 0.9;
+                }
+
+                // Summary footer row
+                int footerRow = 2 + rows.Count;
+                var footerRange = CellRange.Create(table, footerRow, 0, footerRow, colCount - 1);
+                table.MergeCells(footerRange);
+                string summaryText = isClosed && totalArea > 0
+                    ? $"Total: {rows.Count} sommets | L = {totalLength.ToString(fmt, inv)} | S = {totalArea.ToString(fmt, inv)}"
+                    : $"Total: {rows.Count} sommets | Longueur cumulée = {totalLength.ToString(fmt, inv)}";
+                table.Cells[footerRow, 0].TextString = summaryText;
+                table.Cells[footerRow, 0].TextHeight = textHeight * 0.9;
+                table.Cells[footerRow, 0].Alignment = CellAlignment.MiddleCenter;
+
+                table.GenerateLayout();
+                space.AppendEntity(table);
+                tr.AddNewlyCreatedDBObject(table, true);
+                tableHandle = table.Handle.ToString();
+                tableId = table.ObjectId;
+                if (TryGetSearchEntityExtents(table, out var ext))
+                    tableExtents = ext;
+                tr.Commit();
+            }
+
+            doc.Editor.Regen();
             try
             {
-                table.Cells[0, 0].BackgroundColor = Color.FromColorIndex(ColorMethod.ByAci, 8);
-                table.Cells[0, 0].ContentColor = Color.FromColorIndex(ColorMethod.ByAci, 7);
+                doc.Editor.SetImpliedSelection(new[] { tableId });
             }
             catch { }
 
-            // Header row
-            string[] headers = includeSegmentInfo
-                ? new[] { "Point", "X", "Y", "Z", "Cumul", "Segment / Rayon" }
-                : new[] { "Point", "X", "Y", "Z", "Cumul" };
+            if (zoomAfterInsert)
+                FocusDocumentViewOnEntity(doc, tableExtents, insertion);
 
-            for (int c = 0; c < colCount; c++)
-            {
-                table.Cells[1, c].TextString = headers[c];
-                table.Cells[1, c].TextHeight = textHeight;
-                table.Cells[1, c].Alignment = CellAlignment.MiddleCenter;
-                try
-                {
-                    table.Cells[1, c].BackgroundColor = Color.FromColorIndex(ColorMethod.ByAci, 9);
-                }
-                catch { }
-            }
-
-            // Data rows
-            for (int i = 0; i < rows.Count; i++)
-            {
-                int r = i + 2;
-                var v = rows[i];
-                table.Cells[r, 0].TextString = $"{prefix}{v.Id}";
-                table.Cells[r, 0].Alignment = CellAlignment.MiddleCenter;
-                table.Cells[r, 1].TextString = v.X.ToString(fmt, inv);
-                table.Cells[r, 1].Alignment = CellAlignment.MiddleRight;
-                table.Cells[r, 2].TextString = v.Y.ToString(fmt, inv);
-                table.Cells[r, 2].Alignment = CellAlignment.MiddleRight;
-                table.Cells[r, 3].TextString = v.Z.ToString(fmt, inv);
-                table.Cells[r, 3].Alignment = CellAlignment.MiddleRight;
-                table.Cells[r, 4].TextString = v.Dist.ToString(fmt, inv);
-                table.Cells[r, 4].Alignment = CellAlignment.MiddleRight;
-
-                if (includeSegmentInfo)
-                {
-                    string segText;
-                    if (i == rows.Count - 1 && !isClosed)
-                        segText = "Fin";
-                    else if (Math.Abs(v.Bulge) > 1e-7 && v.Radius.HasValue)
-                        segText = $"Arc R={v.Radius.Value.ToString(fmt, inv)}";
-                    else if (string.Equals(v.SegmentType, "Spline", StringComparison.OrdinalIgnoreCase))
-                        segText = "Spline";
-                    else
-                        segText = "Droite";
-
-                    table.Cells[r, 5].TextString = segText;
-                    table.Cells[r, 5].Alignment = CellAlignment.MiddleCenter;
-                }
-
-                for (int c = 0; c < colCount; c++)
-                    table.Cells[r, c].TextHeight = textHeight * 0.9;
-            }
-
-            // Summary footer row
-            int footerRow = 2 + rows.Count;
-            var footerRange = CellRange.Create(table, footerRow, 0, footerRow, colCount - 1);
-            table.MergeCells(footerRange);
-            string summaryText = isClosed && totalArea > 0
-                ? $"Total: {rows.Count} sommets | L = {totalLength.ToString(fmt, inv)} | S = {totalArea.ToString(fmt, inv)}"
-                : $"Total: {rows.Count} sommets | Longueur cumulée = {totalLength.ToString(fmt, inv)}";
-            table.Cells[footerRow, 0].TextString = summaryText;
-            table.Cells[footerRow, 0].TextHeight = textHeight * 0.9;
-            table.Cells[footerRow, 0].Alignment = CellAlignment.MiddleCenter;
-
-            table.GenerateLayout();
-            ms.AppendEntity(table);
-            tr.AddNewlyCreatedDBObject(table, true);
-            string tableHandle = table.Handle.ToString();
-            tr.Commit();
-            doc.Editor.Regen();
+            doc.Editor.UpdateScreen();
+            _runtime.RefreshSnapshot();
 
             return new
             {
                 success = true,
+                cancelled = false,
                 handle = tableHandle,
                 rowCount = rows.Count,
                 layer = layerName,
+                space = spaceName,
+                title,
+                placementMode,
                 totalLength,
                 totalArea,
                 insertionPoint = new { x = insertion.X, y = insertion.Y, z = insertion.Z }
             };
         };
 
-        if (interactivePlacement)
+        if (placementMode == "interactive")
             return _runtime.ExecuteInCommandContextAsync(buildTable, bringToFront: true);
 
         return _runtime.InvokeOnCadThreadAsync(buildTable);

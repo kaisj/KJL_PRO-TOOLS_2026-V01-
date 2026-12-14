@@ -82,9 +82,36 @@ export class CadBlocksClient {
 
   public async createCADTable(
     data: Record<string, unknown> | Array<Record<string, unknown>>,
-    settings: Record<string, unknown>
-  ) {
-    return this.transport.requestAPI('create_cad_table', { data, settings });
+    settings: {
+      title?: string;
+      headerName?: string;
+      headerCount?: string;
+      headerType?: string;
+      layer?: string;
+      textHeight?: number;
+      placementMode?: 'interactive' | 'coordinates' | 'view_center';
+      interactivePlacement?: boolean;
+      insertionPoint?: { x: number; y: number; z?: number };
+      x?: number;
+      y?: number;
+      z?: number;
+      zoomAfterInsert?: boolean;
+      expectedDocument?: string;
+      [key: string]: unknown;
+    }
+  ): Promise<{
+    success: boolean;
+    cancelled?: boolean;
+    handle?: string;
+    rowCount?: number;
+    layer?: string;
+    space?: string;
+    title?: string;
+    placementMode?: 'interactive' | 'coordinates' | 'view_center' | string;
+    insertionPoint?: { x: number; y: number; z: number };
+    error?: string | null;
+  }> {
+    return this.transport.requestAPI('create_cad_table', { data, settings }, 125000);
   }
 
   public async exportCounterExcel(

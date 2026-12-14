@@ -182,7 +182,23 @@ export class CadGeometryClient {
     textHeight?: number;
     includeSegmentInfo?: boolean;
     interactivePlacement?: boolean;
-  }) {
+    placementMode?: 'interactive' | 'coordinates' | 'view_center';
+    insertionPoint?: { x: number; y: number; z?: number };
+    zoomAfterInsert?: boolean;
+  }): Promise<{
+    success: boolean;
+    cancelled?: boolean;
+    handle?: string;
+    rowCount?: number;
+    layer?: string;
+    space?: string;
+    title?: string;
+    placementMode?: string;
+    totalLength?: number;
+    totalArea?: number;
+    insertionPoint?: { x: number; y: number; z: number };
+    error?: string | null;
+  }> {
     return this.transport.requestAPI('create_implantation_table', payload, 125000);
   }
 

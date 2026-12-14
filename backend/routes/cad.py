@@ -1397,7 +1397,12 @@ def api_zoom_entity():
 @cad_bp.route("/api/create_cad_table", methods=["GET", "POST"])
 def api_create_cad_table():
     req_data = request.json or {}
-    return jsonify(cad_proxy("cad/create_cad_table", req_data, error_prefix="CrÃ©ation de table AutoCAD impossible"))
+    return jsonify(cad_proxy(
+        "cad/create_cad_table",
+        req_data,
+        timeout=125.0,
+        error_prefix="Création de table AutoCAD impossible",
+    ))
 
 
 @cad_bp.route("/api/create_implantation_table", methods=["POST"])

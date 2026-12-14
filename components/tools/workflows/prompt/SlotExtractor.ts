@@ -515,6 +515,53 @@ export class SlotExtractor {
     };
   }
 
+  public extractCadTableParams(
+    raw: string,
+    norm: string,
+    layerTarget?: string
+  ): Record<string, any> {
+    const params: Record<string, any> = {};
+    if (layerTarget) params.layer = layerTarget;
+
+    const xyNamed = raw.match(
+      /\bx\s*(?:=|:)\s*(-?\d+(?:[.,]\d+)?)\s*[,;/ ]+\s*y\s*(?:=|:)\s*(-?\d+(?:[.,]\d+)?)(?:\s*[,;/ ]+\s*z\s*(?:=|:)\s*(-?\d+(?:[.,]\d+)?))?/i
+    );
+    const xyTuple = norm.match(
+      /(?:^|\s)(?:a|en|aux?\s+coordonnees?|coordonnees?|position)\s*\(?\s*(-?\d+(?:[.,]\d+)?)\s*[,;/ ]\s*(-?\d+(?:[.,]\d+)?)(?:\s*[,;/ ]\s*(-?\d+(?:[.,]\d+)?))?\s*\)?/i
+    );
+    const coordMatch = xyNamed || xyTuple;
+    if (coordMatch) {
+      const x = Number(coordMatch[1].replace(',', '.'));
+      const y = Number(coordMatch[2].replace(',', '.'));
+      const z = coordMatch[3] !== undefined ? Number(coordMatch[3].replace(',', '.')) : 0;
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        params.placementMode = 'coordinates';
+        params.insertX = x;
+        params.insertY = y;
+        params.insertZ = Number.isFinite(z) ? z : 0;
+      }
+    } else if (
+      this.normalizer.hasAny(norm, [
+        'sans cliquer',
+        'centre vue',
+        'centre de vue',
+        'centre de la vue',
+        'vue active',
+        'automatique',
+      ])
+    ) {
+      params.placementMode = 'view_center';
+    } else {
+      params.placementMode = 'interactive';
+    }
+
+    if (this.normalizer.hasAny(norm, ['zoom', 'zoomer', 'cadrer'])) {
+      params.zoomAfterInsert = true;
+    }
+
+    return params;
+  }
+
   public buildSlotBadges(kind: string, params: Record<string, any>): string[] {
     const badges: string[] = [];
     if (params.source && kind === 'source_select') {
@@ -567,6 +614,16 @@ export class SlotExtractor {
       else if (params.exportProfile === 'quantities') badges.push('Quantitatif');
       if (params.groupBy === 'blockName') badges.push('Par bloc');
       else if (params.groupBy === 'layer') badges.push('Par calque');
+    }
+    if (kind === 'cad_table') {
+      if (params.placementMode === 'coordinates') {
+        badges.push(`(${params.insertX ?? 0}, ${params.insertY ?? 0})`);
+      } else if (params.placementMode === 'view_center') {
+        badges.push('Centre vue');
+      } else if (params.placementMode === 'interactive') {
+        badges.push('Cliquer CAD');
+      }
+      if (params.zoomAfterInsert) badges.push('+Zoom');
     }
     if (kind === 'condition') {
       badges.push(`${params.operator || 'gt'} ${params.threshold ?? 0}`);

@@ -629,8 +629,13 @@ export class LocalIntentClassifier {
       add('export', 76, 'Export Excel/CSV', exportParams, undefined, true);
     }
 
-    if (hasAny(['tableau autocad', 'table autocad', 'cad table', 'inserer tableau', 'creer tableau'])) {
-      add('cad_table', 90, 'Tableau AutoCAD');
+    if (hasAny(['tableau autocad', 'table autocad', 'cad table', 'inserer tableau', 'creer tableau', 'tableau metre', 'tableau de metre'])) {
+      add(
+        'cad_table',
+        90,
+        'Tableau AutoCAD',
+        this.slotExtractor.extractCadTableParams(raw, s, layerTarget)
+      );
     }
     if (hasAny(['bilan', 'resume', 'rapport', 'synthese'])) {
       add('summary', 78, 'Bilan & synthèse');
