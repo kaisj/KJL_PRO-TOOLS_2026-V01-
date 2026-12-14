@@ -81,6 +81,7 @@ def plugin_monitor_thread():
             with STATE_LOCK:
                 WATCHDOG_STATE.update({
                     "cad_connected": False,
+                    "connected": False,
                     "cad_state": "offline",
                     "is_saving": False,
                     "active_commands": [],
@@ -121,6 +122,7 @@ def plugin_monitor_thread():
                 with STATE_LOCK:
                     WATCHDOG_STATE.update({
                         "cad_connected": True,
+                        "connected": True,
                         "cad_state": "busy",
                     })
                     if discovered_instances is not None:
@@ -151,6 +153,7 @@ def plugin_monitor_thread():
                 with STATE_LOCK:
                     WATCHDOG_STATE.update({
                         "cad_connected": False,
+                        "connected": False,
                         "cad_state": cad_state,
                         "is_saving": False,
                         "active_commands": [],

@@ -1,7 +1,7 @@
 """Health check and watchdog status endpoints."""
 from __future__ import annotations
 
-from flask import jsonify, request
+from flask import jsonify
 
 from backend.routes import health_bp
 from backend.state import STATE_LOCK, WATCHDOG_STATE
@@ -22,4 +22,24 @@ def api_health():
 def api_watchdog():
     with STATE_LOCK:
         watchdog = dict(WATCHDOG_STATE)
-    return jsonify({"success": True, "watchdog": watchdog})
+
+    # Frontend (CadHeartbeatClient) expects top-level fields.
+    connected = bool(watchdog.get("cad_connected") or watchdog.get("connected"))
+    payload = {
+        "success": True,
+        "connected": connected,
+        "cad_state": watchdog.get("cad_state", "disconnected"),
+        "active_document": watchdog.get("active_document", ""),
+        "document_path": watchdog.get("document_path", ""),
+        "active_layer": watchdog.get("active_layer", ""),
+        "selection_count": int(watchdog.get("selection_count") or 0),
+        "open_documents": list(watchdog.get("open_documents") or []),
+        "cad_instances": list(watchdog.get("cad_instances") or []),
+        "active_plugin_port": int(watchdog.get("active_plugin_port") or 5055),
+        "active_pid": int(watchdog.get("active_pid") or 0),
+        "active_exe_path": watchdog.get("active_exe_path", ""),
+        "autocad_version": watchdog.get("autocad_version", ""),
+        "error_log": watchdog.get("error_log") or watchdog.get("last_error") or "",
+        "watchdog": watchdog,  # backward compat
+    }
+    return jsonify(payload)

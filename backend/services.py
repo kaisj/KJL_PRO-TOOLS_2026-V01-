@@ -12,9 +12,10 @@ from backend.state import cad_logger
 def cad_proxy(route: str, payload: dict[str, Any] | None = None, *, timeout: float | None = None, method: str = "POST", error_prefix: str = "Erreur AutoCAD") -> dict[str, Any]:
     """Thin wrapper around call_cad_plugin with consistent error handling."""
     try:
-        kwargs: dict[str, Any] = {"timeout": timeout or 60.0, "method": method}
-        if method.upper() == "GET":
-            return call_cad_plugin(route, params=payload or {}, **kwargs)
+        kwargs: dict[str, Any] = {"timeout": timeout or 60.0, "method": method.upper()}
+        if kwargs["method"] == "GET":
+            # Plugin routes are mostly POST; GET routes don't take a JSON body.
+            return call_cad_plugin(route, payload=None, **kwargs)
         return call_cad_plugin(route, payload or {}, **kwargs)
     except CADPluginError as err:
         cad_logger.error("CAD_PROXY", f"{error_prefix} : {err}")
