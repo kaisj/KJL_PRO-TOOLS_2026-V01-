@@ -28,7 +28,8 @@ class TestCADProxy(unittest.TestCase):
             mock_call.return_value = {"success": True}
             result = cad_proxy("cad/test", {"key": "value"}, method="GET")
             self.assertEqual(result["success"], True)
-            mock_call.assert_called_once_with("cad/test", params={"key": "value"}, timeout=60.0, method="GET")
+            # GET routes do not send a JSON body; call_cad_plugin takes (route, payload, ...)
+            mock_call.assert_called_once_with("cad/test", payload=None, timeout=60.0, method="GET")
 
     def test_cad_proxy_custom_timeout(self):
         """Test cad_proxy with custom timeout."""

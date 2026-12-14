@@ -132,7 +132,7 @@ function Register-AcadDemandLoad {
                 Where-Object { $_.PSChildName -like "$prefix*" }
             foreach ($relKey in $relKeys) {
                 $prodKeys = Get-ChildItem -LiteralPath $relKey.PSPath -ErrorAction SilentlyContinue |
-                    Where-Object { $_.PSChildName -like "ACAD-*" }
+                    Where-Object { $_.PSChildName -like "ACAD-*" -or $_.PSChildName -like "ACAD-*:*" }
                 foreach ($prodKey in $prodKeys) {
                     try {
                         $appsPath = Join-Path $prodKey.PSPath "Applications"
@@ -144,7 +144,9 @@ function Register-AcadDemandLoad {
                         New-ItemProperty -Path $appKey -Name "DESCRIPTION" -Value $Description -PropertyType String -Force | Out-Null
                         New-ItemProperty -Path $appKey -Name "LOADER" -Value $LoaderDllPath -PropertyType String -Force | Out-Null
                         New-ItemProperty -Path $appKey -Name "MANAGED" -Value 1 -PropertyType DWord -Force | Out-Null
-                        New-ItemProperty -Path $appKey -Name "LOADCTRLS" -Value 2 -PropertyType DWord -Force | Out-Null
+                        # LOADCTRLS=14: startup (2) + command invocation (4) + user/application request (8).
+                        # Autodesk defines bit 0x02 as loading the assembly when AutoCAD starts.
+                        New-ItemProperty -Path $appKey -Name "LOADCTRLS" -Value 14 -PropertyType DWord -Force | Out-Null
 
                         $cmdsKey = Join-Path $appKey "Commands"
                         New-Item -Path $cmdsKey -Force | Out-Null
@@ -182,6 +184,7 @@ $bundles = @(
         OutputSubdir = "acad2023"
         RequiredSdkMajor = 6
         AllowedAcadMajors = @(24)
+        RegisterDemandLoad = $true
         Description = "Civil 3D / AutoCAD 2021-2024 (.NET Framework 4.8)"
         RegistryPrefixes = @("R24.2", "R24.")
         CandidateDirs = @(
@@ -200,6 +203,7 @@ $bundles = @(
         OutputSubdir = ""
         RequiredSdkMajor = 8
         AllowedAcadMajors = @(25)
+        RegisterDemandLoad = $true
         Description = "AutoCAD 2025/2026 (.NET 8)"
         RegistryPrefixes = @("R25.")
         CandidateDirs = @(
@@ -214,6 +218,7 @@ $bundles = @(
         OutputSubdir = ""
         RequiredSdkMajor = 10
         AllowedAcadMajors = @(26)
+        RegisterDemandLoad = $true
         Description = "AutoCAD 2027 (.NET 10)"
         RegistryPrefixes = @("R26.")
         CandidateDirs = @(

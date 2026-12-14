@@ -187,4 +187,53 @@ export interface ICadGateway {
     notFoundCount?: number;
     notFound?: string[];
   }>;
+
+  selectByCriteria(payload: {
+    source: 'all' | 'current_view' | 'current_selection' | 'zone' | 'manual';
+    operation: 'replace' | 'add' | 'remove' | 'invert' | 'clear';
+    filters?: {
+      entityTypes?: string[];
+      layers?: string[];
+      colors?: Array<
+        | { mode: 'aci'; value: number }
+        | { mode: 'rgb'; r: number; g: number; b: number }
+        | { mode: 'bylayer' }
+        | { mode: 'byblock' }
+      >;
+      maxResults?: number;
+    };
+    zone?: {
+      type: 'window' | 'crossing' | 'polygon';
+      points: Array<[number, number]>;
+    };
+    highlight?: boolean;
+    expectedDocument?: string;
+  }): Promise<{
+    success: boolean;
+    source: string;
+    operation: string;
+    count: number;
+    totalMatched: number;
+    truncated?: boolean;
+    items: Array<{
+      handle: string;
+      entityType: string;
+      layer: string;
+      color: string;
+      linetype: string;
+      lineweight: string;
+      linetypeScale: number;
+      blockName?: string;
+    }>;
+  }>;
+
+  highlightSelection(payload: {
+    handles: string[];
+    expectedDocument?: string;
+    clear?: boolean;
+  }): Promise<{
+    success: boolean;
+    highlighted: number;
+    cleared: boolean;
+  }>;
 }

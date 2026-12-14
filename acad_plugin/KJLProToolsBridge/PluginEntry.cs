@@ -131,6 +131,8 @@ public sealed class PluginEntry : IExtensionApplication
         catch (System.Exception ex)
         {
             _initializedFlag = 0;
+            try { Runtime?.DetachEvents(); } catch { }
+            Runtime = null;
             LastStartupError = FormatExceptionDetails(ex);
             LogStartupError(LastStartupError);
             WriteBannerToEditor($"[KJL Pro Bridge .NET] Erreur d'initialisation : {ex.Message}");
@@ -174,10 +176,7 @@ public sealed class PluginEntry : IExtensionApplication
             {
                 try
                 {
-                    var tokenDir = Path.Combine(
-                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                        "KJLProTools");
-                    var tokenPath = Path.Combine(tokenDir, $"bridge_token_{ActivePort}.txt");
+                    var tokenPath = GetTokenFilePath(ActivePort);
                     if (File.Exists(tokenPath)) File.Delete(tokenPath);
                 }
                 catch { }
@@ -187,6 +186,40 @@ public sealed class PluginEntry : IExtensionApplication
         {
             // Ignore shutdown errors
         }
+    }
+
+    private static string GetTokenFilePath(int port)
+    {
+        // Keep this aligned with cad_plugin_client.py, which uses LOCALAPPDATA first.
+        var localAppData = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+        if (string.IsNullOrWhiteSpace(localAppData))
+            localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (string.IsNullOrWhiteSpace(localAppData))
+            throw new InvalidOperationException("LOCALAPPDATA est indisponible pour enregistrer le token du bridge.");
+
+        return Path.Combine(localAppData, "KJLProTools", $"bridge_token_{port}.txt");
+    }
+
+    internal static void RefreshAuthTokenFile()
+    {
+        if (ActivePort <= 0 || string.IsNullOrWhiteSpace(AuthToken))
+            throw new InvalidOperationException("Le bridge n'a pas de token actif à synchroniser.");
+
+        RefreshAuthTokenFileForPort(ActivePort, AuthToken);
+    }
+
+    internal static void RefreshAuthTokenFileForPort(int port, string token)
+    {
+        if (port <= 0 || string.IsNullOrWhiteSpace(token))
+            throw new InvalidOperationException("Port ou token du bridge invalide.");
+
+        var tokenPath = GetTokenFilePath(port);
+        Directory.CreateDirectory(Path.GetDirectoryName(tokenPath)!);
+        File.WriteAllText(tokenPath, token, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+        var persistedToken = File.ReadAllText(tokenPath, Encoding.UTF8).Trim();
+        if (!string.Equals(persistedToken, token, StringComparison.Ordinal))
+            throw new IOException("Le token écrit ne correspond pas au token actif du bridge.");
     }
 
     private static string FormatExceptionDetails(System.Exception ex)
@@ -252,6 +285,7 @@ internal sealed class BridgeHttpHost
     private readonly CadBlockLabelOps _blockLabelOps;
     private readonly CadTakeoffOps _takeoffOps;
     private readonly CadPreviewOps _previewOps;
+    private readonly CadSelectionOps _selectionOps;
 
     private HttpListener? _listener;
     private CancellationTokenSource? _cts;
@@ -268,6 +302,7 @@ internal sealed class BridgeHttpHost
         _takeoffOps = new CadTakeoffOps(runtime);
         _takeoffOps.AttachEvents();
         _previewOps = new CadPreviewOps(runtime);
+        _selectionOps = new CadSelectionOps(runtime);
     }
 
     public (int port, string authToken) Start(int preferredPort, int defaultPort, int maxPortScan)
@@ -312,16 +347,14 @@ internal sealed class BridgeHttpHost
 
         try
         {
-            var tokenDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "KJLProTools");
-            Directory.CreateDirectory(tokenDir);
-            var tokenPath = Path.Combine(tokenDir, $"bridge_token_{boundPort}.txt");
-            File.WriteAllText(tokenPath, _authToken);
+            PluginEntry.RefreshAuthTokenFileForPort(boundPort, _authToken);
         }
-        catch
+        catch (System.Exception ex)
         {
-            // Token file is best-effort; bridge still works if write fails on exotic setups.
+            try { boundListener.Stop(); } catch { }
+            try { boundListener.Close(); } catch { }
+            _listener = null;
+            throw new InvalidOperationException("Impossible d'écrire le fichier d'authentification du bridge AutoCAD.", ex);
         }
 
         _cts = new CancellationTokenSource();
@@ -414,6 +447,8 @@ internal sealed class BridgeHttpHost
                 "/cad/batch_process_objects" => await _docOps.BatchProcessObjectsAsync(body),
                 "/cad/select_batch_objects" => await _docOps.SelectBatchObjectsAsync(),
                 "/cad/query_batch_objects" => await _docOps.QueryBatchObjectsAsync(body),
+                "/cad/select_by_criteria" => await _selectionOps.SelectByCriteriaAsync(body),
+                "/cad/highlight_selection" => await _selectionOps.HighlightSelectionAsync(body),
                 "/cad/execute_cad_command" => await _docOps.ExecuteCadCommandAsync(body),
                 "/cad/get_recent_commands" => await _docOps.GetRecentCommandsAsync(),
                 "/cad/batch_edit_attributes" => await _docOps.BatchEditAttributesAsync(body),
@@ -545,6 +580,16 @@ public sealed class PluginCommands
         if (PluginEntry.Runtime == null && !string.IsNullOrEmpty(PluginEntry.LastStartupError))
         {
             doc.Editor.WriteMessage($"\n[KJL Pro Bridge .NET] Echec : {PluginEntry.LastStartupError}\n");
+            return;
+        }
+
+        try
+        {
+            PluginEntry.RefreshAuthTokenFile();
+        }
+        catch (System.Exception ex)
+        {
+            doc.Editor.WriteMessage($"\n[KJL Pro Bridge .NET] Synchronisation du token impossible : {ex.Message}\n");
             return;
         }
 

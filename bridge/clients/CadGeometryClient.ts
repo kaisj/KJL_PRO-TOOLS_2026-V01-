@@ -60,6 +60,55 @@ export class CadGeometryClient {
     return this.transport.requestAPI('query_batch_objects', payload, 60000);
   }
 
+  public async selectByCriteria(payload: {
+    source: 'all' | 'current_view' | 'current_selection' | 'zone' | 'manual';
+    operation: 'replace' | 'add' | 'remove' | 'invert' | 'clear';
+    filters?: {
+      entityTypes?: string[];
+      layers?: string[];
+      colors?: Array<
+        | { mode: 'aci'; value: number }
+        | { mode: 'rgb'; r: number; g: number; b: number }
+        | { mode: 'bylayer' }
+        | { mode: 'byblock' }
+      >;
+      maxResults?: number;
+    };
+    zone?: {
+      type: 'window' | 'crossing' | 'polygon';
+      points: Array<[number, number]>;
+    };
+    highlight?: boolean;
+    expectedDocument?: string;
+  }): Promise<{
+    success: boolean;
+    source: string;
+    operation: string;
+    count: number;
+    totalMatched: number;
+    truncated?: boolean;
+    items: Array<{
+      handle: string;
+      entityType: string;
+      layer: string;
+      color: string;
+      linetype: string;
+      lineweight: string;
+      linetypeScale: number;
+      blockName?: string;
+    }>;
+  }> {
+    return this.transport.requestAPI('select_by_criteria', payload, 120000);
+  }
+
+  public async highlightSelection(payload: {
+    handles: string[];
+    expectedDocument?: string;
+    clear?: boolean;
+  }) {
+    return this.transport.requestAPI('highlight_selection', payload, 30000);
+  }
+
   public async executeCadCommand(payload: {
     command?: string;
     args?: string[];

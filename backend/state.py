@@ -54,16 +54,37 @@ def _sync_watchdog_from_snapshot(snap: dict, instances: list | None = None) -> N
     now_str = datetime.now().strftime("%H:%M:%S")
     doc_name = str(snap.get("active_document") or snap.get("document") or "")
     doc_path = str(snap.get("document_path") or "")
-    cad_connected = bool(snap.get("cad_connected"))
+    # Plugin returns "connected" not "cad_connected"
+    cad_connected = bool(snap.get("cad_connected") or snap.get("connected") or False)
+    cad_state = str(snap.get("cad_state") or "ready")
+    open_documents = list(snap.get("open_documents") or [])
+    active_layer = str(snap.get("active_layer") or "")
+    selection_count = int(snap.get("selection_count") or 0)
+    active_port = int(snap.get("port") or snap.get("active_plugin_port") or 0)
+    active_pid = int(snap.get("process_id") or snap.get("active_pid") or 0)
+    active_exe_path = str(snap.get("exe_path") or snap.get("active_exe_path") or "")
+    autocad_version = str(snap.get("autocad_version") or "")
 
     with STATE_LOCK:
         WATCHDOG_STATE["running"] = True
         WATCHDOG_STATE["last_error"] = ""
+        WATCHDOG_STATE["error_log"] = ""
         WATCHDOG_STATE["active_document"] = doc_name
         WATCHDOG_STATE["document_path"] = doc_path
         WATCHDOG_STATE["last_health_check"] = now_str
         WATCHDOG_STATE["cad_connected"] = cad_connected
+        WATCHDOG_STATE["connected"] = cad_connected
+        WATCHDOG_STATE["cad_state"] = cad_state
+        WATCHDOG_STATE["plugin_loaded"] = True
         WATCHDOG_STATE["poll_interval_sec"] = float(snap.get("poll_interval_sec") or 1.0)
+        WATCHDOG_STATE["open_documents"] = open_documents
+        WATCHDOG_STATE["active_layer"] = active_layer
+        WATCHDOG_STATE["selection_count"] = selection_count
+        if active_port:
+            WATCHDOG_STATE["active_plugin_port"] = active_port
+        WATCHDOG_STATE["active_pid"] = active_pid
+        WATCHDOG_STATE["active_exe_path"] = active_exe_path
+        WATCHDOG_STATE["autocad_version"] = autocad_version
         if instances is not None:
             WATCHDOG_STATE["cad_instances"] = list(instances)
 

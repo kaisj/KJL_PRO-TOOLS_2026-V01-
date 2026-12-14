@@ -60,18 +60,29 @@ const DEFAULT_DESCRIPTORS: WorkflowNodeDescriptor[] = [
     type: 'source_select_cad',
     category: 'source',
     label: 'Sélection AutoCAD',
-    shortDesc: 'Sélection interactive des objets directement dans le DWG',
+    shortDesc: 'Sélection avancée par critères (source, filtres, opérations)',
     hasInput: false,
     outputs: [{ id: 'out', label: 'Sélection' }],
-    defaultConfig: {},
-    flowContract: {
-      inputs: 'Aucune entrée requise (sélection interactive).',
-      operation: 'Invite l’utilisateur à sélectionner directement des objets dans la fenêtre AutoCAD.',
-      outputs: 'Transmet handles et entités sélectionnées avec leur état initial.',
-      tip: 'Utile pour appliquer un pipeline standardisé sur une zone graphique choisie à la main.',
-      recommendedNext: ['action_batch_modify', 'output_export_excel'],
+    defaultConfig: {
+      source: 'manual',
+      operation: 'replace',
+      filters: {
+        entityTypes: [],
+        layers: [],
+        colors: [],
+        maxResults: 500,
+      },
+      highlight: false,
     },
-    aiConfigHint: 'sélection interactive courante dans AutoCAD. Config: {}',
+    flowContract: {
+      inputs: 'Aucune entrée requise (point de départ).',
+      operation: 'Sélectionne des entités selon la source (tout le dessin, vue actuelle, sélection courante, zone, manuel) et applique des filtres (types, calques, couleurs) puis une opération (remplacer, ajouter, retirer, inverser, effacer).',
+      outputs: 'Transmet handles, entités et compteur de la sélection finale.',
+      tip: 'Utilisez "Vue actuelle" pour capturer rapidement ce qui est visible, ou "Tout le dessin" pour un scan complet. Les filtres progressifs permettent de cibler précisément.',
+      recommendedNext: ['action_batch_modify', 'output_export_excel', 'logic_filter'],
+    },
+    aiConfigHint:
+      "sélection avancée par critères. Config: source ('all'|'current_view'|'current_selection'|'zone'|'manual'), operation ('replace'|'add'|'remove'|'invert'|'clear'), filters { entityTypes[], layers[], colors[], maxResults }, zone { type, points }, highlight (boolean)",
     promptIntent: {
       value: 'source_select',
       label: 'Source: Sélection AutoCAD',
