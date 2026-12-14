@@ -390,10 +390,42 @@ public sealed class CadBlockOps
     public Task<object> GetBlockInsertionPointsAsync(JsonElement body)
     {
         bool includeXrefs = CadHelpers.GetBool(body, "includeXrefs", false);
+        bool allInstances = CadHelpers.GetBool(body, "allInstances", false);
 
         return _runtime.InvokeOnCadThreadAsync<object>(doc =>
         {
             var db = doc.Database;
+            if (allInstances)
+            {
+                var instances = new List<object>();
+                using var instancesTr = db.TransactionManager.StartTransaction();
+                foreach (var layoutBtrId in CadHelpers.GetAllLayoutBlockIds(db, instancesTr))
+                {
+                    var layoutBtr = (BlockTableRecord)instancesTr.GetObject(layoutBtrId, OpenMode.ForRead);
+                    foreach (ObjectId entId in layoutBtr)
+                    {
+                        if (instancesTr.GetObject(entId, OpenMode.ForRead) is not BlockReference br) continue;
+                        var name = CadHelpers.GetEffectiveBlockName(br, instancesTr, out _);
+                        if (string.IsNullOrEmpty(name)) continue;
+                        var position = br.Position;
+                        var layer = instancesTr.GetObject(br.LayerId, OpenMode.ForRead) as LayerTableRecord;
+                        instances.Add(new
+                        {
+                            handle = br.Handle.ToString(),
+                            name,
+                            blockName = name,
+                            layer = layer?.Name ?? string.Empty,
+                            type = br.IsDynamicBlock ? "Dynamic" : "Static",
+                            x = position.X,
+                            y = position.Y,
+                            z = position.Z
+                        });
+                    }
+                }
+                instancesTr.Commit();
+                return instances;
+            }
+
             var points = new Dictionary<string, object>(StringComparer.Ordinal);
 
             using var tr = db.TransactionManager.StartTransaction();

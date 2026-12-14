@@ -147,7 +147,7 @@ export class SelectCadStrategy implements INodeStrategy {
     // Nouveau comportement V1 : sélection par critères
     const res = await this.cadGateway.selectByCriteria({
       source: source as 'all' | 'current_view' | 'current_selection' | 'zone' | 'manual',
-      operation: String(cfg.operation || 'replace') as 'replace' | 'add' | 'remove' | 'invert' | 'clear',
+      operation: ((String(cfg.operation || 'none') === 'none' ? 'replace' : String(cfg.operation || 'replace')) as 'replace' | 'add' | 'remove' | 'invert' | 'clear'),
       filters: cfg.filters as any,
       zone: cfg.zone as any,
       highlight: Boolean(cfg.highlight),

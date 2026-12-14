@@ -65,7 +65,7 @@ const DEFAULT_DESCRIPTORS: WorkflowNodeDescriptor[] = [
     outputs: [{ id: 'out', label: 'Sélection' }],
     defaultConfig: {
       source: 'manual',
-      operation: 'replace',
+      operation: 'none',
       filters: {
         entityTypes: [],
         layers: [],
@@ -82,7 +82,7 @@ const DEFAULT_DESCRIPTORS: WorkflowNodeDescriptor[] = [
       recommendedNext: ['action_batch_modify', 'output_export_excel', 'logic_filter'],
     },
     aiConfigHint:
-      "sélection avancée par critères. Config: source ('all'|'current_view'|'current_selection'|'zone'|'manual'), operation ('replace'|'add'|'remove'|'invert'|'clear'), filters { entityTypes[], layers[], colors[], maxResults }, zone { type, points }, highlight (boolean)",
+      "sÃ©lection avancÃ©e par critÃ¨res. Config: source ('all'|'current_view'|'current_selection'|'zone'|'manual'), operation ('none'|'replace'|'add'|'remove'|'invert'|'clear') où 'none'=simplement sélectionner sans action, filters { entityTypes[], layers[], colors[], maxResults }, zone { type, points }, highlight (boolean)",
     promptIntent: {
       value: 'source_select',
       label: 'Source: Sélection AutoCAD',
@@ -748,26 +748,34 @@ const DEFAULT_DESCRIPTORS: WorkflowNodeDescriptor[] = [
     type: 'output_export_excel',
     category: 'output',
     label: 'Export Excel / CSV',
-    shortDesc: 'Générer un fichier .xlsx ou .csv avec les données du flux',
+    shortDesc: 'Exporter les données du flux (coordonnées, quantitatif, propriétés) vers Excel/CSV',
     hasInput: true,
     outputs: [],
     defaultConfig: {
       format: 'xlsx',
+      exportProfile: 'auto',
+      dataSource: 'auto',
       filePrefix: 'KJL_Workflow_Export',
+      columnsPreset: 'auto',
+      customColumns: '',
+      groupBy: '',
+      includeCoordinates: true,
+      enrichCoordinates: true,
+      onlyBlocks: false,
     },
     flowContract: {
       inputs: 'Attend summaryRows, entities, blocks, layers ou handles.',
-      operation: 'Génère et télécharge un fichier Excel (.xlsx) ou CSV (.csv) structuré avec les données du flux.',
-      outputs: 'Nœud terminal (aucune sortie requise).',
-      tip: 'Peut être branché en parallèle d’une action visuelle pour archiver l’état du dessin.',
+      operation: 'Exporte les données du flux en tableau configurable (style mini extraction de données) : choix de la source, profil (coordonnées/quantitatif/personnalisé), colonnes, regroupement, enrichissement des coordonnées des points de base des blocs.',
+      outputs: 'Nœud terminal. Télécharge un fichier .xlsx ou .csv.',
+      tip: 'Coordonnées point de base bloc : Profil=Coordonnées + Source=Entités du flux (ou Handles) + Enrichir coords CAD=ON. Quantitatif : Profil=Quantitatif + Grouper par=Nom de bloc/Calque.',
       recommendedNext: [],
     },
     aiConfigHint:
-      "exporter en Excel/CSV. Config: format ('xlsx'|'csv'), exportProfile ('auto'|'coordinates'), filePrefix (string)",
+      "exporter en Excel/CSV configurable. Config: format ('xlsx'|'csv'), exportProfile ('auto'|'coordinates'|'quantities'|'custom'), dataSource ('auto'|'entities'|'summaryRows'|'blocks'|'layers'|'handles'), filePrefix, columnsPreset ('auto'|'coordinates'|'quantities'|'entities'|'blocks'|'layers'|'custom'), customColumns, groupBy, includeCoordinates, enrichCoordinates, onlyBlocks",
     promptIntent: {
       value: 'export',
-      label: 'Sortie: Export Excel/CSV (coordonnées)',
-      configJson: '{"exportProfile":"coordinates","format":"xlsx"}',
+      label: 'Sortie: Export Excel/CSV (configurable)',
+      configJson: '{"exportProfile":"coordinates","dataSource":"entities","format":"xlsx"}',
     },
   },
   {

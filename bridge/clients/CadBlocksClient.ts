@@ -115,12 +115,13 @@ export class CadBlocksClient {
     return this.transport.requestAPI('scan_definitions_status', {}, 5000);
   }
 
-  public async getBlockInsertionPoints(options?: { includeXrefs?: boolean }) {
+  public async getBlockInsertionPoints(options?: { includeXrefs?: boolean; allInstances?: boolean }) {
     const includeXrefs = Boolean(options?.includeXrefs);
-    const key = includeXrefs ? 'xref' : 'host';
+    const allInstances = Boolean(options?.allInstances);
+    const key = `${includeXrefs ? 'xref' : 'host'}:${allInstances ? 'instances' : 'definitions'}`;
     let pending = this.blockInsertionPointsPromises.get(key);
     if (!pending) {
-      pending = this.transport.requestAPI('get_block_insertion_points', { includeXrefs });
+      pending = this.transport.requestAPI('get_block_insertion_points', { includeXrefs, allInstances });
       this.blockInsertionPointsPromises.set(key, pending);
     }
     try {

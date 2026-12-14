@@ -178,7 +178,7 @@ export interface ICadGateway {
     layoutName?: string;
   }): Promise<any>;
 
-  getBlockInsertionPoints(options?: { includeXrefs?: boolean }): Promise<any>;
+  getBlockInsertionPoints(options?: { includeXrefs?: boolean; allInstances?: boolean }): Promise<any>;
 
   deleteHandles(handles: string[]): Promise<{
     success: boolean;
