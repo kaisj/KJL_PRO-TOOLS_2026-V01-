@@ -8,6 +8,7 @@ export const LogicAndOutputInspector: React.FC<InspectorSectionProps> = ({
   node,
   cfg,
   setCfg,
+  onUpdateConfig,
 }) => {
   switch (node.type) {
     case 'logic_filter':
@@ -213,16 +214,84 @@ export const LogicAndOutputInspector: React.FC<InspectorSectionProps> = ({
       return (
         <>
           <div>
-            <label className="block text-[11px] text-slate-500 mb-1">Format d’export</label>
+            <label className="block text-[11px] text-slate-500 mb-1">Profil d’export (quoi exporter)</label>
+            <select
+              value={String(cfg.exportProfile || 'auto')}
+              onChange={(e) => {
+                const v = e.target.value;
+                const patch: Record<string, any> = { exportProfile: v };
+                if (v === 'coordinates') {
+                  patch.columnsPreset = cfg.columnsPreset && cfg.columnsPreset !== 'auto' ? cfg.columnsPreset : 'coordinates';
+                  patch.dataSource = cfg.dataSource && cfg.dataSource !== 'auto' ? cfg.dataSource : 'entities';
+                  patch.includeCoordinates = true;
+                  patch.enrichCoordinates = cfg.enrichCoordinates !== false;
+                  patch.onlyBlocks = true;
+                  if (!cfg.filePrefix || cfg.filePrefix === 'KJL_Workflow_Export') patch.filePrefix = 'KJL_Coordonnees_Blocs';
+                } else if (v === 'quantities') {
+                  patch.columnsPreset = cfg.columnsPreset && cfg.columnsPreset !== 'auto' ? cfg.columnsPreset : 'quantities';
+                  patch.groupBy = String(cfg.groupBy || 'blockName');
+                  patch.onlyBlocks = cfg.onlyBlocks ?? true;
+                  if (!cfg.filePrefix || cfg.filePrefix === 'KJL_Workflow_Export') patch.filePrefix = 'KJL_Quantitatif';
+                } else if (v === 'custom') {
+                  patch.columnsPreset = 'custom';
+                }
+                onUpdateConfig(node.id, patch);
+              }}
+              className={INSPECTOR_INPUT_CLASS}
+            >
+              <option value="auto">Auto (selon le flux)</option>
+              <option value="coordinates">Coordonnées (points de base blocs)</option>
+              <option value="quantities">Quantitatif (regroupé / comptage)</option>
+              <option value="custom">Personnalisé (colonnes)</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[11px] text-slate-500 mb-1">Source des données</label>
+            <select
+              value={String(cfg.dataSource || 'auto')}
+              onChange={(e) => setCfg('dataSource', e.target.value)}
+              className={INSPECTOR_INPUT_CLASS}
+            >
+              <option value="auto">Auto (priorité aux résultats du flux)</option>
+              <option value="entities">Entités du flux (handles/propriétés)</option>
+              <option value="summaryRows">Lignes de synthèse du flux</option>
+              <option value="blocks">Inventaire blocs (scan blocs)</option>
+              <option value="layers">Calques / métrés</option>
+              <option value="handles">Handles uniquement</option>
+            </select>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="block text-[11px] text-slate-500 mb-1">Format</label>
             <select
               value={String(cfg.format || 'xlsx')}
               onChange={(e) => setCfg('format', e.target.value)}
               className={INSPECTOR_INPUT_CLASS}
             >
-              <option value="xlsx">Classeur Excel (.xlsx)</option>
-              <option value="csv">Tableau CSV (.csv)</option>
+                <option value="xlsx">Excel (.xlsx)</option>
+                <option value="csv">CSV (.csv)</option>
             </select>
           </div>
+            <div>
+              <label className="block text-[11px] text-slate-500 mb-1">Colonnes</label>
+              <select
+                value={String(cfg.columnsPreset || 'auto')}
+                onChange={(e) => setCfg('columnsPreset', e.target.value)}
+                className={INSPECTOR_INPUT_CLASS}
+              >
+                <option value="auto">Auto</option>
+                <option value="coordinates">Coordonnées blocs</option>
+                <option value="quantities">Quantitatif</option>
+                <option value="entities">Propriétés entités</option>
+                <option value="blocks">Inventaire blocs</option>
+                <option value="layers">Calques</option>
+                <option value="custom">Personnalisé</option>
+              </select>
+            </div>
+          </div>
+
           <div>
             <label className="block text-[11px] text-slate-500 mb-1">Préfixe du fichier</label>
             <input
@@ -231,6 +300,64 @@ export const LogicAndOutputInspector: React.FC<InspectorSectionProps> = ({
               className={`${INSPECTOR_INPUT_CLASS} font-mono`}
             />
           </div>
+
+          <div>
+            <label className="block text-[11px] text-slate-500 mb-1">Regrouper / Quantifier par (optionnel)</label>
+            <select
+              value={String(cfg.groupBy || '')}
+              onChange={(e) => setCfg('groupBy', e.target.value)}
+              className={INSPECTOR_INPUT_CLASS}
+            >
+              <option value="">Aucun (liste détaillée)</option>
+              <option value="blockName">Nom de bloc</option>
+              <option value="layer">Calque</option>
+              <option value="entityType">Type d’entité</option>
+              <option value="name">Nom (générique)</option>
+            </select>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={cfg.includeCoordinates !== false}
+                onChange={(e) => setCfg('includeCoordinates', e.target.checked)}
+              />
+              Inclure X/Y/Z
+            </label>
+            <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={cfg.enrichCoordinates !== false}
+                onChange={(e) => setCfg('enrichCoordinates', e.target.checked)}
+              />
+              Enrichir coords (CAD)
+            </label>
+          </div>
+
+          <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={Boolean(cfg.onlyBlocks)}
+              onChange={(e) => setCfg('onlyBlocks', e.target.checked)}
+            />
+            Limiter aux blocs (points de base)
+          </label>
+
+          {String(cfg.columnsPreset || 'auto') === 'custom' && (
+            <div>
+              <label className="block text-[11px] text-slate-500 mb-1">Colonnes personnalisées (CSV)</label>
+              <input
+                value={String(cfg.customColumns || '')}
+                onChange={(e) => setCfg('customColumns', e.target.value)}
+                placeholder="Ex: Handle,Bloc,Calque,X,Y,Z,Quantite"
+                className={`${INSPECTOR_INPUT_CLASS} font-mono`}
+              />
+              <p className="mt-1 text-[10px] text-slate-400">
+                Astuce : utilise des noms simples (Handle, Bloc, Calque, X, Y, Z, Quantite...) ou les clés brutes du flux.
+              </p>
+            </div>
+          )}
         </>
       );
 

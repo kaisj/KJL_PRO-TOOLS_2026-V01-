@@ -24,6 +24,7 @@ const logStream = fs.createWriteStream('./flask.log', { flags: 'w' });
 let flaskProcess = null;
 let aiServerProcess = null;
 let viteProcess = null;
+let tailwindProcess = null;
 
 function cleanupPort5000() {
   try {
@@ -169,6 +170,47 @@ function launchVite() {
   });
 }
 
+function waitForFile(filePath, timeoutMs = 15000) {
+  return new Promise((resolve) => {
+    const start = Date.now();
+    const check = () => {
+      if (fs.existsSync(filePath)) {
+        resolve(true);
+      } else if (Date.now() - start >= timeoutMs) {
+        resolve(false);
+      } else {
+        setTimeout(check, 100);
+      }
+    };
+    check();
+  });
+}
+
+async function launchTailwind() {
+  const tailwindEntry = path.resolve('./node_modules/@tailwindcss/cli/dist/index.mjs');
+  const inputPath = path.resolve('./tailwind.input.css');
+  const outputPath = path.resolve('./tailwind.generated.css');
+  if (!fs.existsSync(tailwindEntry) || !fs.existsSync(inputPath)) {
+    throw new Error('Tailwind CLI ou tailwind.input.css introuvable. Réinstallez les dépendances du projet.');
+  }
+
+  // Ensure Vite does not serve a stale generated stylesheet while Tailwind starts.
+  try { fs.rmSync(outputPath, { force: true }); } catch {}
+  console.log('[Tailwind] Generating utility CSS and watching source files...');
+  tailwindProcess = spawn(process.execPath, [
+    tailwindEntry,
+    '-i', inputPath,
+    '-o', outputPath,
+    '--watch',
+  ], { stdio: 'inherit', env: process.env });
+  tailwindProcess.on('error', (err) => {
+    console.error('[Tailwind] Failed to start Tailwind CLI:', err);
+  });
+
+  const ready = await waitForFile(outputPath);
+  if (!ready) throw new Error('Tailwind CSS n’a pas été généré avant le démarrage de Vite.');
+}
+
 function installDepsAndLaunchFlask() {
   return new Promise((resolve) => {
     console.log('[Flask] Python dependencies missing. Installing...');
@@ -250,11 +292,13 @@ if (hasPythonDeps()) {
     waitForPort(5000, '127.0.0.1', 15000),
     waitForPort(5001, '127.0.0.1', 5000),
   ]);
+  await launchTailwind();
   launchVite();
 } else {
   await installDepsAndLaunchFlask();
   watchPythonBackend();
   await waitForPort(5001, '127.0.0.1', 5000);
+  await launchTailwind();
   launchVite();
 }
 
@@ -272,6 +316,9 @@ const cleanup = () => {
   } catch {}
   try {
     if (viteProcess) viteProcess.kill('SIGINT');
+  } catch {}
+  try {
+    if (tailwindProcess) tailwindProcess.kill('SIGINT');
   } catch {}
 };
 

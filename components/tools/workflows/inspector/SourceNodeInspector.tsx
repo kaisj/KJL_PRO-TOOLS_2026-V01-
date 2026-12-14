@@ -182,7 +182,7 @@ const SelectCadInspector: React.FC<SelectCadInspectorProps> = ({
   };
 
   const source = String(cfg.source || 'manual');
-  const operation = String(cfg.operation || 'replace');
+  const operation = String(cfg.operation || 'none');
   const filters = cfg.filters || {};
   const entityTypes = Array.isArray(filters.entityTypes) ? filters.entityTypes : [];
   const layers = Array.isArray(filters.layers) ? filters.layers : [];
@@ -211,11 +211,12 @@ const SelectCadInspector: React.FC<SelectCadInspectorProps> = ({
   ];
 
   const operationOptions = [
+    { value: 'none', label: 'Simplement sélectionner (ne rien faire)' },
     { value: 'replace', label: 'Remplacer' },
     { value: 'add', label: 'Ajouter' },
     { value: 'remove', label: 'Retirer' },
     { value: 'invert', label: 'Inverser' },
-    { value: 'clear', label: 'Effacer' },
+    { value: 'clear', label: 'Effacer la sélection' },
   ];
 
   const updateFilters = (key: string, value: any) => {
