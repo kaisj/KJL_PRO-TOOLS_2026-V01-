@@ -506,6 +506,7 @@ public sealed class CadSelectionOps
             "LINE" => ent is Line,
             "CIRCLE" => ent is Circle,
             "ARC" => ent is Arc,
+            "POINT" => ent is DBPoint,
             "BLOCK" => ent is BlockReference,
             "TEXT" => ent is DBText or MText,
             "HATCH" => ent is Hatch,
@@ -558,30 +559,64 @@ public sealed class CadSelectionOps
     {
         string? blockName = null;
         double? x = null, y = null, z = null;
-        if (ent is BlockReference br)
+        switch (ent)
         {
-            blockName = CadHelpers.GetEffectiveBlockName(br, tr, out _);
-            x = br.Position.X;
-            y = br.Position.Y;
-            z = br.Position.Z;
-        }
-        else if (ent is DBPoint pt)
-        {
-            x = pt.Position.X;
-            y = pt.Position.Y;
-            z = pt.Position.Z;
-        }
-        else if (ent is DBText txt)
-        {
-            x = txt.Position.X;
-            y = txt.Position.Y;
-            z = txt.Position.Z;
-        }
-        else if (ent is MText mt)
-        {
-            x = mt.Location.X;
-            y = mt.Location.Y;
-            z = mt.Location.Z;
+            case BlockReference br:
+                blockName = CadHelpers.GetEffectiveBlockName(br, tr, out _);
+                x = br.Position.X;
+                y = br.Position.Y;
+                z = br.Position.Z;
+                break;
+            case DBPoint pt:
+                x = pt.Position.X;
+                y = pt.Position.Y;
+                z = pt.Position.Z;
+                break;
+            case DBText txt:
+                x = txt.Position.X;
+                y = txt.Position.Y;
+                z = txt.Position.Z;
+                break;
+            case MText mt:
+                x = mt.Location.X;
+                y = mt.Location.Y;
+                z = mt.Location.Z;
+                break;
+            case Line line:
+                x = line.StartPoint.X;
+                y = line.StartPoint.Y;
+                z = line.StartPoint.Z;
+                break;
+            case Circle circle:
+                x = circle.Center.X;
+                y = circle.Center.Y;
+                z = circle.Center.Z;
+                break;
+            case Arc arc:
+                x = arc.Center.X;
+                y = arc.Center.Y;
+                z = arc.Center.Z;
+                break;
+            case Polyline pl when pl.NumberOfVertices > 0:
+            {
+                var pt = pl.GetPoint3dAt(0);
+                x = pt.X;
+                y = pt.Y;
+                z = pt.Z;
+                break;
+            }
+            case Curve curve:
+                try
+                {
+                    var sp = curve.StartPoint;
+                    x = sp.X;
+                    y = sp.Y;
+                    z = sp.Z;
+                }
+                catch
+                {
+                }
+                break;
         }
 
         return new

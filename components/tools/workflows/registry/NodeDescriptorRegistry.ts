@@ -775,7 +775,7 @@ const DEFAULT_DESCRIPTORS: WorkflowNodeDescriptor[] = [
     promptIntent: {
       value: 'export',
       label: 'Sortie: Export Excel/CSV (configurable)',
-      configJson: '{"exportProfile":"coordinates","dataSource":"auto","columnsPreset":"coordinates","includeCoordinates":true,"enrichCoordinates":true,"onlyBlocks":true,"format":"xlsx"}',
+      configJson: '{"exportProfile":"coordinates","dataSource":"auto","columnsPreset":"coordinates","includeCoordinates":true,"enrichCoordinates":true,"onlyBlocks":false,"format":"xlsx"}',
     },
   },
   {

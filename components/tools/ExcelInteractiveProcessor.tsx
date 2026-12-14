@@ -1705,7 +1705,7 @@ const ExcelInteractiveProcessor: React.FC<ExcelInteractiveProcessorProps> = ({
       Actif: item.row.selected ? 'Oui' : 'Non',
       X: item.x ?? '',
       Y: item.y ?? '',
-      Z: item.z,
+      Z: item.z ?? 0,
       Bloc_CAD: present.enableBlocks ? item.resolvedBlock : '',
       Calque_Bloc: present.enableBlocks ? item.resolvedBlockLayer : '',
       Couleur_Bloc: present.enableBlocks ? item.resolvedBlockColor : '',
@@ -3317,7 +3317,7 @@ const ExcelInteractiveProcessor: React.FC<ExcelInteractiveProcessorProps> = ({
                 Exporter les données depuis AutoCAD
               </h4>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                Extrait les calques, blocs ou sommets de polylignes du dessin actif vers Excel ou CSV.
+                Extrait les calques, blocs (X/Y/Z), points CAD ou sommets de polylignes du dessin actif vers Excel ou CSV.
               </p>
             </div>
 
@@ -3335,10 +3335,10 @@ const ExcelInteractiveProcessor: React.FC<ExcelInteractiveProcessorProps> = ({
                   }
                   className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-slate-100"
                 >
-                  <option value="all">Tout (Calques, Blocs, Polylignes)</option>
+                  <option value="all">Tout (Calques, Blocs X/Y/Z, Polylignes & Points)</option>
                   <option value="layers">Calques uniquement</option>
-                  <option value="blocks">Blocs uniquement</option>
-                  <option value="coordinates">Coordonnées des polylignes</option>
+                  <option value="blocks">Blocs & coordonnées d&apos;insertion (X/Y/Z)</option>
+                  <option value="coordinates">Coordonnées (Polylignes, Points & Blocs)</option>
                 </select>
               </div>
 

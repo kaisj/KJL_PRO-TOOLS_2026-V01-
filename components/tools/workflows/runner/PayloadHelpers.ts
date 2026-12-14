@@ -322,7 +322,12 @@ export class PayloadUtils {
 
   public static extractPointCoords(raw: any): { x?: number; y?: number; z?: number } {
     if (!raw || typeof raw !== 'object') return {};
-    const pt = raw.position ?? raw.insertionPoint ?? raw.basePoint;
+    const pt =
+      raw.position ??
+      raw.insertionPoint ??
+      raw.basePoint ??
+      raw.coords ??
+      (raw.point && typeof raw.point === 'object' ? raw.point : undefined);
     const arrPt = Array.isArray(pt) ? pt : undefined;
     const objPt = pt && !Array.isArray(pt) && typeof pt === 'object' ? pt : undefined;
     const x = PayloadUtils.parseFiniteCoord(

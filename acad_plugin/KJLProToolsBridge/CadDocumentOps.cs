@@ -3620,32 +3620,11 @@ public sealed class CadDocumentOps
                     }
 
                     string? resBlockName = null;
-                    double? resX = null, resY = null, resZ = null;
                     if (ent is BlockReference resBr)
                     {
                         resBlockName = CadHelpers.GetEffectiveBlockName(resBr, tr, out _);
-                        resX = resBr.Position.X;
-                        resY = resBr.Position.Y;
-                        resZ = resBr.Position.Z;
                     }
-                    else if (ent is DBPoint resPt)
-                    {
-                        resX = resPt.Position.X;
-                        resY = resPt.Position.Y;
-                        resZ = resPt.Position.Z;
-                    }
-                    else if (ent is DBText resTxt)
-                    {
-                        resX = resTxt.Position.X;
-                        resY = resTxt.Position.Y;
-                        resZ = resTxt.Position.Z;
-                    }
-                    else if (ent is MText resMt)
-                    {
-                        resX = resMt.Location.X;
-                        resY = resMt.Location.Y;
-                        resZ = resMt.Location.Z;
-                    }
+                    var (resX, resY, resZ) = ExtractEntityAnchor(ent);
 
                     results.Add(new
                     {
@@ -3692,35 +3671,50 @@ public sealed class CadDocumentOps
         return $"{c.Red},{c.Green},{c.Blue}";
     }
 
+    private static (double? x, double? y, double? z) ExtractEntityAnchor(Entity ent)
+    {
+        switch (ent)
+        {
+            case BlockReference br:
+                return (br.Position.X, br.Position.Y, br.Position.Z);
+            case DBPoint pt:
+                return (pt.Position.X, pt.Position.Y, pt.Position.Z);
+            case DBText txt:
+                return (txt.Position.X, txt.Position.Y, txt.Position.Z);
+            case MText mt:
+                return (mt.Location.X, mt.Location.Y, mt.Location.Z);
+            case Line line:
+                return (line.StartPoint.X, line.StartPoint.Y, line.StartPoint.Z);
+            case Circle circle:
+                return (circle.Center.X, circle.Center.Y, circle.Center.Z);
+            case Arc arc:
+                return (arc.Center.X, arc.Center.Y, arc.Center.Z);
+            case Polyline pl when pl.NumberOfVertices > 0:
+            {
+                var pt = pl.GetPoint3dAt(0);
+                return (pt.X, pt.Y, pt.Z);
+            }
+            case Curve curve:
+                try
+                {
+                    var sp = curve.StartPoint;
+                    return (sp.X, sp.Y, sp.Z);
+                }
+                catch
+                {
+                    return (null, null, null);
+                }
+            default:
+                return (null, null, null);
+        }
+    }
+
     private static object DescribeBatchEntity(Entity ent, Transaction tr)
     {
-        string? blockName = null;
-        double? x = null, y = null, z = null;
-        if (ent is BlockReference br)
-        {
-            blockName = CadHelpers.GetEffectiveBlockName(br, tr, out _);
-            x = br.Position.X;
-            y = br.Position.Y;
-            z = br.Position.Z;
-        }
-        else if (ent is DBPoint pt)
-        {
-            x = pt.Position.X;
-            y = pt.Position.Y;
-            z = pt.Position.Z;
-        }
-        else if (ent is DBText txt)
-        {
-            x = txt.Position.X;
-            y = txt.Position.Y;
-            z = txt.Position.Z;
-        }
-        else if (ent is MText mt)
-        {
-            x = mt.Location.X;
-            y = mt.Location.Y;
-            z = mt.Location.Z;
-        }
+        string? blockName = ent is BlockReference br
+            ? CadHelpers.GetEffectiveBlockName(br, tr, out _)
+            : null;
+        var (x, y, z) = ExtractEntityAnchor(ent);
 
         return new
         {
@@ -3850,6 +3844,7 @@ public sealed class CadDocumentOps
             "LINE" => ent is Line,
             "CIRCLE" => ent is Circle,
             "ARC" => ent is Arc,
+            "POINT" => ent is DBPoint,
             "BLOCK" => ent is BlockReference,
             "TEXT" => ent is DBText or MText,
             "HATCH" => ent is Hatch,
@@ -4569,23 +4564,76 @@ public sealed class CadDocumentOps
 
             foreach (ObjectId entId in ms)
             {
-                if (tr.GetObject(entId, OpenMode.ForRead) is not Polyline pl || pl.IsErased)
+                if (tr.GetObject(entId, OpenMode.ForRead) is not Entity ent || ent.IsErased)
                     continue;
-                string handle = pl.Handle.ToString();
-                for (int i = 0; i < pl.NumberOfVertices; i++)
+
+                if (ent is Polyline pl)
                 {
-                    var pt = pl.GetPoint3dAt(i);
-                    rows.Add(new
+                    string handle = pl.Handle.ToString();
+                    for (int i = 0; i < pl.NumberOfVertices; i++)
                     {
-                        handle,
-                        layer = pl.Layer,
-                        vertex = i + 1,
-                        x = pt.X,
-                        y = pt.Y,
-                        z = pt.Z,
-                        closed = pl.Closed,
-                        length = pl.Length
-                    });
+                        var pt = pl.GetPoint3dAt(i);
+                        rows.Add(new
+                        {
+                            handle,
+                            entityType = "Polyline",
+                            layer = pl.Layer,
+                            vertex = i + 1,
+                            x = pt.X,
+                            y = pt.Y,
+                            z = pt.Z,
+                            closed = pl.Closed,
+                            length = pl.Length
+                        });
+                    }
+                }
+                else if (ent is Polyline2d pl2)
+                {
+                    string handle = pl2.Handle.ToString();
+                    int idx = 0;
+                    foreach (ObjectId vId in pl2)
+                    {
+                        if (tr.GetObject(vId, OpenMode.ForRead) is not Vertex2d v) continue;
+                        if (pl2.PolyType != Poly2dType.SimplePoly && v.VertexType == Vertex2dType.SplineControlVertex)
+                            continue;
+                        idx++;
+                        rows.Add(new
+                        {
+                            handle,
+                            entityType = "Polyline2d",
+                            layer = pl2.Layer,
+                            vertex = idx,
+                            x = v.Position.X,
+                            y = v.Position.Y,
+                            z = v.Position.Z,
+                            closed = pl2.Closed,
+                            length = pl2.Length
+                        });
+                    }
+                }
+                else if (ent is Polyline3d pl3)
+                {
+                    string handle = pl3.Handle.ToString();
+                    int idx = 0;
+                    foreach (ObjectId vId in pl3)
+                    {
+                        if (tr.GetObject(vId, OpenMode.ForRead) is not PolylineVertex3d v) continue;
+                        if (pl3.PolyType != Poly3dType.SimplePoly && v.VertexType == Poly3dType.ControlVertex)
+                            continue;
+                        idx++;
+                        rows.Add(new
+                        {
+                            handle,
+                            entityType = "Polyline3d",
+                            layer = pl3.Layer,
+                            vertex = idx,
+                            x = v.Position.X,
+                            y = v.Position.Y,
+                            z = v.Position.Z,
+                            closed = pl3.Closed,
+                            length = pl3.Length
+                        });
+                    }
                 }
             }
 

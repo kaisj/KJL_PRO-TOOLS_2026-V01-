@@ -1392,6 +1392,8 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
     setIsExporting(true);
     try {
       const formattedData = coords.map((c, i) => ({
+        handle: polylineHandle || undefined,
+        layer: polylineLayer || undefined,
         point: `${tablePrefix}${i + 1}`,
         x: c.x.toFixed(precision),
         y: c.y.toFixed(precision),

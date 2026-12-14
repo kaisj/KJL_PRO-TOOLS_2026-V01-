@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import os
 import platform
 import subprocess
@@ -907,55 +908,452 @@ def api_scan_definitions_result():
     return jsonify(cad_proxy("cad/scan_definitions_result", {}, method="GET", error_prefix="Lecture des rÃ©sultats impossible"))
 
 
+def _safe_excel_text(value: Any) -> Any:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        num = float(value)
+        return value if math.isfinite(num) else ""
+    text = str(value)
+    if text.startswith(("=", "+", "-", "@", "\t", "\r")):
+        return f"'{text}"
+    return text
+
+
+def _to_finite_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        num = float(value)
+        return num if math.isfinite(num) else None
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        num = float(text.replace(",", "."))
+        return num if math.isfinite(num) else None
+    except ValueError:
+        return None
+
+
+def _extract_xyz(
+    row: Any,
+    fallback: dict[str, Any] | None = None,
+) -> tuple[float | None, float | None, float | None]:
+    if not isinstance(row, dict):
+        if isinstance(fallback, dict):
+            return _extract_xyz(fallback)
+        return None, None, None
+
+    nested = None
+    for nested_key in ("position", "insertionPoint", "basePoint", "coords", "point"):
+        candidate = row.get(nested_key)
+        if isinstance(candidate, (dict, list, tuple)):
+            nested = candidate
+            break
+
+    def pick_axis(flat_keys: tuple[str, ...], nested_idx: int) -> float | None:
+        for k in flat_keys:
+            if k in row:
+                num = _to_finite_float(row.get(k))
+                if num is not None:
+                    return num
+        if isinstance(nested, dict):
+            for k in flat_keys:
+                if k in nested:
+                    num = _to_finite_float(nested.get(k))
+                    if num is not None:
+                        return num
+        elif isinstance(nested, (list, tuple)) and len(nested) > nested_idx:
+            num = _to_finite_float(nested[nested_idx])
+            if num is not None:
+                return num
+        if isinstance(fallback, dict):
+            for k in flat_keys:
+                if k in fallback:
+                    num = _to_finite_float(fallback.get(k))
+                    if num is not None:
+                        return num
+        return None
+
+    x = pick_axis(("x", "X", "posX", "positionX", "east", "Easting"), 0)
+    y = pick_axis(("y", "Y", "posY", "positionY", "north", "Northing"), 1)
+    z = pick_axis(("z", "Z", "posZ", "positionZ", "elevation", "Elevation"), 2)
+    return x, y, z
+
+
+def _handle_lookup_keys(handle: Any) -> list[str]:
+    up = str(handle or "").strip().upper()
+    if not up:
+        return []
+    stripped = up[2:] if up.startswith("0X") else up
+    stripped = stripped.lstrip("0") or "0"
+    keys = [up]
+    if stripped != up:
+        keys.append(stripped)
+    return keys
+
+
+def _normalize_handle_key(handle: Any) -> str:
+    keys = _handle_lookup_keys(handle)
+    return keys[-1] if keys else ""
+
+
+def _resolve_block_coordinates(
+    rows: list[Any] | None = None,
+    *,
+    include_xrefs: bool = False,
+    active_file: str = "",
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Fetches per-instance and per-definition X, Y, Z insertion points from the CAD plugin."""
+    instances: list[dict[str, Any]] = []
+    first_by_name: dict[str, dict[str, Any]] = {}
+    by_handle: dict[str, dict[str, Any]] = {}
+    seen_keys: set[str] = set()
+
+    def register_instance(item: Any, forced_name: str = "", forced_type: str = "") -> None:
+        if not isinstance(item, dict):
+            return
+        name = str(
+            forced_name
+            or item.get("name")
+            or item.get("blockName")
+            or item.get("Bloc")
+            or item.get("Name")
+            or ""
+        ).strip()
+        handle = str(item.get("handle") or item.get("Handle") or "").strip()
+        x, y, z = _extract_xyz(item)
+        if x is None and y is None and z is None:
+            return
+        entry = {
+            "handle": handle,
+            "name": name,
+            "displayName": str(item.get("displayName") or name),
+            "layer": str(item.get("layer") or item.get("Layer") or item.get("Calque") or ""),
+            "type": str(
+                forced_type
+                or item.get("type")
+                or item.get("Type")
+                or ("Dynamic" if item.get("dynamicName") else "Static")
+            ),
+            "isXRef": bool(item.get("isXRef") or item.get("isXref") or item.get("isXrefContent")),
+            "x": x,
+            "y": y,
+            "z": 0.0 if z is None and x is not None and y is not None else z,
+        }
+        dedup = f"{_normalize_handle_key(handle)}|{name.lower()}|{entry['x']}|{entry['y']}|{entry['z']}"
+        if dedup not in seen_keys:
+            seen_keys.add(dedup)
+            instances.append(entry)
+        if name and name.lower() not in first_by_name:
+            first_by_name[name.lower()] = {"x": entry["x"], "y": entry["y"], "z": entry["z"]}
+        for hkey in _handle_lookup_keys(handle):
+            by_handle[hkey] = entry
+
+    try:
+        raw = cad_proxy(
+            "cad/get_block_insertion_points",
+            {"includeXrefs": bool(include_xrefs), "allInstances": True},
+            timeout=60.0,
+            error_prefix="Lecture des coordonnées d'insertion impossible",
+        )
+        raw_items = (
+            raw
+            if isinstance(raw, list)
+            else raw.get("items")
+            if isinstance(raw, dict) and isinstance(raw.get("items"), list)
+            else None
+        )
+        if raw_items is not None:
+            for item in raw_items:
+                register_instance(item)
+        elif isinstance(raw, dict):
+            for bname, pt in raw.items():
+                if isinstance(pt, dict):
+                    x, y, z = _extract_xyz(pt)
+                    if x is not None or y is not None or z is not None:
+                        first_by_name[str(bname).strip().lower()] = {
+                            "x": x,
+                            "y": y,
+                            "z": 0.0 if z is None and x is not None and y is not None else z,
+                        }
+    except Exception:
+        pass
+
+    candidate_names: list[str] = []
+    seen_candidates: set[str] = set()
+    if isinstance(rows, list):
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            bname = str(r.get("name") or r.get("blockName") or r.get("Bloc") or "").strip()
+            if bname and bname.lower() not in seen_candidates:
+                seen_candidates.add(bname.lower())
+                candidate_names.append(bname)
+
+    resolved_instance_names = {inst["name"].lower() for inst in instances if inst.get("name")}
+    missing_names = [b for b in candidate_names if b.lower() not in resolved_instance_names]
+    if missing_names:
+        for bname in missing_names[:40]:
+            try:
+                details = cad_proxy(
+                    "cad/get_block_details",
+                    {
+                        "name": bname,
+                        "maxInstances": 5000,
+                        **({"expectedDocument": active_file} if active_file else {}),
+                    },
+                    timeout=30.0,
+                    error_prefix=f"Lecture des occurrences de {bname} impossible",
+                )
+                det_type = str(details.get("type") or "Static") if isinstance(details, dict) else "Static"
+                det_instances = details.get("instances") if isinstance(details, dict) else None
+                if isinstance(det_instances, list):
+                    for inst in det_instances:
+                        register_instance(inst, forced_name=bname, forced_type=det_type)
+            except Exception:
+                pass
+
+    return instances, first_by_name, by_handle
+
+
+def _normalize_coordinate_rows(raw_items: Any, default_type: str = "PolylineVertex") -> list[dict[str, Any]]:
+    rows = raw_items if isinstance(raw_items, list) else ([raw_items] if isinstance(raw_items, dict) else [])
+    normalized: list[dict[str, Any]] = []
+    for item in rows:
+        if not isinstance(item, dict):
+            continue
+        handle = str(item.get("handle") or item.get("Handle") or "")
+        layer = str(item.get("layer") or item.get("Layer") or item.get("Calque") or "")
+        ent_type = str(item.get("entityType") or item.get("type") or default_type)
+        closed_val = item.get("closed")
+        length_val = _to_finite_float(item.get("length"))
+
+        nested_points = item.get("points") if isinstance(item.get("points"), list) else None
+        if nested_points is not None:
+            for idx, pt in enumerate(nested_points, start=1):
+                px, py, pz = _extract_xyz(pt if isinstance(pt, dict) else {"point": pt})
+                normalized.append({
+                    "Handle": _safe_excel_text(handle),
+                    "Type": _safe_excel_text(ent_type),
+                    "Calque": _safe_excel_text(layer),
+                    "Point": idx,
+                    "X": px if px is not None else "",
+                    "Y": py if py is not None else "",
+                    "Z": pz if pz is not None else (0.0 if px is not None and py is not None else ""),
+                    "Fermee": "Oui" if closed_val else ("Non" if closed_val is not None else ""),
+                    "Longueur": length_val if length_val is not None else "",
+                })
+            continue
+
+        x, y, z = _extract_xyz(item)
+        pt_label = item.get("point") if not isinstance(item.get("point"), (dict, list, tuple)) else None
+        if pt_label in (None, ""):
+            pt_label = item.get("vertex") if item.get("vertex") not in (None, "") else item.get("index")
+        normalized.append({
+            "Handle": _safe_excel_text(handle),
+            "Type": _safe_excel_text(ent_type),
+            "Calque": _safe_excel_text(layer),
+            "Point": _safe_excel_text(pt_label) if pt_label not in (None, "") else (len(normalized) + 1),
+            "X": x if x is not None else "",
+            "Y": y if y is not None else "",
+            "Z": z if z is not None else (0.0 if x is not None and y is not None else ""),
+            "Fermee": "Oui" if closed_val else ("Non" if closed_val is not None else ""),
+            "Longueur": length_val if length_val is not None else "",
+        })
+    return normalized
+
+
+def _autofit_openpyxl_sheet(ws: Any) -> None:
+    if ws.max_row >= 1 and ws.max_column >= 1:
+        ws.freeze_panes = "A2"
+        ws.auto_filter.ref = ws.dimensions
+    for column in ws.columns:
+        column_letter = column[0].column_letter
+        max_len = max((len(str(cell.value or "")) for cell in column), default=10)
+        ws.column_dimensions[column_letter].width = min(max(max_len + 2, 12), 44)
+
+
 @cad_bp.route("/api/export_to_excel", methods=["GET", "POST"])
 def api_export_to_excel():
     req_data = request.json or {}
-    rows = req_data.get("data") or []
-    custom_path = req_data.get("filepath") or req_data.get("directory")
+    rows = req_data.get("data")
+    if rows is None:
+        rows = req_data.get("rows")
+    rows = rows or []
+    if not isinstance(rows, list):
+        return api_error("Données d'export invalides.", 400)
+
+    custom_path = str(req_data.get("filepath") or req_data.get("directory") or "").strip()
+    active_file = str(req_data.get("activeFile") or "").strip()
+
+    def row_has_point_coords(r: Any) -> bool:
+        if not isinstance(r, dict):
+            return False
+        if any(k in r for k in ("point", "vertex", "distance", "segmentType", "bulge", "radius")):
+            return True
+        rx, ry, _ = _extract_xyz(r)
+        has_count = "count" in r or "Quantite" in r or "total" in r
+        return (rx is not None or ry is not None) and not has_count
+
+    is_point_rows = bool(rows) and any(row_has_point_coords(r) for r in rows)
 
     if custom_path:
-        if custom_path.endswith('.csv') or custom_path.endswith('.xlsx'):
-            filepath = custom_path
+        if custom_path.lower().endswith((".csv", ".xlsx")):
+            filepath = os.path.abspath(custom_path)
             export_dir = os.path.dirname(filepath)
         else:
-            export_dir = custom_path
-            is_polyline = bool(rows) and isinstance(rows[0], dict) and ("x" in rows[0] and "point" in rows[0])
-            prefix = "implantation_polyligne" if is_polyline else "block_counts"
+            export_dir = os.path.abspath(custom_path)
+            prefix = "implantation_polyligne" if is_point_rows else "block_counts"
             filepath = os.path.join(export_dir, f"{prefix}_{datetime.now():%Y%m%d_%H%M%S}.csv")
     else:
         export_dir = os.path.join(BASE_DIR, "library_source", "exports")
-        is_polyline = bool(rows) and isinstance(rows[0], dict) and ("x" in rows[0] and "point" in rows[0])
-        prefix = "implantation_polyligne" if is_polyline else "block_counts"
+        prefix = "implantation_polyligne" if is_point_rows else "block_counts"
         filepath = os.path.join(export_dir, f"{prefix}_{datetime.now():%Y%m%d_%H%M%S}.csv")
 
+    if not is_safe_browse_path(export_dir):
+        return api_error("Enregistrement refusé : dossier système protégé.", 403)
     os.makedirs(export_dir, exist_ok=True)
 
+    is_xlsx = filepath.lower().endswith(".xlsx")
     try:
-        with open(filepath, 'w', encoding='utf-8-sig', newline='') as handle:
-            writer = csv.writer(handle, delimiter=';')
-            is_polyline = bool(rows) and isinstance(rows[0], dict) and ("x" in rows[0] and "point" in rows[0])
-            if is_polyline:
-                writer.writerow(["Point", "X", "Y", "Z", "Distance cumulÃ©e", "Type Segment", "Bulge", "Rayon"])
-                for item in rows:
-                    writer.writerow([
-                        item.get("point", ""),
-                        item.get("x", ""),
-                        item.get("y", ""),
-                        item.get("z", "0"),
-                        item.get("distance", "0"),
-                        item.get("segmentType", "Line"),
-                        item.get("bulge", "0"),
-                        item.get("radius", ""),
+        if is_point_rows:
+            include_handle = any(isinstance(r, dict) and r.get("handle") for r in rows)
+            include_layer = any(isinstance(r, dict) and (r.get("layer") or r.get("Calque")) for r in rows)
+            headers = []
+            if include_handle:
+                headers.append("Handle")
+            if include_layer:
+                headers.append("Calque")
+            headers.extend(["Point", "X", "Y", "Z", "Distance cumulée", "Type Segment", "Bulge", "Rayon"])
+
+            out_rows: list[list[Any]] = []
+            for idx, item in enumerate(rows, start=1):
+                if not isinstance(item, dict):
+                    continue
+                px, py, pz = _extract_xyz(item)
+                dist_val = _to_finite_float(item.get("distance") if "distance" in item else item.get("dist"))
+                bulge_val = _to_finite_float(item.get("bulge"))
+                rad_val = _to_finite_float(item.get("radius"))
+                pt_label = item.get("point") if not isinstance(item.get("point"), (dict, list, tuple)) else None
+                if pt_label in (None, ""):
+                    pt_label = item.get("label") or item.get("name") or item.get("vertex") or f"P{idx}"
+                row_vals: list[Any] = []
+                if include_handle:
+                    row_vals.append(_safe_excel_text(item.get("handle", "")))
+                if include_layer:
+                    row_vals.append(_safe_excel_text(item.get("layer") or item.get("Calque") or ""))
+                row_vals.extend([
+                    _safe_excel_text(pt_label),
+                    px if px is not None else "",
+                    py if py is not None else "",
+                    pz if pz is not None else (0.0 if px is not None and py is not None else ""),
+                    dist_val if dist_val is not None else 0.0,
+                    _safe_excel_text(item.get("segmentType", "Line")),
+                    bulge_val if bulge_val is not None else 0.0,
+                    rad_val if rad_val is not None else "",
+                ])
+                out_rows.append(row_vals)
+            extra_instances: list[dict[str, Any]] = []
+            sheet_title = "Points_Mesures"
+        else:
+            has_xref = any(
+                isinstance(r, dict) and (r.get("isXRef") or r.get("isXref") or r.get("isXrefContent"))
+                for r in rows
+            )
+            instances, first_by_name, by_handle = _resolve_block_coordinates(
+                rows,
+                include_xrefs=has_xref,
+                active_file=active_file,
+            )
+            include_handle = any(isinstance(r, dict) and r.get("handle") for r in rows)
+            include_layer = any(isinstance(r, dict) and (r.get("layer") or r.get("Calque")) for r in rows)
+            headers = []
+            if include_handle:
+                headers.append("Handle")
+            headers.extend(["Nom du bloc", "Quantité", "Type"])
+            if include_layer:
+                headers.append("Calque")
+            headers.extend(["X", "Y", "Z"])
+
+            exported_names: set[str] = set()
+            out_rows = []
+            for item in rows:
+                if not isinstance(item, dict):
+                    continue
+                bname = str(item.get("name") or item.get("blockName") or item.get("Bloc") or "").strip()
+                if bname:
+                    exported_names.add(bname.lower())
+                handle_key = _normalize_handle_key(item.get("handle") or item.get("Handle"))
+                fb = by_handle.get(handle_key) if handle_key else first_by_name.get(bname.lower())
+                bx, by, bz = _extract_xyz(item, fallback=fb)
+                row_vals = []
+                if include_handle:
+                    row_vals.append(_safe_excel_text(item.get("handle") or item.get("Handle") or ""))
+                row_vals.extend([
+                    _safe_excel_text(bname),
+                    item.get("count", 0),
+                    _safe_excel_text(item.get("type", "Static")),
+                ])
+                if include_layer:
+                    row_vals.append(_safe_excel_text(item.get("layer") or item.get("Calque") or (fb or {}).get("layer") or ""))
+                row_vals.extend([
+                    bx if bx is not None else "",
+                    by if by is not None else "",
+                    bz if bz is not None else (0.0 if bx is not None and by is not None else ""),
+                ])
+                out_rows.append(row_vals)
+            extra_instances = [
+                inst for inst in instances
+                if not exported_names or inst.get("name", "").lower() in exported_names
+            ]
+            sheet_title = "Blocs"
+
+        if is_xlsx:
+            from openpyxl import Workbook
+            from openpyxl.styles import Font
+
+            wb = Workbook()
+            ws = wb.active
+            ws.title = sheet_title
+            ws.append(headers)
+            for cell in ws[1]:
+                cell.font = Font(bold=True)
+            for r in out_rows:
+                ws.append(r)
+            _autofit_openpyxl_sheet(ws)
+
+            if extra_instances:
+                occ_ws = wb.create_sheet("Occurrences_XYZ")
+                occ_ws.append(["Handle", "Nom du bloc", "Calque", "Type", "X", "Y", "Z", "XRef"])
+                for cell in occ_ws[1]:
+                    cell.font = Font(bold=True)
+                for inst in extra_instances:
+                    occ_ws.append([
+                        _safe_excel_text(inst.get("handle")),
+                        _safe_excel_text(inst.get("name")),
+                        _safe_excel_text(inst.get("layer")),
+                        _safe_excel_text(inst.get("type")),
+                        inst.get("x"),
+                        inst.get("y"),
+                        inst.get("z"),
+                        "Oui" if inst.get("isXRef") else "Non",
                     ])
-            else:
-                writer.writerow(["Nom du bloc", "QuantitÃ©", "Type"])
-                for item in rows:
-                    writer.writerow([
-                        item.get("name", ""), item.get("count", 0), item.get("type", "Static")
-                    ])
+                _autofit_openpyxl_sheet(occ_ws)
+
+            wb.save(filepath)
+        else:
+            with open(filepath, 'w', encoding='utf-8-sig', newline='') as handle:
+                writer = csv.writer(handle, delimiter=';')
+                writer.writerow(headers)
+                for r in out_rows:
+                    writer.writerow(r)
     except Exception as err:
-        return api_error(f"Export CSV impossible : {err}")
-    return jsonify({"success": True, "path": filepath})
+        return api_error(f"Export {'XLSX' if is_xlsx else 'CSV'} impossible : {err}")
+    return jsonify({"success": True, "path": filepath, "rows": len(out_rows)})
 
 
 @cad_bp.route("/api/run_block_count_selection", methods=["GET", "POST"])
@@ -1071,35 +1469,108 @@ def api_delete_takeoff_mleaders():
 @cad_bp.route("/api/export_counter_excel", methods=["GET", "POST"])
 def api_export_counter_excel():
     req_data = request.json or {}
-    counts_data = req_data.get("data", [])
-    settings = req_data.get("settings", {})
+    counts_data = req_data.get("data") or req_data.get("rows") or []
+    settings = req_data.get("settings") or {}
+    active_file = str(req_data.get("activeFile") or "").strip()
 
-    title = settings.get("title", "Rapport de Comptage de Blocs")
-    header_name = settings.get("headerName", "Nom du Bloc")
-    header_count = settings.get("headerCount", "QuantitÃ©")
-    header_type = settings.get("headerType", "Type")
+    title = str(settings.get("title", "Rapport de Comptage de Blocs"))
+    header_name = str(settings.get("headerName", "Nom du Bloc"))
+    header_count = str(settings.get("headerCount", "Quantité"))
+    header_type = str(settings.get("headerType", "Type"))
+    save_path = str(req_data.get("savePath") or req_data.get("filepath") or "").strip()
+    fmt = str(req_data.get("format") or settings.get("format") or "").strip().lower()
+
+    has_xref = any(
+        isinstance(item, dict) and (item.get("isXRef") or item.get("isXref") or item.get("isXrefContent"))
+        for item in counts_data
+    )
+    instances, first_by_name, _ = _resolve_block_coordinates(
+        counts_data,
+        include_xrefs=has_xref,
+        active_file=active_file,
+    )
 
     try:
-        home_dir = os.path.expanduser('~')
-        expo_dir = os.path.join(home_dir, 'AutoCAD_KJL_Exports')
-        if not os.path.exists(expo_dir):
-            os.makedirs(expo_dir)
-        filepath = os.path.join(expo_dir, 'counts_report.csv')
+        if save_path:
+            filepath = os.path.abspath(save_path)
+            expo_dir = os.path.dirname(filepath)
+        else:
+            home_dir = os.path.expanduser('~')
+            expo_dir = os.path.join(home_dir, 'AutoCAD_KJL_Exports')
+            ext = 'xlsx' if fmt == 'xlsx' else 'csv'
+            filepath = os.path.join(expo_dir, f'counts_report.{ext}')
 
-        with open(filepath, 'w', encoding='utf-8-sig', newline='') as f:
-            writer = csv.writer(f, delimiter=';')
-            writer.writerow([title])
-            writer.writerow([])
-            writer.writerow([header_name, header_count, header_type])
-            for item in counts_data:
-                writer.writerow([
-                    item.get('name', ''),
-                    item.get('count', '0'),
-                    item.get('type', 'Static'),
-                ])
+        if not is_safe_browse_path(os.path.abspath(expo_dir)):
+            return api_error("Enregistrement refusé : dossier système protégé.", 403)
+        os.makedirs(expo_dir, exist_ok=True)
 
-        display_path = filepath.replace('/', '\\')
-        return jsonify({"success": True, "path": display_path})
+        exported_names: set[str] = set()
+        resolved_rows: list[list[Any]] = []
+        for item in counts_data:
+            if not isinstance(item, dict):
+                continue
+            bname = str(item.get('name') or item.get('blockName') or '').strip()
+            if bname:
+                exported_names.add(bname.lower())
+            bx, by, bz = _extract_xyz(item, fallback=first_by_name.get(bname.lower()))
+            resolved_rows.append([
+                _safe_excel_text(bname),
+                item.get('count', 0),
+                _safe_excel_text(item.get('type', 'Static')),
+                bx if bx is not None else "",
+                by if by is not None else "",
+                bz if bz is not None else (0.0 if bx is not None and by is not None else ""),
+            ])
+
+        filtered_instances = [
+            inst for inst in instances
+            if not exported_names or inst.get("name", "").lower() in exported_names
+        ]
+
+        if filepath.lower().endswith('.xlsx'):
+            from openpyxl import Workbook
+            from openpyxl.styles import Font
+
+            wb = Workbook()
+            ws = wb.active
+            ws.title = "Comptage"
+            ws.append([header_name, header_count, header_type, "X", "Y", "Z"])
+            for cell in ws[1]:
+                cell.font = Font(bold=True)
+            for row_vals in resolved_rows:
+                ws.append(row_vals)
+            _autofit_openpyxl_sheet(ws)
+
+            if filtered_instances:
+                occ = wb.create_sheet("Occurrences_XYZ")
+                occ.append(["Handle", header_name, "Calque", header_type, "X", "Y", "Z", "XRef"])
+                for cell in occ[1]:
+                    cell.font = Font(bold=True)
+                for inst in filtered_instances:
+                    occ.append([
+                        _safe_excel_text(inst.get("handle")),
+                        _safe_excel_text(inst.get("name")),
+                        _safe_excel_text(inst.get("layer")),
+                        _safe_excel_text(inst.get("type")),
+                        inst.get("x"),
+                        inst.get("y"),
+                        inst.get("z"),
+                        "Oui" if inst.get("isXRef") else "Non",
+                    ])
+                _autofit_openpyxl_sheet(occ)
+
+            wb.save(filepath)
+        else:
+            with open(filepath, 'w', encoding='utf-8-sig', newline='') as f:
+                writer = csv.writer(f, delimiter=';')
+                writer.writerow([_safe_excel_text(title)])
+                writer.writerow([])
+                writer.writerow([header_name, header_count, header_type, "X", "Y", "Z"])
+                for row_vals in resolved_rows:
+                    writer.writerow(row_vals)
+
+        display_path = filepath.replace('/', '\\') if sys.platform == "win32" else filepath
+        return jsonify({"success": True, "path": display_path, "rows": len(resolved_rows)})
     except Exception as e:
         return api_error(f"Export du comptage impossible : {e}")
 
@@ -1302,12 +1773,13 @@ def api_choose_save_path_csv():
 
 @cad_bp.route("/api/export_blocks_xlsx", methods=["GET", "POST"])
 def api_export_blocks_xlsx():
-    """Writes the real block inventory to an explicitly chosen .xlsx file."""
+    """Writes the real block inventory with X, Y, Z insertion coordinates to an explicitly chosen .xlsx file."""
     req_data = request.json or {}
     rows = req_data.get("rows") or []
     save_path = str(req_data.get("savePath") or "").strip()
+    active_file = str(req_data.get("activeFile") or "").strip()
     if not isinstance(rows, list):
-        return api_error("DonnÃ©es d'export invalides.", 400)
+        return api_error("Données d'export invalides.", 400)
     if not save_path:
         return api_error("Aucun emplacement d'enregistrement fourni.", 400)
     if not save_path.lower().endswith(".xlsx"):
@@ -1316,7 +1788,17 @@ def api_export_blocks_xlsx():
     if not os.path.isdir(parent):
         return api_error(f"Dossier d'enregistrement introuvable : {parent}", 400)
     if not is_safe_browse_path(parent):
-        return api_error("Enregistrement refusÃ© : dossier systÃ¨me protÃ©gÃ©.", 403)
+        return api_error("Enregistrement refusé : dossier système protégé.", 403)
+
+    has_xref = any(
+        isinstance(r, dict) and (r.get("isXRef") or r.get("isXref") or r.get("isXrefContent"))
+        for r in rows
+    )
+    instances, first_by_name, _ = _resolve_block_coordinates(
+        rows,
+        include_xrefs=has_xref,
+        active_file=active_file,
+    )
 
     try:
         from openpyxl import Workbook
@@ -1325,34 +1807,71 @@ def api_export_blocks_xlsx():
         workbook = Workbook()
         sheet = workbook.active
         sheet.title = "Blocs"
-        headers = ["Nom du bloc", "Type", "Instances", "UtilisÃ©", "XRef", "Chemin"]
+        headers = ["Nom du bloc", "Type", "Instances", "Utilisé", "XRef", "X", "Y", "Z", "Chemin"]
         sheet.append(headers)
         for cell in sheet[1]:
             cell.font = Font(bold=True)
 
+        exported_names: set[str] = set()
         for row in rows:
             if not isinstance(row, dict):
                 continue
+            bname = str(row.get("name") or "").strip()
+            if bname:
+                exported_names.add(bname.lower())
+            bx, by, bz = _extract_xyz(row, fallback=first_by_name.get(bname.lower()))
             sheet.append([
-                str(row.get("name") or ""),
-                str(row.get("type") or ""),
+                _safe_excel_text(bname),
+                _safe_excel_text(row.get("type") or ""),
                 row.get("count", 0),
                 "Oui" if row.get("isUsed") else "Non",
-                "Oui" if row.get("isXRef") else "Non",
-                str(row.get("path") or ""),
+                "Oui" if (row.get("isXRef") or row.get("isXref") or row.get("isXrefContent")) else "Non",
+                bx if bx is not None else "",
+                by if by is not None else "",
+                bz if bz is not None else (0.0 if bx is not None and by is not None else ""),
+                _safe_excel_text(row.get("path") or ""),
             ])
+        _autofit_openpyxl_sheet(sheet)
 
-        summary = workbook.create_sheet("RÃ©sumÃ©")
-        summary.append(["Dessin", str(req_data.get("activeFile") or "")])
-        summary.append(["Blocs exportÃ©s", len(rows)])
+        filtered_instances = [
+            inst for inst in instances
+            if not exported_names or inst.get("name", "").lower() in exported_names
+        ]
+        if filtered_instances:
+            occ_sheet = workbook.create_sheet("Occurrences_XYZ")
+            occ_sheet.append(["Handle", "Nom du bloc", "Calque", "Type", "X", "Y", "Z", "XRef"])
+            for cell in occ_sheet[1]:
+                cell.font = Font(bold=True)
+            for inst in filtered_instances:
+                occ_sheet.append([
+                    _safe_excel_text(inst.get("handle")),
+                    _safe_excel_text(inst.get("name")),
+                    _safe_excel_text(inst.get("layer")),
+                    _safe_excel_text(inst.get("type")),
+                    inst.get("x"),
+                    inst.get("y"),
+                    inst.get("z"),
+                    "Oui" if inst.get("isXRef") else "Non",
+                ])
+            _autofit_openpyxl_sheet(occ_sheet)
+
+        summary = workbook.create_sheet("Résumé")
+        summary.append(["Dessin", _safe_excel_text(active_file)])
+        summary.append(["Blocs exportés", len(rows)])
+        summary.append(["Occurrences X/Y/Z", len(filtered_instances)])
         summary.append(["Instances", sum(int(r.get("count") or 0) for r in rows if isinstance(r, dict))])
         summary.append(["Dynamiques", sum(1 for r in rows if isinstance(r, dict) and r.get("type") == "Dynamic")])
-        summary.append(["XRef", sum(1 for r in rows if isinstance(r, dict) and r.get("isXRef"))])
+        summary.append(["XRef", sum(1 for r in rows if isinstance(r, dict) and (r.get("isXRef") or r.get("isXref")))])
         for cell in summary["A"]:
             cell.font = Font(bold=True)
 
         workbook.save(save_path)
-        return jsonify({"success": True, "path": save_path, "rows": len(rows)})
+        return jsonify({
+            "success": True,
+            "path": save_path,
+            "rows": len(rows),
+            "instancesExported": len(filtered_instances),
+        })
     except Exception as err:
         return api_error(f"Export XLSX impossible : {err}")
 
@@ -1447,37 +1966,45 @@ def api_export_block_instances_xlsx():
             cell.font = Font(bold=True, color="FFFFFF")
             cell.fill = PatternFill("solid", fgColor="0F766E")
 
+        active_file = str(req_data.get("activeFile") or "").strip()
+        needs_cad_lookup = any(
+            _extract_xyz(r)[0] is None or _extract_xyz(r)[1] is None
+            for r, _, _ in parsed_rows
+        )
+        by_handle: dict[str, dict[str, Any]] = {}
+        if needs_cad_lookup:
+            _, _, by_handle = _resolve_block_coordinates(
+                [{"name": block_name}],
+                include_xrefs=bool(req_data.get("includeXrefs")),
+                active_file=active_file,
+            )
+
         for row, attr_map, dyn_map in parsed_rows:
+            handle_key = _normalize_handle_key(row.get("handle") or row.get("Handle"))
+            rx, ry, rz = _extract_xyz(row, fallback=by_handle.get(handle_key))
             sheet.append([
-                safe_excel_text(row.get("handle")),
-                safe_excel_text(block_name),
-                safe_excel_text(row.get("layer")),
-                row.get("x", 0),
-                row.get("y", 0),
-                row.get("z", 0),
+                _safe_excel_text(row.get("handle")),
+                _safe_excel_text(block_name),
+                _safe_excel_text(row.get("layer")),
+                rx if rx is not None else 0,
+                ry if ry is not None else 0,
+                rz if rz is not None else 0,
                 row.get("rotationDegrees") if row.get("rotationDegrees") is not None else float(row.get("rotation") or 0) * 180 / 3.141592653589793,
                 row.get("scaleX", 1),
                 row.get("scaleY", 1),
                 row.get("scaleZ", 1),
-                *[safe_excel_text(attr_map.get(tag, "")) for tag in attr_tags],
-                *[safe_excel_text(dyn_map.get(dname, "")) for dname in dyn_names],
+                *[_safe_excel_text(attr_map.get(tag, "")) for tag in attr_tags],
+                *[_safe_excel_text(dyn_map.get(dname, "")) for dname in dyn_names],
             ])
 
-        sheet.freeze_panes = "A2"
-        sheet.auto_filter.ref = sheet.dimensions
-        for column in sheet.columns:
-            column_letter = column[0].column_letter
-            sheet.column_dimensions[column_letter].width = min(
-                max(max(len(str(cell.value or "")) for cell in column) + 2, 12),
-                40,
-            )
+        _autofit_openpyxl_sheet(sheet)
 
-        summary = workbook.create_sheet("RÃ©sumÃ©")
-        summary.append(["Dessin", safe_excel_text(req_data.get("activeFile"))])
-        summary.append(["Bloc", safe_excel_text(block_name)])
-        summary.append(["Occurrences exportÃ©es", len(parsed_rows)])
+        summary = workbook.create_sheet("Résumé")
+        summary.append(["Dessin", _safe_excel_text(active_file)])
+        summary.append(["Bloc", _safe_excel_text(block_name)])
+        summary.append(["Occurrences exportées", len(parsed_rows)])
         summary.append(["Colonnes d'attributs", len(attr_tags)])
-        summary.append(["ParamÃ¨tres dynamiques", len(dyn_names)])
+        summary.append(["Paramètres dynamiques", len(dyn_names)])
         for cell in summary["A"]:
             cell.font = Font(bold=True)
 
@@ -1489,50 +2016,91 @@ def api_export_block_instances_xlsx():
 
 @cad_bp.route("/api/export_counter_xlsx", methods=["GET", "POST"])
 def api_export_counter_xlsx():
-    """Builds the Block Counter workbook and returns it as a downloadable file."""
+    """Builds the Block Counter workbook with X, Y, Z insertion coordinates and returns it as a downloadable file."""
     req_data = request.json or {}
     rows = req_data.get("rows") or []
+    active_file = str(req_data.get("activeFile") or "").strip()
     if not isinstance(rows, list):
-        return api_error("DonnÃ©es de comptage invalides.", 400)
+        return api_error("Données de comptage invalides.", 400)
+
+    has_xref = any(
+        isinstance(r, dict) and (r.get("isXRef") or r.get("isXref") or r.get("isXrefContent"))
+        for r in rows
+    )
+    instances, first_by_name, _ = _resolve_block_coordinates(
+        rows,
+        include_xrefs=bool(req_data.get("includeXrefs") or has_xref),
+        active_file=active_file,
+    )
 
     try:
         from openpyxl import Workbook
         from openpyxl.styles import Font
-        from openpyxl.utils import get_column_letter
 
         workbook = Workbook()
         sheet = workbook.active
         sheet.title = "Comptage"
-        sheet.append(["Nom du bloc", "QuantitÃ©", "Type"])
+        sheet.append(["Nom du bloc", "Quantité", "Type", "X", "Y", "Z"])
         for cell in sheet[1]:
             cell.font = Font(bold=True)
 
         total = 0
         dynamic_count = 0
+        exported_names: set[str] = set()
         for row in rows:
             if not isinstance(row, dict):
                 continue
-            name = str(row.get("name") or "").strip()
+            name = str(row.get("name") or row.get("blockName") or "").strip()
             if not name:
                 continue
+            exported_names.add(name.lower())
             try:
                 count = int(row.get("count") or 0)
             except (TypeError, ValueError):
                 count = 0
             block_type = "Dynamic" if row.get("type") == "Dynamic" else "Static"
-            sheet.append([name, count, block_type])
+            bx, by, bz = _extract_xyz(row, fallback=first_by_name.get(name.lower()))
+            sheet.append([
+                _safe_excel_text(name),
+                count,
+                block_type,
+                bx if bx is not None else "",
+                by if by is not None else "",
+                bz if bz is not None else (0.0 if bx is not None and by is not None else ""),
+            ])
             total += count
             if block_type == "Dynamic":
                 dynamic_count += 1
 
-        sheet.freeze_panes = "A2"
-        sheet.auto_filter.ref = f"A1:C{sheet.max_row}"
-        for index, width in enumerate([60, 14, 16], start=1):
-            sheet.column_dimensions[get_column_letter(index)].width = width
+        _autofit_openpyxl_sheet(sheet)
+        sheet.column_dimensions["A"].width = 48
 
-        summary = workbook.create_sheet("RÃ©sumÃ©")
-        summary.append(["Dessin", str(req_data.get("activeFile") or "")])
-        summary.append(["Blocs exportÃ©s", sheet.max_row - 1])
+        filtered_instances = [
+            inst for inst in instances
+            if not exported_names or inst.get("name", "").lower() in exported_names
+        ]
+        if filtered_instances:
+            occ_sheet = workbook.create_sheet("Occurrences_XYZ")
+            occ_sheet.append(["Handle", "Nom du bloc", "Calque", "Type", "X", "Y", "Z", "XRef"])
+            for cell in occ_sheet[1]:
+                cell.font = Font(bold=True)
+            for inst in filtered_instances:
+                occ_sheet.append([
+                    _safe_excel_text(inst.get("handle")),
+                    _safe_excel_text(inst.get("name")),
+                    _safe_excel_text(inst.get("layer")),
+                    _safe_excel_text(inst.get("type")),
+                    inst.get("x"),
+                    inst.get("y"),
+                    inst.get("z"),
+                    "Oui" if inst.get("isXRef") else "Non",
+                ])
+            _autofit_openpyxl_sheet(occ_sheet)
+
+        summary = workbook.create_sheet("Résumé")
+        summary.append(["Dessin", _safe_excel_text(active_file)])
+        summary.append(["Blocs exportés", sheet.max_row - 1])
+        summary.append(["Occurrences X/Y/Z", len(filtered_instances)])
         summary.append(["Instances", total])
         summary.append(["Dynamiques", dynamic_count])
         summary.append(["Statiques", sheet.max_row - 1 - dynamic_count])
@@ -1542,9 +2110,7 @@ def api_export_counter_xlsx():
         output = BytesIO()
         workbook.save(output)
         output.seek(0)
-        safe_name = os.path.splitext(os.path.basename(
-            str(req_data.get("activeFile") or "blocs")
-        ))[0]
+        safe_name = os.path.splitext(os.path.basename(active_file or "blocs"))[0]
         safe_name = "".join(char if char.isalnum() or char in "-_" else "_" for char in safe_name)[:60]
         return send_file(
             output,
@@ -2002,19 +2568,20 @@ def api_transform_handles():
 
 @cad_bp.route("/api/export_excel", methods=["POST"])
 def api_export_excel():
-    """Exporte des donnÃ©es AutoCAD vers Excel (.xlsx) ou CSV."""
-    import csv
+    """Exporte des données AutoCAD vers Excel (.xlsx) ou CSV avec coordonnées X, Y, Z complètes."""
     import io
     import openpyxl
+    from openpyxl.styles import Font
 
     try:
         req_data = request.get_json(silent=True) or {}
         export_type = str(req_data.get('type', 'all') or 'all').strip().lower()
         format_type = str(req_data.get('format', 'xlsx') or 'xlsx').strip().lower()
+        include_xrefs = bool(req_data.get('includeXrefs', False))
         if format_type not in ('xlsx', 'csv'):
             format_type = 'xlsx'
 
-        cad_data = {}
+        cad_data: dict[str, Any] = {}
 
         if export_type in ('all', 'layers'):
             cad_data['layers'] = cad_proxy(
@@ -2024,21 +2591,110 @@ def api_export_excel():
                 error_prefix="Lecture des calques impossible",
             )
 
+        resolved_block_instances: list[dict[str, Any]] | None = None
+        resolved_first_by_name: dict[str, dict[str, Any]] = {}
+
         if export_type in ('all', 'blocks'):
-            cad_data['blocks'] = cad_proxy(
+            raw_blocks = cad_proxy(
                 "cad/scan_blocks",
-                {},
+                {"includeXrefs": include_xrefs},
                 timeout=60.0,
                 error_prefix="Scan des blocs impossible",
             )
+            block_list = raw_blocks if isinstance(raw_blocks, list) else ([raw_blocks] if isinstance(raw_blocks, dict) else [])
+            has_xref_rows = include_xrefs or any(
+                isinstance(b, dict) and (b.get('isXref') or b.get('isXRef') or b.get('isXrefContent'))
+                for b in block_list
+            )
+            resolved_block_instances, resolved_first_by_name, _ = _resolve_block_coordinates(
+                block_list,
+                include_xrefs=has_xref_rows,
+            )
+            enriched_blocks = []
+            for item in block_list:
+                if not isinstance(item, dict):
+                    continue
+                row_copy = dict(item)
+                bname = str(row_copy.get('name') or row_copy.get('blockName') or '').strip()
+                bx, by, bz = _extract_xyz(row_copy, fallback=resolved_first_by_name.get(bname.lower()))
+                row_copy['X'] = bx if bx is not None else ''
+                row_copy['Y'] = by if by is not None else ''
+                row_copy['Z'] = bz if bz is not None else (0.0 if bx is not None and by is not None else '')
+                enriched_blocks.append(row_copy)
+            cad_data['blocks'] = enriched_blocks
+            if resolved_block_instances:
+                cad_data['blocks_coordinates'] = [
+                    {
+                        'Handle': _safe_excel_text(inst.get('handle')),
+                        'Bloc': _safe_excel_text(inst.get('name')),
+                        'Calque': _safe_excel_text(inst.get('layer')),
+                        'Type': _safe_excel_text(inst.get('type')),
+                        'X': inst.get('x') if inst.get('x') is not None else '',
+                        'Y': inst.get('y') if inst.get('y') is not None else '',
+                        'Z': inst.get('z') if inst.get('z') is not None else '',
+                        'XRef': 'Oui' if inst.get('isXRef') else 'Non',
+                    }
+                    for inst in resolved_block_instances
+                ]
 
         if export_type in ('all', 'coordinates'):
-            cad_data['coordinates'] = cad_proxy(
+            polylines_raw = cad_proxy(
                 "cad/get_polylines",
                 {},
                 timeout=60.0,
                 error_prefix="Lecture des polylignes impossible",
             )
+            if isinstance(polylines_raw, dict):
+                polylines_payload = (
+                    polylines_raw.get("polylines")
+                    if isinstance(polylines_raw.get("polylines"), list)
+                    else polylines_raw.get("items")
+                    if isinstance(polylines_raw.get("items"), list)
+                    else polylines_raw
+                )
+            else:
+                polylines_payload = polylines_raw
+            coord_rows = _normalize_coordinate_rows(polylines_payload, default_type="PolylineVertex")
+
+            # Enrich with CAD DBPoint point measurements when available
+            try:
+                pts_res = cad_proxy(
+                    "cad/query_batch_objects",
+                    {"entityType": "DBPoint", "maxResults": 2000},
+                    timeout=30.0,
+                    error_prefix="Lecture des points CAD impossible",
+                )
+                pts_items = (
+                    pts_res.get("items")
+                    if isinstance(pts_res, dict) and isinstance(pts_res.get("items"), list)
+                    else (pts_res if isinstance(pts_res, list) else [])
+                )
+                if pts_items:
+                    coord_rows.extend(_normalize_coordinate_rows(pts_items, default_type="DBPoint"))
+            except Exception:
+                pass
+
+            cad_data['coordinates'] = coord_rows
+
+            if export_type == 'coordinates' and req_data.get('includeBlocks', True) is not False:
+                if resolved_block_instances is None:
+                    resolved_block_instances, _, _ = _resolve_block_coordinates(
+                        include_xrefs=include_xrefs,
+                    )
+                if resolved_block_instances:
+                    cad_data['blocks_coordinates'] = [
+                        {
+                            'Handle': _safe_excel_text(inst.get('handle')),
+                            'Bloc': _safe_excel_text(inst.get('name')),
+                            'Calque': _safe_excel_text(inst.get('layer')),
+                            'Type': _safe_excel_text(inst.get('type')),
+                            'X': inst.get('x') if inst.get('x') is not None else '',
+                            'Y': inst.get('y') if inst.get('y') is not None else '',
+                            'Z': inst.get('z') if inst.get('z') is not None else '',
+                            'XRef': 'Oui' if inst.get('isXRef') else 'Non',
+                        }
+                        for inst in resolved_block_instances
+                    ]
 
         output = io.BytesIO()
 
@@ -2060,17 +2716,20 @@ def api_export_excel():
                             if h not in headers:
                                 headers.append(h)
                     ws.append(headers)
+                    for cell in ws[1]:
+                        cell.font = Font(bold=True)
                     for row_obj in dict_rows:
                         ws.append([
-                            json.dumps(row_obj.get(h), ensure_ascii=False)
+                            _safe_excel_text(json.dumps(row_obj.get(h), ensure_ascii=False))
                             if isinstance(row_obj.get(h), (list, dict))
-                            else row_obj.get(h, '')
+                            else _safe_excel_text(row_obj.get(h, ''))
                             for h in headers
                         ])
+                    _autofit_openpyxl_sheet(ws)
                 else:
                     ws.append(['value'])
                     for item in rows:
-                        ws.append([str(item)])
+                        ws.append([_safe_excel_text(str(item))])
 
             wb.save(output)
             mimetype = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
@@ -2093,7 +2752,11 @@ def api_export_excel():
             writer.writeheader()
             for r in all_rows:
                 writer.writerow({
-                    k: (json.dumps(v, ensure_ascii=False) if isinstance(v, (list, dict)) else v)
+                    k: (
+                        _safe_excel_text(json.dumps(v, ensure_ascii=False))
+                        if isinstance(v, (list, dict))
+                        else _safe_excel_text(v)
+                    )
                     for k, v in r.items()
                 })
             output.write(text_out.getvalue().encode('utf-8-sig'))

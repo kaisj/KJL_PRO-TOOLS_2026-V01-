@@ -729,7 +729,21 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
         addToast("Export annulé : aucun fichier enregistré.", "info");
         return;
       }
-      const res = await CADService.exportBlocksXlsx(rows, choice.path, activeFile);
+      const enrichedRows = rows.map((b) => {
+        const pt =
+          insertionPoints[b.name] ||
+          (b.displayName ? insertionPoints[b.displayName] : undefined);
+        return pt
+          ? {
+              ...b,
+              x: pt.x,
+              y: pt.y,
+              z: pt.z ?? 0,
+              insertionPoint: pt,
+            }
+          : b;
+      });
+      const res = await CADService.exportBlocksXlsx(enrichedRows, choice.path, activeFile);
       if (res?.success) {
         addToast(`Inventaire XLSX enregistré : ${res.path}`, "success");
       } else {

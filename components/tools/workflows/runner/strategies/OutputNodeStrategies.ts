@@ -173,7 +173,12 @@ export class ExportExcelStrategy implements INodeStrategy {
   }
 
   private extractCoords(row: any): { x?: number; y?: number; z?: number } {
-    const pt = row?.position ?? row?.insertionPoint ?? row?.basePoint;
+    const pt =
+      row?.position ??
+      row?.insertionPoint ??
+      row?.basePoint ??
+      row?.coords ??
+      (row?.point && typeof row.point === 'object' ? row.point : undefined);
     const arrPt = Array.isArray(pt) ? pt : undefined;
     const objPt = pt && !Array.isArray(pt) && typeof pt === 'object' ? pt : undefined;
     return {
@@ -341,7 +346,11 @@ export class ExportExcelStrategy implements INodeStrategy {
     const warnings: string[] = [];
     if (!enabled) return { index, instances, defPoints, warnings };
 
-    const includeXrefs = Boolean(input.meta?.includeXrefs);
+    const includeXrefs = Boolean(
+      input.meta?.includeXrefs ||
+      input.blocks.some((b) => b?.isXrefContent || b?.isXref || b?.isXRef) ||
+      rows.some((r) => r?.isXrefContent || r?.isXref || r?.isXRef)
+    );
     const seenHandles = new Set<string>();
     const pushInstance = (raw: any, forcedBlockName?: string, forcedType?: string) => {
       const handle = this.normalizeHandle(raw?.handle || raw?.Handle);
@@ -487,7 +496,7 @@ export class ExportExcelStrategy implements INodeStrategy {
     const defFallback = !handle && blockLabel ? defPoints.get(blockLabel.toLowerCase()) : undefined;
     const x = rowCoords.x ?? point?.x ?? defFallback?.x;
     const y = rowCoords.y ?? point?.y ?? defFallback?.y;
-    const z = rowCoords.z ?? point?.z ?? defFallback?.z;
+    const z = rowCoords.z ?? point?.z ?? defFallback?.z ?? (x !== undefined && y !== undefined ? 0 : undefined);
 
     const base: Record<string, any> = {
       ...row,
@@ -549,7 +558,18 @@ export class ExportExcelStrategy implements INodeStrategy {
   }> {
     const profile = this.normalizeProfile(cfg);
     const includeCoordinates = cfg.includeCoordinates !== false || profile === 'coordinates';
-    const onlyBlocks = Boolean(cfg.onlyBlocks) || profile === 'coordinates';
+    const hasExplicitOnlyBlocks = typeof cfg.onlyBlocks === 'boolean';
+    const hasBlockRows =
+      input.blocks.length > 0 ||
+      input.blockNames.length > 0 ||
+      input.entities.some((e) => this.isBlockRow(e));
+    const hasPointOrCurveRows = input.entities.some((e) =>
+      /point|polyline|line|circle|arc|spline/i.test(String(e.entityType || ''))
+    );
+    const onlyBlocks =
+      cfg.onlyBlocks === true
+        ? !(profile === 'coordinates' && !hasBlockRows && hasPointOrCurveRows)
+        : !hasExplicitOnlyBlocks && profile === 'coordinates' && hasBlockRows && !hasPointOrCurveRows;
     const groupBy = String(cfg.groupBy || (profile === 'quantities' ? 'blockName' : '')).trim();
     const columnsPreset = String(cfg.columnsPreset || (profile === 'auto' ? 'auto' : profile)).toLowerCase();
     const source = this.normalizeSource(cfg);

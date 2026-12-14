@@ -225,7 +225,6 @@ export const LogicAndOutputInspector: React.FC<InspectorSectionProps> = ({
                   patch.dataSource = cfg.dataSource && cfg.dataSource !== 'auto' ? cfg.dataSource : 'auto';
                   patch.includeCoordinates = true;
                   patch.enrichCoordinates = cfg.enrichCoordinates !== false;
-                  patch.onlyBlocks = true;
                   if (!cfg.filePrefix || cfg.filePrefix === 'KJL_Workflow_Export') patch.filePrefix = 'KJL_Coordonnees_Blocs';
                 } else if (v === 'quantities') {
                   patch.columnsPreset = cfg.columnsPreset && cfg.columnsPreset !== 'auto' ? cfg.columnsPreset : 'quantities';
@@ -240,7 +239,7 @@ export const LogicAndOutputInspector: React.FC<InspectorSectionProps> = ({
               className={INSPECTOR_INPUT_CLASS}
             >
               <option value="auto">Auto (selon le flux)</option>
-              <option value="coordinates">Coordonnées (points de base blocs)</option>
+              <option value="coordinates">Coordonnées (blocs &amp; points X/Y/Z)</option>
               <option value="quantities">Quantitatif (regroupé / comptage)</option>
               <option value="custom">Personnalisé (colonnes)</option>
             </select>
@@ -282,7 +281,7 @@ export const LogicAndOutputInspector: React.FC<InspectorSectionProps> = ({
                 className={INSPECTOR_INPUT_CLASS}
               >
                 <option value="auto">Auto</option>
-                <option value="coordinates">Coordonnées blocs</option>
+                <option value="coordinates">Coordonnées (X/Y/Z)</option>
                 <option value="quantities">Quantitatif</option>
                 <option value="entities">Propriétés entités</option>
                 <option value="blocks">Inventaire blocs</option>
