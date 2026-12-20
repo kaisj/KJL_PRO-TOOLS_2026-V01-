@@ -44,6 +44,7 @@ interface WorkflowInspectorProps {
   onQuickChainNext?: (sourceNodeId: string, nextType: WorkflowNodeType) => void;
   hasBreakpoint?: boolean;
   onToggleBreakpoint?: (nodeId: string) => void;
+  onOpenDxfExplorer?: (initialEntity?: string) => void;
   onClose: () => void;
 }
 
@@ -96,6 +97,7 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
   onQuickChainNext,
   hasBreakpoint = false,
   onToggleBreakpoint,
+  onOpenDxfExplorer,
   onClose,
 }) => {
   const [showFlowHelp, setShowFlowHelp] = useState(false);
@@ -283,6 +285,7 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
               isRefreshingContext={isRefreshingContext}
               onRefreshLayers={onRefreshLayers}
               onRefreshBlocks={onRefreshBlocks}
+              onOpenDxfExplorer={onOpenDxfExplorer}
             />
           )}
         </div>

@@ -26,4 +26,13 @@ def create_app() -> Flask:
     from backend.routes import register_blueprints
     register_blueprints(app)
 
+    # Return structured JSON responses for expected CAD bridge errors (e.g. 503 when offline)
+    # instead of unhandled HTTP 500 tracebacks.
+    from backend.helpers import api_error
+    from cad_plugin_client import CADPluginError
+
+    @app.errorhandler(CADPluginError)
+    def handle_cad_plugin_error(err: CADPluginError):
+        return api_error(str(err), int(getattr(err, "status_code", 503) or 503))
+
     return app

@@ -1,4 +1,5 @@
 import { formatCadColorLabel } from '../../../../utils/blockHighlightColors';
+import { detectCadEntityType } from '../cadEntities';
 import {
   extractPreferredNativeTools,
   type NativeExecutionMode,
@@ -270,16 +271,8 @@ export class SlotExtractor {
   }
 
   public extractEntityType(norm: string): string | undefined {
-    if (/\b(?:polylignes?|pline|lwpolyline)\b/.test(norm)) return 'POLYLINE';
-    if (/\b(?:lignes?|line)\b/.test(norm)) return 'LINE';
-    if (/\b(?:cercles?|circle)\b/.test(norm)) return 'CIRCLE';
-    if (/\b(?:arcs?)\b/.test(norm)) return 'ARC';
-    if (/\b(?:textes?|mtext|dbtext)\b/.test(norm)) return 'TEXT';
-    if (/\b(?:hachures?|hatch)\b/.test(norm)) return 'HATCH';
-    if (/\b(?:cotations?|dimensions?|dim)\b/.test(norm)) return 'DIMENSION';
-    if (/\b(?:mleaders?|reperes?)\b/.test(norm)) return 'MLEADER';
-    if (/\b(?:blocs?|blocks?)\b/.test(norm)) return 'BLOCK';
-    return undefined;
+    const detected = detectCadEntityType(norm);
+    return detected ? detected.value : undefined;
   }
 
   public extractSelectSource(
@@ -654,18 +647,32 @@ export class SlotExtractor {
       | 'handle'
       | 'entity';
 
+    const detectedEntity = slots.entityTypeParam;
     let searchTarget: TargetKind = 'all';
     if (mentionsBlock) searchTarget = 'block';
     else if (mentionsDimension) searchTarget = 'dimension';
-    else if (mentionsMleader) searchTarget = 'mleader';
+    else if (mentionsMleader && detectedEntity !== 'LEADER') searchTarget = 'mleader';
     else if (mentionsHatch) searchTarget = 'hatch';
-    else if (mentionsText) searchTarget = 'text';
+    else if (mentionsText && detectedEntity !== 'MTEXT') searchTarget = 'text';
     else if (mentionsHandle) searchTarget = 'handle';
-    else if (mentionsPolyline) searchTarget = 'polyline';
+    else if (detectedEntity && detectedEntity !== 'ALL') {
+      const entityToTarget: Partial<Record<string, TargetKind>> = {
+        BLOCK: 'block',
+        TEXT: 'text',
+        MTEXT: 'text',
+        DIMENSION: 'dimension',
+        MLEADER: 'mleader',
+        HATCH: 'hatch',
+        POLYLINE: 'polyline',
+        LINE: 'line',
+        CIRCLE: 'circle',
+        ARC: 'arc',
+      };
+      searchTarget = entityToTarget[detectedEntity] || 'entity';
+    } else if (mentionsPolyline) searchTarget = 'polyline';
     else if (mentionsLine) searchTarget = 'line';
     else if (mentionsCircle) searchTarget = 'circle';
     else if (mentionsArc) searchTarget = 'arc';
-    else if (slots.entityTypeParam && slots.entityTypeParam !== 'ALL') searchTarget = 'entity';
     else if (mentionsLayer) searchTarget = 'layer';
 
     const extractAfterKeyword = (re: RegExp): string => {
@@ -748,7 +755,10 @@ export class SlotExtractor {
       circle: 'CIRCLE',
       arc: 'ARC',
     };
-    const entityType = targetEntityTypeMap[searchTarget] || slots.entityTypeParam || 'ALL';
+    const entityType =
+      searchTarget === 'text' && slots.entityTypeParam === 'MTEXT'
+        ? 'MTEXT'
+        : targetEntityTypeMap[searchTarget] || slots.entityTypeParam || 'ALL';
 
     const layer =
       searchTarget === 'layer' ? '' : (slots.sourceLayerTarget || slots.layerTarget || '').trim();

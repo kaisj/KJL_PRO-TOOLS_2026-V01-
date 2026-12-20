@@ -1,3 +1,4 @@
+import { VALID_CAD_ENTITY_VALUES } from '../cadEntities';
 import { autoLayoutWorkflow, createWorkflowNode, getCatalogItem } from '../workflowTemplates';
 import type {
   WorkflowDefinition,
@@ -9,18 +10,7 @@ import type { DistilledWorkflowStep } from './promptMappingTypes';
 import { TextNormalizer } from './TextNormalizer';
 import type { IntentMatch, WorkflowPromptChip } from './types';
 
-const VALID_ENTITY_TYPES = new Set([
-  'ALL',
-  'BLOCK',
-  'POLYLINE',
-  'LINE',
-  'CIRCLE',
-  'ARC',
-  'TEXT',
-  'HATCH',
-  'DIMENSION',
-  'MLEADER',
-]);
+const VALID_ENTITY_TYPES = VALID_CAD_ENTITY_VALUES;
 
 const DESTRUCTIVE_NODE_TYPES = new Set<WorkflowNodeType>([
   'action_drawing_cleanup',

@@ -1,4 +1,5 @@
 import { formatCadColorLabel } from '../../../../utils/blockHighlightColors';
+import { entityTypeToDxf, entityTypeToQSelectName } from '../cadEntities';
 import type { NativeStepFeedback, WorkflowNode } from '../workflowTypes';
 
 export type NativeSearchTool = 'qselect' | 'find' | 'layer' | 'color' | 'lisp' | 'highlight' | 'zoom' | 'regen';
@@ -70,19 +71,8 @@ function buildWildcardFilter(query: string, matchMode: string): string {
 
 function resolveDxfEntityType(searchTarget: string, entityType?: string): string {
   const t = String(searchTarget || 'block').toLowerCase();
-  if (t === 'entity' && entityType && entityType !== 'ALL') {
-    const map: Record<string, string> = {
-      BLOCK: 'INSERT',
-      POLYLINE: 'LWPOLYLINE,POLYLINE',
-      LINE: 'LINE',
-      CIRCLE: 'CIRCLE',
-      ARC: 'ARC',
-      TEXT: 'TEXT,MTEXT',
-      HATCH: 'HATCH',
-      DIMENSION: 'DIMENSION',
-      MLEADER: 'MULTILEADER',
-    };
-    return map[entityType.toUpperCase()] || '*';
+  if ((t === 'entity' || t === 'text') && entityType && entityType !== 'ALL') {
+    return entityTypeToDxf(entityType);
   }
   return TARGET_TO_DXF_TYPE[t] || '*';
 }
@@ -157,7 +147,10 @@ export function compileSearchNodeToNativeChain(
   const executionMode = (String(cfg.nativeExecutionMode || 'hybrid') as NativeExecutionMode);
   const pattern = buildWildcardFilter(query, matchMode);
   const ssgetFilter = buildSsgetFilterExpression(cfg);
-  const qselectType = TARGET_TO_QSELECT_NAME[searchTarget] || 'Multiple';
+  const qselectType =
+    searchTarget === 'entity' && cfg.entityType && cfg.entityType !== 'ALL'
+      ? entityTypeToQSelectName(String(cfg.entityType))
+      : TARGET_TO_QSELECT_NAME[searchTarget] || 'Multiple';
 
   const steps: CadNativeActionStep[] = [];
   const lispLines: string[] = [

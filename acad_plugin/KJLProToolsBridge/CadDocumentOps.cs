@@ -4888,7 +4888,7 @@ public sealed class CadDocumentOps
                     foreach (ObjectId vId in pl3)
                     {
                         if (tr.GetObject(vId, OpenMode.ForRead) is not PolylineVertex3d v) continue;
-                        if (pl3.PolyType != Poly3dType.SimplePoly && v.VertexType == Poly3dType.ControlVertex)
+                        if (pl3.PolyType != Poly3dType.SimplePoly && v.VertexType == Vertex3dType.ControlVertex)
                             continue;
                         idx++;
                         rows.Add(new

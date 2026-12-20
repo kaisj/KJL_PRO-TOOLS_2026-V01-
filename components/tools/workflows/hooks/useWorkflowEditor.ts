@@ -247,10 +247,20 @@ export function useWorkflowEditor({
   }, [isActive, undo, redo, selectAllNodes, duplicateNodes]);
 
   const addPaletteNode = useCallback(
-    (type: WorkflowNodeType) => {
+    (
+      type: WorkflowNodeType,
+      options?: { configPatch?: Record<string, any>; label?: string }
+    ) => {
       const prev = workflowRef.current;
       const offset = (prev.nodes.length % 5) * 40;
-      const newNode = createWorkflowNode(type, 160 + offset, 140 + offset);
+      const baseNode = createWorkflowNode(type, 160 + offset, 140 + offset);
+      const newNode: WorkflowNode = {
+        ...baseNode,
+        ...(options?.label ? { label: options.label } : {}),
+        config: options?.configPatch
+          ? { ...(baseNode.config || {}), ...options.configPatch }
+          : baseNode.config,
+      };
       commitChange(`Ajouter « ${newNode.label} »`, (curr) => ({
         ...curr,
         nodes: [...curr.nodes, newNode],
@@ -259,7 +269,7 @@ export function useWorkflowEditor({
       setSelectedNodeId(newNode.id);
       setSelectedEdgeId(null);
     },
-    [commitChange]
+    [commitChange, setSelectedNodeId]
   );
 
   const quickAddAfterNode = useCallback(

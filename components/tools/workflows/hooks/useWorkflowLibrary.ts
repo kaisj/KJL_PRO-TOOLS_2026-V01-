@@ -58,6 +58,11 @@ export function useWorkflowLibrary({
     if (isActive) hydrateContext();
   }, [isActive, hydrateContext]);
 
+  const isOfflineBridgeError = (err: unknown): boolean => {
+    const msg = err instanceof Error ? err.message : String(err);
+    return /HTTP\s*503|injoignable|introuvable|d[eé]connect[eé]/i.test(msg);
+  };
+
   const refreshLayersFromCad = useCallback(async () => {
     setIsRefreshingContext(true);
     try {
@@ -66,10 +71,22 @@ export function useWorkflowLibrary({
       if (res.linetypes) setLinetypes(res.linetypes);
       addToast(`${res.layers.length} calque(s) actualisé(s).`, 'success');
     } catch (err: unknown) {
-      addToast(
-        `Actualisation impossible : ${err instanceof Error ? err.message : String(err)}`,
-        'error'
-      );
+      if (isOfflineBridgeError(err)) {
+        const ctx = cadContextService.hydrateFromCache(activeFile);
+        setDrawingLayers(ctx.layers);
+        setLinetypes(ctx.linetypes);
+        addToast(
+          ctx.layers.length > 0
+            ? `AutoCAD hors ligne — ${ctx.layers.length} calque(s) chargé(s) depuis le cache.`
+            : 'AutoCAD hors ligne — aucun calque en cache pour ce dessin.',
+          'info'
+        );
+      } else {
+        addToast(
+          `Actualisation impossible : ${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        );
+      }
     } finally {
       setIsRefreshingContext(false);
     }
@@ -82,10 +99,21 @@ export function useWorkflowLibrary({
       setDrawingBlocks(blocks);
       addToast(`${blocks.length} bloc(s) scanné(s).`, 'success');
     } catch (err: unknown) {
-      addToast(
-        `Scan blocs impossible : ${err instanceof Error ? err.message : String(err)}`,
-        'error'
-      );
+      if (isOfflineBridgeError(err)) {
+        const ctx = cadContextService.hydrateFromCache(activeFile);
+        setDrawingBlocks(ctx.blocks);
+        addToast(
+          ctx.blocks.length > 0
+            ? `AutoCAD hors ligne — ${ctx.blocks.length} bloc(s) chargé(s) depuis le cache.`
+            : 'AutoCAD hors ligne — aucun bloc en cache pour ce dessin.',
+          'info'
+        );
+      } else {
+        addToast(
+          `Scan blocs impossible : ${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        );
+      }
     } finally {
       setIsRefreshingContext(false);
     }

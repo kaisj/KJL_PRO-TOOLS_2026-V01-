@@ -1,4 +1,6 @@
 import React from 'react';
+import { Shapes } from 'lucide-react';
+import { CAD_ENTITY_CATEGORIES } from '../cadEntities';
 import {
   INSPECTOR_INPUT_CLASS,
   type InspectorSectionProps,
@@ -9,6 +11,7 @@ export const LogicAndOutputInspector: React.FC<InspectorSectionProps> = ({
   cfg,
   setCfg,
   onUpdateConfig,
+  onOpenDxfExplorer,
 }) => {
   switch (node.type) {
     case 'logic_filter':
@@ -35,6 +38,36 @@ export const LogicAndOutputInspector: React.FC<InspectorSectionProps> = ({
               placeholder="Ex: *ssl_*, *elec* ou VRD_*"
               className={`${INSPECTOR_INPUT_CLASS} font-mono`}
             />
+          </div>
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label className="text-[11px] text-slate-500">Type d’entité DXF</label>
+              {onOpenDxfExplorer && (
+                <button
+                  type="button"
+                  onClick={() => onOpenDxfExplorer(String(cfg.entityType || 'ALL'))}
+                  className="inline-flex items-center gap-1 text-[10.5px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline whitespace-nowrap"
+                >
+                  <Shapes size={11} />
+                  Explorer DXF
+                </button>
+              )}
+            </div>
+            <select
+              value={String(cfg.entityType || 'ALL')}
+              onChange={(e) => setCfg('entityType', e.target.value)}
+              className={INSPECTOR_INPUT_CLASS}
+            >
+              {CAD_ENTITY_CATEGORIES.map((grp) => (
+                <optgroup key={grp.category} label={grp.category}>
+                  {grp.items.map((t) => (
+                    <option key={t.value} value={t.value}>
+                      {t.label}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
           </div>
           <div>
             <label className="block text-[11px] text-slate-500 mb-1">

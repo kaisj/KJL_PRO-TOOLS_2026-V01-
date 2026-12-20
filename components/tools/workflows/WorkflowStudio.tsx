@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { PauseCircle } from 'lucide-react';
+import { PauseCircle, WifiOff, X } from 'lucide-react';
 import { useToast } from '../../ToastContext';
 import WorkflowGraphCanvas from './WorkflowGraphCanvas';
 import { WorkflowHotspotsOverlay, WorkflowSpotlightTour } from './WorkflowHelpSystem';
@@ -13,6 +13,10 @@ import { downloadJsonBlob, useWorkflowLibrary } from './hooks/useWorkflowLibrary
 import { promptMappingRepository } from './prompt/PromptMappingRepository';
 import { workflowRepository } from './repositories/WorkflowRepository';
 import { WorkflowCommandPalette } from './ui/WorkflowCommandPalette';
+import {
+  WorkflowDxfExplorerModal,
+  type DxfExplorerApplyPayload,
+} from './ui/WorkflowDxfExplorerModal';
 import { WorkflowLogsDrawer } from './ui/WorkflowLogsDrawer';
 import { WorkflowNodePalette } from './ui/WorkflowNodePalette';
 import { WorkflowPromptBar } from './ui/WorkflowPromptBar';
@@ -46,7 +50,15 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [healthOpen, setHealthOpen] = useState(false);
   const [variablesOpen, setVariablesOpen] = useState(false);
+  const [dxfExplorerOpen, setDxfExplorerOpen] = useState(false);
+  const [dxfExplorerInitialEntity, setDxfExplorerInitialEntity] = useState<string | undefined>(undefined);
+  const [offlineBannerDismissed, setOfflineBannerDismissed] = useState(false);
   const toggleFullscreen = useCallback(() => setIsFullscreen((prev) => !prev), []);
+
+  const openDxfExplorer = useCallback((initialEntity?: string) => {
+    setDxfExplorerInitialEntity(initialEntity);
+    setDxfExplorerOpen(true);
+  }, []);
 
   const editor = useWorkflowEditor({
     initialWorkflow: WORKFLOW_TEMPLATES[0],
@@ -198,6 +210,94 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
     });
   }, [promptOrchestrator]);
 
+  const handleApplyDxfToActiveNode = useCallback(
+    (payload: DxfExplorerApplyPayload) => {
+      const target = editor.selectedNode;
+      if (!target) return;
+      if (target.type === 'source_query_entities') {
+        editor.updateConfig(target.id, {
+          entityType: payload.entityType,
+          ...(payload.layer ? { layer: payload.layer } : {}),
+          ...(payload.entityType === 'BLOCK' ? { blockName: payload.pattern } : {}),
+          maxResults: payload.maxResults,
+        });
+      } else if (target.type === 'source_search_cad') {
+        editor.updateConfig(target.id, {
+          searchTarget: payload.searchTarget,
+          entityType: payload.entityType,
+          query: payload.pattern,
+          ...(payload.layer ? { layer: payload.layer } : {}),
+          ...(payload.nativeColor ? { nativeColor: payload.nativeColor } : {}),
+          maxResults: payload.maxResults,
+        });
+      } else if (target.type === 'source_select_cad') {
+        const currentFilters = target.config?.filters || {};
+        editor.updateConfig(target.id, {
+          filters: {
+            ...currentFilters,
+            entityTypes: payload.entityType === 'ALL' ? ['ALL'] : [payload.entityType],
+            ...(payload.layer ? { layers: [payload.layer] } : {}),
+            maxResults: payload.maxResults,
+          },
+        });
+      } else if (target.type === 'logic_filter') {
+        editor.updateConfig(target.id, {
+          entityType: payload.entityType,
+          ...(payload.layer ? { layerPattern: payload.layer } : {}),
+          ...(payload.entityType === 'BLOCK' && payload.pattern
+            ? { blockPattern: payload.pattern }
+            : {}),
+        });
+      }
+      addToast(`Configuration DXF « ${payload.label} » appliquée à « ${target.label} ».`, 'success');
+    },
+    [editor.selectedNode, editor.updateConfig, addToast]
+  );
+
+  const handleCreateNodeFromDxf = useCallback(
+    (
+      type: 'source_query_entities' | 'source_search_cad',
+      payload: DxfExplorerApplyPayload
+    ) => {
+      if (type === 'source_query_entities') {
+        editor.addPaletteNode(type, {
+          label: `Lire : ${payload.label}`,
+          configPatch: {
+            entityType: payload.entityType,
+            layer: payload.layer,
+            blockName: payload.entityType === 'BLOCK' ? payload.pattern : '',
+            maxResults: payload.maxResults,
+          },
+        });
+      } else {
+        editor.addPaletteNode(type, {
+          label: `Chercher : ${payload.label}`,
+          configPatch: {
+            searchTarget: payload.searchTarget,
+            entityType: payload.entityType,
+            query: payload.pattern,
+            layer: payload.layer,
+            nativeColor: payload.nativeColor,
+            maxResults: payload.maxResults,
+          },
+        });
+      }
+      addToast(`Nœud créé pour « ${payload.label} ».`, 'success');
+    },
+    [editor.addPaletteNode, addToast]
+  );
+
+  const handleTestDxfPrompt = useCallback(
+    (prompt: string) => {
+      if (promptOrchestrator.promptBarCollapsed) {
+        promptOrchestrator.toggleCollapsed();
+      }
+      promptOrchestrator.setPromptText(prompt);
+      addToast('Exemple chargé dans la barre NLP.', 'info');
+    },
+    [promptOrchestrator, addToast]
+  );
+
   // Global Workflows Studio shortcuts: Ctrl+K (Command Palette), Ctrl+L (Auto-Layout)
   useEffect(() => {
     if (!isActive) return;
@@ -244,6 +344,11 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
         setVariablesOpen(false);
         return;
       }
+      if (dxfExplorerOpen) {
+        ev.preventDefault();
+        setDxfExplorerOpen(false);
+        return;
+      }
       if (healthOpen) {
         ev.preventDefault();
         setHealthOpen(false);
@@ -255,7 +360,7 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isFullscreen, isActive, commandPaletteOpen, variablesOpen, healthOpen, inspectHelpActive, tourActive, library.saveAsModal, editor.selectedNodeIds.length]);
+  }, [isFullscreen, isActive, commandPaletteOpen, variablesOpen, dxfExplorerOpen, healthOpen, inspectHelpActive, tourActive, library.saveAsModal, editor.selectedNodeIds.length]);
 
   return (
     <div
@@ -315,9 +420,40 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
         onExportLisp={handleExportLisp}
         variableCount={editor.workflow.variables?.length || 0}
         onOpenVariables={() => setVariablesOpen(true)}
+        onOpenDxfExplorer={() => openDxfExplorer()}
         simStepDelayMs={execution.simStepDelayMs}
         onChangeSimStepDelayMs={execution.setSimStepDelayMs}
       />
+
+      {!isConnected && !offlineBannerDismissed && (
+        <div className="shrink-0 bg-slate-100 dark:bg-slate-900/90 border-b border-slate-200 dark:border-slate-800 px-4 py-1.5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0 text-[11px] text-slate-600 dark:text-slate-300">
+            <WifiOff size={13} className="text-amber-500 shrink-0" />
+            <span className="truncate">
+              AutoCAD hors ligne — les données en cache sont utilisées. Exécution sûre disponible en mode Simulation.
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {!execution.dryRun && (
+              <button
+                type="button"
+                onClick={() => execution.setDryRun(true)}
+                className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/50 text-[10.5px] font-medium text-amber-700 dark:text-amber-300 hover:bg-amber-500/25 transition-colors whitespace-nowrap"
+              >
+                Passer en Simulation
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setOfflineBannerDismissed(true)}
+              aria-label="Masquer le bandeau hors ligne"
+              className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        </div>
+      )}
 
       {execution.pendingBreakpoint && (
         <WorkflowStepDebuggerBar
@@ -440,6 +576,7 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
             isRefreshingContext={library.isRefreshingContext}
             onRefreshContext={() => void library.refreshLayersFromCad()}
             onAddNode={editor.addPaletteNode}
+            onOpenDxfExplorer={() => openDxfExplorer()}
           />
         )}
 
@@ -515,6 +652,7 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
             onQuickChainNext={editor.quickChainFromInspector}
             hasBreakpoint={execution.breakpoints.includes(editor.selectedNode.id)}
             onToggleBreakpoint={execution.toggleBreakpoint}
+            onOpenDxfExplorer={openDxfExplorer}
             onClose={() => editor.setSelectedNodeId(null)}
           />
         )}
@@ -567,6 +705,7 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
         onAddNode={editor.addPaletteNode}
         onLoadWorkflow={handleLoadWorkflow}
         onFocusPrompt={handleFocusPrompt}
+        onOpenDxfExplorer={() => openDxfExplorer()}
       />
 
       <WorkflowVariablesPanel
@@ -574,6 +713,21 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
         workflow={editor.workflow}
         onChangeVariables={editor.updateVariables}
         onClose={() => setVariablesOpen(false)}
+      />
+
+      <WorkflowDxfExplorerModal
+        open={dxfExplorerOpen}
+        initialEntity={dxfExplorerInitialEntity}
+        activeNode={editor.selectedNodeIds.length === 1 ? editor.selectedNode : null}
+        drawingLayers={library.drawingLayers}
+        drawingBlocks={library.drawingBlocks}
+        isRefreshingContext={library.isRefreshingContext}
+        onRefreshLayers={() => void library.refreshLayersFromCad()}
+        onRefreshBlocks={() => void library.refreshBlocksFromCad()}
+        onApplyToActiveNode={handleApplyDxfToActiveNode}
+        onCreateNode={handleCreateNodeFromDxf}
+        onTestPrompt={handleTestDxfPrompt}
+        onClose={() => setDxfExplorerOpen(false)}
       />
     </div>
   );

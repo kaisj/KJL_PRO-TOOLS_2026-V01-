@@ -23,6 +23,7 @@ import {
   Redo2,
   Save,
   Search,
+  Shapes,
   Square,
   Star,
   Trash2,
@@ -30,6 +31,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { WorkflowHelpButton } from '../WorkflowHelpSystem';
+import { CAD_ENTITY_CATALOG } from '../cadEntities';
 import type { WorkflowHealthReport } from '../editor/WorkflowHealthAnalyzer';
 import { WORKFLOW_TEMPLATES } from '../workflowTemplates';
 import type { WorkflowDefinition } from '../workflowTypes';
@@ -76,6 +78,7 @@ interface WorkflowToolbarProps {
   onExportLisp?: () => void;
   variableCount?: number;
   onOpenVariables?: () => void;
+  onOpenDxfExplorer?: () => void;
   simStepDelayMs?: number;
   onChangeSimStepDelayMs?: (ms: number) => void;
 }
@@ -122,6 +125,7 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
   onExportLisp,
   variableCount = 0,
   onOpenVariables,
+  onOpenDxfExplorer,
   simStepDelayMs = 0,
   onChangeSimStepDelayMs,
 }) => {
@@ -588,6 +592,20 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
           >
             <Braces size={12} />
             <span className="tabular-nums">{variableCount}</span>
+          </button>
+        )}
+
+        {/* DXF Entity Library Explorer Trigger */}
+        {onOpenDxfExplorer && (
+          <button
+            type="button"
+            onClick={onOpenDxfExplorer}
+            title="Explorer la bibliothèque complète d’entités DXF"
+            className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 hover:border-emerald-500 text-slate-600 dark:text-slate-300 flex items-center gap-1 text-[11px] font-medium whitespace-nowrap transition-colors"
+          >
+            <Shapes size={12} className="text-emerald-600 dark:text-emerald-400" />
+            <span className="hidden lg:inline">DXF</span>
+            <span className="font-mono tabular-nums text-slate-400">{CAD_ENTITY_CATALOG.length}</span>
           </button>
         )}
 

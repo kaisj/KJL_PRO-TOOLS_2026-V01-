@@ -1,5 +1,6 @@
 import type { SelectableBlockItem } from '../../BlockNameSelector';
 import type { SelectableLayerItem } from '../../LayerComboSelector';
+import { CAD_ENTITY_CATALOG } from '../cadEntities';
 import type { WorkflowNode } from '../workflowTypes';
 
 export interface InspectorSectionProps {
@@ -13,6 +14,7 @@ export interface InspectorSectionProps {
   isRefreshingContext: boolean;
   onRefreshLayers: () => void;
   onRefreshBlocks: () => void;
+  onOpenDxfExplorer?: (initialEntity?: string) => void;
 }
 
 export const INSPECTOR_INPUT_CLASS =
@@ -33,18 +35,8 @@ export const VALID_AUTOCAD_LINEWEIGHTS: Array<{ value: string; label: string }> 
   { value: 'LineWeight100', label: '1.00 mm' },
 ];
 
-export const ENTITY_TYPE_FILTERS: Array<{ value: string; label: string }> = [
-  { value: 'ALL', label: 'Tous les objets' },
-  { value: 'POLYLINE', label: 'Polylignes' },
-  { value: 'LINE', label: 'Lignes' },
-  { value: 'CIRCLE', label: 'Cercles' },
-  { value: 'ARC', label: 'Arcs' },
-  { value: 'BLOCK', label: 'Blocs' },
-  { value: 'TEXT', label: 'Textes / MText' },
-  { value: 'HATCH', label: 'Hachures' },
-  { value: 'DIMENSION', label: 'Cotations' },
-  { value: 'MLEADER', label: 'Repères (MLeader)' },
-];
+export const ENTITY_TYPE_FILTERS: Array<{ value: string; label: string }> =
+  CAD_ENTITY_CATALOG.map((e) => ({ value: e.value, label: e.label }));
 
 const OS_SHELL_KEYWORDS = new Set([
   'DEL',

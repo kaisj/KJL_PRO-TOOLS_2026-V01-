@@ -13,6 +13,7 @@ import {
   RotateCcw,
   Save,
   Search,
+  Shapes,
   Sparkles,
   Square,
   Terminal,
@@ -58,6 +59,7 @@ interface WorkflowCommandPaletteProps {
   onAddNode: (type: WorkflowNodeType) => void;
   onLoadWorkflow: (def: WorkflowDefinition) => void;
   onFocusPrompt: () => void;
+  onOpenDxfExplorer?: () => void;
 }
 
 export const WorkflowCommandPalette: React.FC<WorkflowCommandPaletteProps> = ({
@@ -86,6 +88,7 @@ export const WorkflowCommandPalette: React.FC<WorkflowCommandPaletteProps> = ({
   onAddNode,
   onLoadWorkflow,
   onFocusPrompt,
+  onOpenDxfExplorer,
 }) => {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -135,6 +138,18 @@ export const WorkflowCommandPalette: React.FC<WorkflowCommandPaletteProps> = ({
         icon: <Sparkles size={14} className="text-emerald-500" />,
         run: onFocusPrompt,
       },
+      ...(onOpenDxfExplorer
+        ? [
+            {
+              id: 'open_dxf_explorer',
+              group: 'Navigation',
+              label: 'Explorer la bibliothèque d’entités DXF',
+              hint: '26 familles géométriques, codes DXF, LISP & config',
+              icon: <Shapes size={14} className="text-emerald-500" />,
+              run: onOpenDxfExplorer,
+            },
+          ]
+        : []),
       {
         id: 'auto_layout',
         group: 'Édition du graphe',
@@ -272,6 +287,7 @@ export const WorkflowCommandPalette: React.FC<WorkflowCommandPaletteProps> = ({
     onExportJson,
     onAddNode,
     onLoadWorkflow,
+    onOpenDxfExplorer,
   ]);
 
   const filtered = useMemo(() => {

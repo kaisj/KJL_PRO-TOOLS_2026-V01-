@@ -1,13 +1,13 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Copy, Terminal } from 'lucide-react';
+import { Check, Copy, Shapes, Terminal } from 'lucide-react';
 import BlockNameSelector from '../../BlockNameSelector';
 import LayerComboSelector from '../../LayerComboSelector';
+import { CAD_ENTITY_CATEGORIES } from '../cadEntities';
 import {
   compileSearchNodeToNativeChain,
   type NativeSearchTool,
 } from '../prompt/CadNativeChainCompiler';
 import {
-  ENTITY_TYPE_FILTERS,
   INSPECTOR_INPUT_CLASS,
   type InspectorSectionProps,
 } from './InspectorShared';
@@ -21,6 +21,7 @@ export const SourceNodeInspector: React.FC<InspectorSectionProps> = ({
   isRefreshingContext,
   onRefreshLayers,
   onRefreshBlocks,
+  onOpenDxfExplorer,
 }) => {
   switch (node.type) {
     case 'source_query_entities':
@@ -45,16 +46,32 @@ export const SourceNodeInspector: React.FC<InspectorSectionProps> = ({
             </p>
           </div>
           <div>
-            <label className="block text-[11px] text-slate-500 mb-1">Type d’entité</label>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label className="text-[11px] text-slate-500">Type d’entité</label>
+              {onOpenDxfExplorer && (
+                <button
+                  type="button"
+                  onClick={() => onOpenDxfExplorer(String(cfg.entityType || 'ALL'))}
+                  className="inline-flex items-center gap-1 text-[10.5px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline whitespace-nowrap"
+                >
+                  <Shapes size={11} />
+                  Explorer DXF
+                </button>
+              )}
+            </div>
             <select
               value={String(cfg.entityType || 'ALL')}
               onChange={(e) => setCfg('entityType', e.target.value)}
               className={INSPECTOR_INPUT_CLASS}
             >
-              {ENTITY_TYPE_FILTERS.map((t) => (
-                <option key={t.value} value={t.value}>
-                  {t.label}
-                </option>
+              {CAD_ENTITY_CATEGORIES.map((grp) => (
+                <optgroup key={grp.category} label={grp.category}>
+                  {grp.items.map((t) => (
+                    <option key={t.value} value={t.value}>
+                      {t.label}
+                    </option>
+                  ))}
+                </optgroup>
               ))}
             </select>
           </div>
@@ -280,16 +297,32 @@ export const SourceNodeInspector: React.FC<InspectorSectionProps> = ({
 
           {showEntityTypeSelect && (
             <div>
-              <label className="block text-[11px] text-slate-500 mb-1">Type d’entité</label>
+              <div className="flex items-center justify-between gap-2 mb-1">
+                <label className="text-[11px] text-slate-500">Type d’entité</label>
+                {onOpenDxfExplorer && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenDxfExplorer(String(cfg.entityType || 'ALL'))}
+                    className="inline-flex items-center gap-1 text-[10.5px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline whitespace-nowrap"
+                  >
+                    <Shapes size={11} />
+                    Explorer DXF
+                  </button>
+                )}
+              </div>
               <select
                 value={String(cfg.entityType || 'ALL')}
                 onChange={(e) => setCfg('entityType', e.target.value)}
                 className={INSPECTOR_INPUT_CLASS}
               >
-                {ENTITY_TYPE_FILTERS.map((t) => (
-                  <option key={t.value} value={t.value}>
-                    {t.label}
-                  </option>
+                {CAD_ENTITY_CATEGORIES.map((grp) => (
+                  <optgroup key={grp.category} label={grp.category}>
+                    {grp.items.map((t) => (
+                      <option key={t.value} value={t.value}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </optgroup>
                 ))}
               </select>
             </div>

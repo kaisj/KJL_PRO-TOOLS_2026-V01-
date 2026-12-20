@@ -47,6 +47,15 @@ import {
   type CanvasContextMenuState,
 } from './ui/WorkflowContextMenu';
 import { WorkflowSelectionBar } from './ui/WorkflowSelectionBar';
+import { WorkflowThemePopover } from './ui/WorkflowThemePopover';
+import {
+  buildCanvasBackgroundStyle,
+  loadCanvasThemePrefs,
+  resolveCanvasAccent,
+  resolveCanvasPalette,
+  saveCanvasThemePrefs,
+  type WorkflowCanvasThemePrefs,
+} from './ui/workflowCanvasThemes';
 import {
   getCatalogItem,
   WORKFLOW_NODE_CATALOG,
@@ -492,6 +501,44 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
       return true;
     }
   });
+  const [themePopoverOpen, setThemePopoverOpen] = useState(false);
+  const [themePrefs, setThemePrefs] = useState<WorkflowCanvasThemePrefs>(loadCanvasThemePrefs);
+  const [appIsDark, setAppIsDark] = useState<boolean>(() => {
+    try {
+      return document.documentElement.classList.contains('dark');
+    } catch {
+      return false;
+    }
+  });
+  const spotlightRef = useRef<HTMLDivElement>(null);
+  const crosshairXRef = useRef<HTMLDivElement>(null);
+  const crosshairYRef = useRef<HTMLDivElement>(null);
+  const [pointerInside, setPointerInside] = useState(false);
+
+  useEffect(() => {
+    if (typeof MutationObserver === 'undefined') return;
+    const html = document.documentElement;
+    const syncDark = () => setAppIsDark(html.classList.contains('dark'));
+    syncDark();
+    const obs = new MutationObserver(syncDark);
+    obs.observe(html, { attributes: true, attributeFilter: ['class'] });
+    return () => obs.disconnect();
+  }, []);
+
+  const handleThemePrefsChange = useCallback((next: WorkflowCanvasThemePrefs) => {
+    setThemePrefs(next);
+    saveCanvasThemePrefs(next);
+  }, []);
+
+  const canvasPalette = useMemo(
+    () => resolveCanvasPalette(themePrefs.themeId, appIsDark),
+    [themePrefs.themeId, appIsDark]
+  );
+  const canvasAccent = useMemo(
+    () => resolveCanvasAccent(themePrefs.accentId),
+    [themePrefs.accentId]
+  );
+
   const [alignGuides, setAlignGuides] = useState<{ x?: number; y?: number }>({});
   const [marquee, setMarquee] = useState<{
     x1: number;
@@ -997,7 +1044,26 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
     });
   };
 
-  const gridSpacing = Math.max(12, 20 * viewport.zoom);
+  const handleCanvasPointerMove = useCallback(
+    (ev: React.PointerEvent<HTMLDivElement>) => {
+      if (!themePrefs.cursorSpotlight && !themePrefs.crosshairGuides) return;
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const lx = ev.clientX - rect.left;
+      const ly = ev.clientY - rect.top;
+      if (spotlightRef.current && themePrefs.cursorSpotlight) {
+        spotlightRef.current.style.transform = `translate3d(${lx - 210}px, ${ly - 210}px, 0)`;
+      }
+      if (crosshairXRef.current && themePrefs.crosshairGuides) {
+        crosshairXRef.current.style.transform = `translate3d(0, ${ly}px, 0)`;
+      }
+      if (crosshairYRef.current && themePrefs.crosshairGuides) {
+        crosshairYRef.current.style.transform = `translate3d(${lx}px, 0, 0)`;
+      }
+    },
+    [themePrefs.cursorSpotlight, themePrefs.crosshairGuides]
+  );
+
   const allSelectedDisabled =
     effectiveSelectedIds.length > 0 &&
     effectiveSelectedIds.every((id) => nodeMap.get(id)?.disabled);
@@ -1009,32 +1075,98 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
     height: containerSize.height / viewport.zoom,
   };
 
+  const canvasBgStyle = useMemo(
+    () =>
+      buildCanvasBackgroundStyle(
+        themePrefs,
+        canvasPalette,
+        viewport,
+        themePrefs.patternId !== 'blank'
+      ),
+    [themePrefs, canvasPalette, viewport]
+  );
+
   return (
     <div
       ref={containerRef}
       data-wf-help="canvas-graph"
       onWheel={handleWheel}
       onPointerDown={handleCanvasPointerDown}
+      onPointerMove={handleCanvasPointerMove}
+      onPointerEnter={() => setPointerInside(true)}
+      onPointerLeave={() => setPointerInside(false)}
       onContextMenu={(e) => {
         e.preventDefault();
         setQuickAddMenu(null);
         setContextMenu({ x: e.clientX, y: e.clientY, nodeId: null });
       }}
-      className={`relative w-full h-full overflow-hidden select-none bg-slate-50 dark:bg-slate-950 ${
+      className={`relative w-full h-full overflow-hidden select-none transition-colors duration-200 ${
         toolMode === 'select'
           ? 'cursor-crosshair'
           : isPanning
             ? 'cursor-grabbing'
             : 'cursor-grab'
       }`}
-      style={{
-        backgroundImage: snapToGrid
-          ? 'radial-gradient(circle, rgba(148, 163, 184, 0.38) 1px, transparent 1px)'
-          : 'none',
-        backgroundSize: `${gridSpacing}px ${gridSpacing}px`,
-        backgroundPosition: `${viewport.x}px ${viewport.y}px`,
-      }}
+      style={canvasBgStyle}
     >
+      {/* Interactive Cursor Spotlight */}
+      {themePrefs.cursorSpotlight && (
+        <div
+          ref={spotlightRef}
+          aria-hidden="true"
+          className={`pointer-events-none absolute top-0 left-0 w-[420px] h-[420px] rounded-full transition-opacity duration-200 ${
+            pointerInside ? 'opacity-100' : 'opacity-0'
+          }`}
+          style={{
+            background: `radial-gradient(circle, rgba(${canvasAccent.rgb}, ${
+              canvasPalette.isDark ? '0.13' : '0.09'
+            }) 0%, transparent 68%)`,
+            willChange: 'transform',
+          }}
+        />
+      )}
+
+      {/* Optional Vignette Depth */}
+      {themePrefs.vignette && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0"
+          style={{
+            background: `radial-gradient(ellipse at center, transparent 52%, ${canvasPalette.vignetteColor} 100%)`,
+          }}
+        />
+      )}
+
+      {/* Optional CAO Orthogonal Crosshair Guides */}
+      {themePrefs.crosshairGuides && (
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-0 overflow-hidden transition-opacity duration-150 ${
+            pointerInside ? 'opacity-100' : 'opacity-0'
+          }`}
+        >
+          <div
+            ref={crosshairXRef}
+            className="absolute left-0 right-0 top-0 h-px"
+            style={{
+              backgroundColor: `rgba(${canvasAccent.rgb}, ${
+                canvasPalette.isDark ? '0.28' : '0.22'
+              })`,
+              willChange: 'transform',
+            }}
+          />
+          <div
+            ref={crosshairYRef}
+            className="absolute top-0 bottom-0 left-0 w-px"
+            style={{
+              backgroundColor: `rgba(${canvasAccent.rgb}, ${
+                canvasPalette.isDark ? '0.28' : '0.22'
+              })`,
+              willChange: 'transform',
+            }}
+          />
+        </div>
+      )}
       {/* Transformed Stage */}
       <div
         className="absolute inset-0 origin-top-left"
@@ -1058,7 +1190,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
               markerHeight="5.5"
               orient="auto-start-reverse"
             >
-              <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#94a3b8" />
+              <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill={canvasPalette.wireIdle} />
             </marker>
             <marker
               id="kjl-arrow-success"
@@ -1101,7 +1233,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
             const state = edgeStates[edge.id] || 'idle';
             const isSelected = selectedEdgeId === edge.id;
 
-            let strokeColor = '#94a3b8';
+            let strokeColor = canvasPalette.wireIdle;
             let markerUrl = 'url(#kjl-arrow-idle)';
             let strokeWidth = 2;
             let dashArray: string | undefined;
@@ -1258,7 +1390,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
               y1={minimapBounds.minY - 1200}
               x2={alignGuides.x}
               y2={minimapBounds.minY + minimapBounds.height + 1200}
-              stroke="#10b981"
+              stroke={canvasAccent.hex}
               strokeWidth={1.25}
               strokeDasharray="5 5"
               opacity={0.75}
@@ -1270,7 +1402,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
               y1={alignGuides.y}
               x2={minimapBounds.minX + minimapBounds.width + 1200}
               y2={alignGuides.y}
-              stroke="#10b981"
+              stroke={canvasAccent.hex}
               strokeWidth={1.25}
               strokeDasharray="5 5"
               opacity={0.75}
@@ -1284,8 +1416,8 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
               y={Math.min(marquee.y1, marquee.y2)}
               width={Math.abs(marquee.x2 - marquee.x1)}
               height={Math.abs(marquee.y2 - marquee.y1)}
-              fill="rgba(16, 185, 129, 0.12)"
-              stroke="#10b981"
+              fill={`rgba(${canvasAccent.rgb}, 0.12)`}
+              stroke={canvasAccent.hex}
               strokeWidth={1.5}
               strokeDasharray="5 3"
               rx={4}
@@ -1302,8 +1434,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
           const summary = summarizeNodeConfig(node);
           const status = exec?.status || 'idle';
 
-          let borderClass =
-            'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700';
+          let borderClass = canvasPalette.nodeBorderIdleClass;
           if (isSelected) {
             borderClass =
               'border-emerald-500 ring-2 ring-emerald-500/25 shadow-lg';
@@ -1366,7 +1497,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                 width: NODE_WIDTH,
                 minHeight: NODE_HEIGHT,
               }}
-              className={`group absolute rounded-xl bg-white dark:bg-slate-900 border transition-shadow duration-150 shadow-sm ${borderClass} ${
+              className={`group absolute rounded-xl border transition-shadow duration-150 shadow-sm ${canvasPalette.nodeSurfaceClass} ${borderClass} ${
                 node.disabled || status === 'skipped' ? 'opacity-55' : ''
               }`}
             >
@@ -1507,10 +1638,10 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                       )}
                     </div>
                     <div className="min-w-0">
-                      <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                      <p className={`text-xs font-semibold truncate ${canvasPalette.nodeTitleClass}`}>
                         {node.label}
                       </p>
-                      <p className="text-[10px] text-slate-400 dark:text-slate-500 truncate">
+                      <p className={`text-[10px] truncate ${canvasPalette.nodeSubtleClass}`}>
                         {accent.label}
                         {node.disabled ? ' · Désactivé' : ''}
                       </p>
@@ -1549,10 +1680,16 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                 </div>
 
                 {/* Config Summary */}
-                <div className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400 bg-slate-50 dark:bg-slate-950/70 border border-slate-100 dark:border-slate-800/80 rounded-lg px-2 py-1.5">
+                <div
+                  className={`flex items-center gap-1.5 text-[11px] rounded-lg px-2 py-1.5 border ${
+                    canvasPalette.isDark
+                      ? 'text-slate-300 bg-black/25 border-white/10'
+                      : 'text-slate-600 bg-slate-50/90 border-slate-200/70'
+                  }`}
+                >
                   {summary.swatch && (
                     <span
-                      className="w-2.5 h-2.5 rounded-sm border border-slate-300 dark:border-slate-700 shrink-0"
+                      className="w-2.5 h-2.5 rounded-sm border border-slate-400/50 shrink-0"
                       style={{ backgroundColor: summary.swatch }}
                     />
                   )}
@@ -1560,7 +1697,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                 </div>
 
                 {/* Unboxed Execution Telemetry Row */}
-                <div className="flex items-center justify-between gap-2 text-[10.5px] font-mono tabular-nums pt-0.5 border-t border-slate-100 dark:border-slate-800/80">
+                <div className={`flex items-center justify-between gap-2 text-[10.5px] font-mono tabular-nums pt-0.5 border-t ${canvasPalette.nodeDividerClass}`}>
                   <span
                     className={`flex items-center gap-1 truncate ${
                       status === 'success'
@@ -1898,7 +2035,30 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
         >
           <MapIcon size={13} />
         </button>
+        <div className="w-px h-4 bg-slate-200 dark:bg-slate-800 mx-0.5" />
+        <button
+          type="button"
+          data-wf-theme-toggle="true"
+          onClick={() => setThemePopoverOpen((prev) => !prev)}
+          aria-pressed={themePopoverOpen}
+          title="Thèmes et motifs de fond du canevas"
+          className={`px-2 py-1.5 rounded-lg text-[11px] font-medium flex items-center gap-1 whitespace-nowrap transition-colors ${
+            themePopoverOpen
+              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+          }`}
+        >
+          <Palette size={13} />
+          <span className="hidden sm:inline">Thème</span>
+        </button>
       </div>
+
+      <WorkflowThemePopover
+        open={themePopoverOpen}
+        prefs={themePrefs}
+        onChange={handleThemePrefsChange}
+        onClose={() => setThemePopoverOpen(false)}
+      />
 
       {/* Bottom-Right Interactive Mini-Map */}
       {nodes.length > 0 && showMinimap && (
@@ -1911,7 +2071,8 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
             panToMinimapClientPoint(e.clientX, e.clientY);
           }}
           title="Mini-carte — cliquer ou glisser pour naviguer"
-          className="hidden md:block absolute bottom-4 right-4 w-48 h-32 bg-white/95 dark:bg-slate-900/95 backdrop-blur border border-slate-200 dark:border-slate-800 rounded-xl shadow-md overflow-hidden cursor-pointer"
+          style={{ backgroundColor: canvasPalette.bg }}
+          className="hidden md:block absolute bottom-4 right-4 w-48 h-32 backdrop-blur border border-slate-400/30 rounded-xl shadow-md overflow-hidden cursor-pointer opacity-95"
         >
           <svg
             viewBox={`${minimapBounds.minX} ${minimapBounds.minY} ${minimapBounds.width} ${minimapBounds.height}`}
@@ -1928,9 +2089,9 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                   y1={s.y + 50}
                   x2={t.x}
                   y2={t.y + 50}
-                  stroke="#94a3b8"
+                  stroke={canvasPalette.wireIdle}
                   strokeWidth={6}
-                  strokeOpacity={0.45}
+                  strokeOpacity={0.5}
                 />
               );
             })}
@@ -1954,7 +2115,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                   rx={16}
                   fill={fill}
                   fillOpacity={isSel ? 1 : 0.72}
-                  stroke={isSel ? '#10b981' : 'none'}
+                  stroke={isSel ? canvasAccent.hex : 'none'}
                   strokeWidth={isSel ? 22 : 0}
                 />
               );
@@ -1965,8 +2126,8 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
               y={visibleWorldRect.y}
               width={visibleWorldRect.width}
               height={visibleWorldRect.height}
-              fill="rgba(16, 185, 129, 0.08)"
-              stroke="#10b981"
+              fill={`rgba(${canvasAccent.rgb}, 0.10)`}
+              stroke={canvasAccent.hex}
               strokeWidth={Math.max(8, minimapBounds.width * 0.01)}
               strokeOpacity={0.85}
               rx={12}
