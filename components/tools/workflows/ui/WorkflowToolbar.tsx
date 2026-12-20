@@ -3,6 +3,7 @@ import {
   ChevronDown,
   Copy,
   CopyPlus,
+  Database,
   Download,
   FilePlus2,
   FolderOpen,
@@ -56,6 +57,7 @@ interface WorkflowToolbarProps {
   onExportJson: () => void;
   onSetDryRun: (dryRun: boolean) => void;
   onValidateWorkflow: () => void;
+  onOpenDxfExplorer: () => void;
   onRunPipeline: () => void;
   onStopPipeline: () => void;
   onToggleInspectHelp: () => void;
@@ -92,6 +94,7 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
   onExportJson,
   onSetDryRun,
   onValidateWorkflow,
+  onOpenDxfExplorer,
   onRunPipeline,
   onStopPipeline,
   onToggleInspectHelp,
@@ -447,6 +450,16 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
         >
           <ShieldCheck size={14} className="text-sky-500" />
           Vérifier
+        </button>
+        <button
+          type="button"
+          onClick={onOpenDxfExplorer}
+          title="Explorer et configurer la bibliothèque d’entités DXF"
+          data-wf-help="dxf-explorer"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-violet-500 hover:bg-violet-50 dark:border-slate-800 dark:text-slate-200 dark:hover:bg-violet-950/30"
+        >
+          <Database size={14} className="text-violet-500" />
+          DXF
         </button>
 
         {/* Primary Execute / Stop CTA */}

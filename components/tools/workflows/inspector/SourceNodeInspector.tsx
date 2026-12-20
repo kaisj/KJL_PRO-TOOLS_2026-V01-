@@ -189,19 +189,7 @@ const SelectCadInspector: React.FC<SelectCadInspectorProps> = ({
   const layers = Array.isArray(filters.layers) ? filters.layers : [];
   const colors = Array.isArray(filters.colors) ? filters.colors : [];
 
-  const entityTypeOptions = [
-    { value: 'ALL', label: 'Tous les types' },
-    { value: 'BLOCK', label: 'Blocs / Inserts' },
-    { value: 'POLYLINE', label: 'Polylignes' },
-    { value: 'LINE', label: 'Lignes' },
-    { value: 'CIRCLE', label: 'Cercles' },
-    { value: 'ARC', label: 'Arcs' },
-    { value: 'TEXT', label: 'Textes' },
-    { value: 'HATCH', label: 'Hachures' },
-    { value: 'DIMENSION', label: 'Cotes' },
-    { value: 'MLEADER', label: 'M-Leaders' },
-    { value: 'SPLINE', label: 'Splines' },
-  ];
+  const entityTypeOptions = ENTITY_TYPE_FILTERS.filter((option) => option.value !== 'ALL');
 
   const sourceOptions = [
     { value: 'all', label: 'Tout le dessin actif' },

@@ -63,7 +63,15 @@ Le bouton **Fond** dans les contrôles du canevas ouvre un sélecteur d’appare
 - trois motifs de fond : **Points**, **Grille** ou **Uni**
 - préférences mémorisées localement sur l’appareil ; le magnétisme des nœuds reste indépendant du motif choisi
 
-### 7) Correctif UX
+### 7) Bibliothèque d’entités DXF
+Le bouton **DXF** ouvre un explorateur intégré au Workflow Studio :
+- catalogue recherchable des familles de courbes, surfaces/solides, annotations, blocs/attributs et références
+- correspondance entre noms DXF, classes AutoCAD et filtres réellement compris par le bridge
+- propriétés géométriques usuelles documentées et échantillon d’objets (handle, type, calque, couleur, point d’ancrage) inspectable si AutoCAD est connecté
+- configuration directe d’une source : type, pattern de calque, nom de bloc et limite de résultats
+- le type sélectionné met à jour une source existante ou crée un nœud **Lire entités DWG**; les filtres sont également proposés dans l’inspecteur
+
+### 8) Correctif UX
 - Le scroll dans la liste **« Chaîner une étape »** ne zoome plus le canevas quand le pointeur est au-dessus du menu.
 
 ---
@@ -79,6 +87,7 @@ L'espace de travail est organisé en 6 zones :
    - **Sauvegarder / Sauvegarder sous… / Importer / Exporter** (`.kjlflow.json`)
    - Mode **Simulation** / **AutoCAD Réel**
    - **Vérifier** le graphe et les risques avant lancement
+   - **DXF** : explorer, inspecter et configurer les types de géométrie
    - **Simuler / Exécuter / Arrêter**
 
 2. **Commande workflow (Texte → Graphe)** *(nouveau)*

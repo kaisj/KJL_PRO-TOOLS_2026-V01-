@@ -59,6 +59,16 @@ export const HELP_HOTSPOTS: HelpHotspotItem[] = [
     placement: 'bottom',
   },
   {
+    id: 'dxf-explorer',
+    title: 'Bibliothèque d’entités DXF',
+    zone: 'Barre supérieure',
+    summary:
+      'Explore les familles d’entités DXF, leurs classes AutoCAD et propriétés géométriques usuelles. Inspecte un échantillon du DWG connecté puis applique le type comme source ou filtre au workflow.',
+    gesture: 'DXF → sélectionner un type → Inspecter ou Appliquer',
+    cadTip: 'Les polylignes, textes et blocs partagent des filtres de requête génériques; la classe AutoCAD observée reste affichée dans les résultats.',
+    placement: 'bottom',
+  },
+  {
     id: 'preflight',
     title: 'Vérifier avant lancement',
     zone: 'Barre supérieure',

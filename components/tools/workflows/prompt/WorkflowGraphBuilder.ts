@@ -6,20 +6,13 @@ import type {
   WorkflowNodeType,
 } from '../workflowTypes';
 import type { DistilledWorkflowStep } from './promptMappingTypes';
+import { DXF_ENTITY_FILTER_OPTIONS } from '../workflowDxfEntities';
 import { TextNormalizer } from './TextNormalizer';
 import type { IntentMatch, WorkflowPromptChip } from './types';
 
 const VALID_ENTITY_TYPES = new Set([
   'ALL',
-  'BLOCK',
-  'POLYLINE',
-  'LINE',
-  'CIRCLE',
-  'ARC',
-  'TEXT',
-  'HATCH',
-  'DIMENSION',
-  'MLEADER',
+  ...DXF_ENTITY_FILTER_OPTIONS.map((option) => option.value),
 ]);
 
 const DESTRUCTIVE_NODE_TYPES = new Set<WorkflowNodeType>([

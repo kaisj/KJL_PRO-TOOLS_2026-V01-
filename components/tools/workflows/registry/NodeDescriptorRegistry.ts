@@ -1,4 +1,5 @@
 import type { PromptIntentKind } from '../prompt/promptMappingTypes';
+import { DXF_ENTITY_FILTER_OPTIONS } from '../workflowDxfEntities';
 import type {
   WorkflowCatalogItem,
   WorkflowNodeCategory,
@@ -50,7 +51,7 @@ const DEFAULT_DESCRIPTORS: WorkflowNodeDescriptor[] = [
       recommendedNext: ['logic_condition', 'action_batch_modify'],
     },
     aiConfigHint:
-      "lire des entités du DWG. Config: layer (string, accepte * et \"ou\"), entityType ('ALL'|'BLOCK'|'POLYLINE'|'LINE'|'CIRCLE'|'ARC'|'TEXT'|'HATCH'|'DIMENSION'|'MLEADER'), blockName (string, accepte *), maxResults (number, défaut 500)",
+      `lire des entités du DWG. Config: layer (string, accepte * et \"ou\"), entityType ('ALL'|'${DXF_ENTITY_FILTER_OPTIONS.map((option) => option.value).join("'|")}'), blockName (string, accepte *), maxResults (number, défaut 500)`,
     promptIntent: {
       value: 'source_query',
       label: 'Source: Requête entités DWG',

@@ -1,6 +1,7 @@
 import type { SelectableBlockItem } from '../../BlockNameSelector';
 import type { SelectableLayerItem } from '../../LayerComboSelector';
 import type { WorkflowNode } from '../workflowTypes';
+import { DXF_ENTITY_FILTER_OPTIONS } from '../workflowDxfEntities';
 
 export interface InspectorSectionProps {
   node: WorkflowNode;
@@ -35,15 +36,7 @@ export const VALID_AUTOCAD_LINEWEIGHTS: Array<{ value: string; label: string }> 
 
 export const ENTITY_TYPE_FILTERS: Array<{ value: string; label: string }> = [
   { value: 'ALL', label: 'Tous les objets' },
-  { value: 'POLYLINE', label: 'Polylignes' },
-  { value: 'LINE', label: 'Lignes' },
-  { value: 'CIRCLE', label: 'Cercles' },
-  { value: 'ARC', label: 'Arcs' },
-  { value: 'BLOCK', label: 'Blocs' },
-  { value: 'TEXT', label: 'Textes / MText' },
-  { value: 'HATCH', label: 'Hachures' },
-  { value: 'DIMENSION', label: 'Cotations' },
-  { value: 'MLEADER', label: 'Repères (MLeader)' },
+  ...DXF_ENTITY_FILTER_OPTIONS,
 ];
 
 const OS_SHELL_KEYWORDS = new Set([
