@@ -10,6 +10,7 @@ import type {
   WorkflowEdge,
   WorkflowNode,
   WorkflowNodeType,
+  WorkflowVariable,
 } from '../workflowTypes';
 
 export type WorkflowAlignMode = 'left' | 'top' | 'center_y' | 'distribute_x';
@@ -525,6 +526,17 @@ export function useWorkflowEditor({
     setWorkflow((curr) => (curr.id === id ? { ...curr, isPinned: !curr.isPinned } : curr));
   }, []);
 
+  const updateVariables = useCallback(
+    (nextVariables: WorkflowVariable[]) => {
+      commitChange('Modifier les variables globales', (curr) => ({
+        ...curr,
+        variables: nextVariables,
+        updatedAt: new Date().toISOString(),
+      }));
+    },
+    [commitChange]
+  );
+
   const quickChainFromInspector = useCallback(
     (sourceNodeId: string, nextType: WorkflowNodeType) => {
       const src = workflowRef.current.nodes.find((n) => n.id === sourceNodeId);
@@ -578,6 +590,7 @@ export function useWorkflowEditor({
     autoLayout,
     toggleRoutingMode,
     togglePinCurrentIfMatch,
+    updateVariables,
     quickChainFromInspector,
   };
 }

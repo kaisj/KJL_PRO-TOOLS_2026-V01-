@@ -51,12 +51,23 @@ export interface WorkflowEdge {
   targetPort: 'in';
 }
 
+export type WorkflowVariableType = 'string' | 'number' | 'boolean';
+
+export interface WorkflowVariable {
+  id: string;
+  name: string;
+  type: WorkflowVariableType;
+  value: string;
+  description?: string;
+}
+
 export interface WorkflowDefinition {
   id: string;
   name: string;
   description: string;
   category?: string;
   routingMode?: 'bezier' | 'orthogonal';
+  variables?: WorkflowVariable[];
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
   updatedAt: string;

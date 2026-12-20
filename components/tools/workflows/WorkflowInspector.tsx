@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  CircleDot,
+  Database,
   Eye,
   EyeOff,
   HelpCircle,
@@ -22,6 +24,7 @@ import {
 } from './inspector/InspectorShared';
 import { LogicAndOutputInspector } from './inspector/LogicAndOutputInspector';
 import { SourceNodeInspector } from './inspector/SourceNodeInspector';
+import { WorkflowPortDataInspector } from './ui/WorkflowPortDataInspector';
 import { NODE_FLOW_CONTRACTS } from './workflowHelpData';
 import { getCatalogItem } from './workflowTemplates';
 import { NodeExecutionState, WorkflowNode, WorkflowNodeType } from './workflowTypes';
@@ -39,6 +42,8 @@ interface WorkflowInspectorProps {
   onUpdateConfig: (nodeId: string, configPatch: Record<string, any>) => void;
   onDeleteNode: (nodeId: string) => void;
   onQuickChainNext?: (sourceNodeId: string, nextType: WorkflowNodeType) => void;
+  hasBreakpoint?: boolean;
+  onToggleBreakpoint?: (nodeId: string) => void;
   onClose: () => void;
 }
 
@@ -89,9 +94,12 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
   onUpdateConfig,
   onDeleteNode,
   onQuickChainNext,
+  hasBreakpoint = false,
+  onToggleBreakpoint,
   onClose,
 }) => {
   const [showFlowHelp, setShowFlowHelp] = useState(false);
+  const [showDataInspector, setShowDataInspector] = useState(false);
 
   if (!node) return null;
 
@@ -120,6 +128,20 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
           </div>
         </div>
         <div className="flex items-center gap-1">
+          {onToggleBreakpoint && (
+            <button
+              type="button"
+              onClick={() => onToggleBreakpoint(node.id)}
+              title={hasBreakpoint ? 'Retirer le point d’arrêt (F9)' : 'Poser un point d’arrêt (F9)'}
+              className={`p-1.5 rounded-lg transition-colors ${
+                hasBreakpoint
+                  ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                  : 'text-slate-400 hover:text-rose-500 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <CircleDot size={15} />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowFlowHelp((p) => !p)}
@@ -286,11 +308,21 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
               <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300 space-y-1.5">
                 <p>{execState.message || 'Exécuté'}</p>
                 {execState.output && (
-                  <p className="font-mono tabular-nums text-[10.5px] text-slate-400">
-                    Handles: {execState.output.handles.length} · Blocs:{' '}
-                    {execState.output.blockNames.length} · Calques:{' '}
-                    {execState.output.layers.length}
-                  </p>
+                  <div className="space-y-1.5">
+                    <p className="font-mono tabular-nums text-[10.5px] text-slate-400">
+                      Handles: {execState.output.handles.length} · Blocs:{' '}
+                      {execState.output.blockNames.length} · Calques:{' '}
+                      {execState.output.layers.length}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setShowDataInspector(true)}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <Database size={12} />
+                      Inspecter les données (Table / JSON / CSV)
+                    </button>
+                  </div>
                 )}
                 {execState.nativeSteps && execState.nativeSteps.length > 0 && (
                   <div className="pt-2 mt-1 border-t border-slate-200 dark:border-slate-800 space-y-1">
@@ -356,6 +388,13 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
           Supprimer
         </button>
       </div>
+
+      <WorkflowPortDataInspector
+        open={showDataInspector}
+        nodeLabel={node.label}
+        payload={execState?.output || null}
+        onClose={() => setShowDataInspector(false)}
+      />
     </aside>
   );
 };

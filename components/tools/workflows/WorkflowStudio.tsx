@@ -4,17 +4,22 @@ import { useToast } from '../../ToastContext';
 import WorkflowGraphCanvas from './WorkflowGraphCanvas';
 import { WorkflowHotspotsOverlay, WorkflowSpotlightTour } from './WorkflowHelpSystem';
 import WorkflowInspector from './WorkflowInspector';
+import { analyzeWorkflowHealth } from './editor/WorkflowHealthAnalyzer';
+import { exportWorkflowToLisp } from './editor/WorkflowScriptExporter';
 import { useHybridPromptOrchestrator } from './hooks/useHybridPromptOrchestrator';
 import { useWorkflowEditor } from './hooks/useWorkflowEditor';
 import { useWorkflowExecution } from './hooks/useWorkflowExecution';
 import { downloadJsonBlob, useWorkflowLibrary } from './hooks/useWorkflowLibrary';
 import { promptMappingRepository } from './prompt/PromptMappingRepository';
 import { workflowRepository } from './repositories/WorkflowRepository';
+import { WorkflowCommandPalette } from './ui/WorkflowCommandPalette';
 import { WorkflowLogsDrawer } from './ui/WorkflowLogsDrawer';
 import { WorkflowNodePalette } from './ui/WorkflowNodePalette';
 import { WorkflowPromptBar } from './ui/WorkflowPromptBar';
 import { WorkflowSaveAsModal } from './ui/WorkflowSaveAsModal';
+import { WorkflowStepDebuggerBar } from './ui/WorkflowStepDebuggerBar';
 import { WorkflowToolbar } from './ui/WorkflowToolbar';
+import { WorkflowVariablesPanel } from './ui/WorkflowVariablesPanel';
 import { HELP_TOUR_STEPS } from './workflowHelpData';
 import { WORKFLOW_TEMPLATES } from './workflowTemplates';
 import type { WorkflowDefinition } from './workflowTypes';
@@ -38,6 +43,9 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
   const [tourActive, setTourActive] = useState(false);
   const [tourStep, setTourStep] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [healthOpen, setHealthOpen] = useState(false);
+  const [variablesOpen, setVariablesOpen] = useState(false);
   const toggleFullscreen = useCallback(() => setIsFullscreen((prev) => !prev), []);
 
   const editor = useWorkflowEditor({
@@ -72,8 +80,9 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
     (def: WorkflowDefinition) => {
       editor.replaceWorkflowResetHistory(def);
       execution.resetExecutionState();
+      execution.clearBreakpoints();
     },
-    [editor.replaceWorkflowResetHistory, execution.resetExecutionState]
+    [editor.replaceWorkflowResetHistory, execution.resetExecutionState, execution.clearBreakpoints]
   );
 
   const handleInsertSnippet = useCallback(
@@ -157,6 +166,66 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
     [editor.selectedNodeId, editor.setSelectedNodeId, editor.workflow.nodes]
   );
 
+  const healthReport = useMemo(
+    () => analyzeWorkflowHealth(editor.workflow),
+    [editor.workflow]
+  );
+
+  const handleExportLisp = useCallback(() => {
+    const code = exportWorkflowToLisp(editor.workflow);
+    const blob = new Blob([code], { type: 'text/plain;charset=utf-8' });
+    const safeName = (editor.workflow.name || 'workflow')
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '_');
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${safeName}.lsp`;
+    a.click();
+    URL.revokeObjectURL(url);
+    addToast(`Script AutoLISP exporté (${safeName}.lsp).`, 'success');
+  }, [editor.workflow, addToast]);
+
+  const handleFocusPrompt = useCallback(() => {
+    if (promptOrchestrator.promptBarCollapsed) {
+      promptOrchestrator.toggleCollapsed();
+    }
+    window.requestAnimationFrame(() => {
+      const ta = document.querySelector<HTMLTextAreaElement>(
+        'textarea[placeholder*="chercher bloc"]'
+      );
+      ta?.focus();
+    });
+  }, [promptOrchestrator]);
+
+  // Global Workflows Studio shortcuts: Ctrl+K (Command Palette), Ctrl+L (Auto-Layout)
+  useEffect(() => {
+    if (!isActive) return;
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'k') {
+        ev.preventDefault();
+        setCommandPaletteOpen((prev) => !prev);
+        return;
+      }
+      const target = ev.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
+        return;
+      }
+      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'l') {
+        ev.preventDefault();
+        editor.autoLayout();
+        return;
+      }
+      if (ev.key === 'F9' && editor.selectedNodeId) {
+        ev.preventDefault();
+        execution.toggleBreakpoint(editor.selectedNodeId);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isActive, editor.autoLayout, editor.selectedNodeId, execution.toggleBreakpoint]);
+
   useEffect(() => {
     if (!isFullscreen) return;
     if (!isActive) {
@@ -165,13 +234,28 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
     }
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key !== 'Escape') return;
+      if (commandPaletteOpen) {
+        ev.preventDefault();
+        setCommandPaletteOpen(false);
+        return;
+      }
+      if (variablesOpen) {
+        ev.preventDefault();
+        setVariablesOpen(false);
+        return;
+      }
+      if (healthOpen) {
+        ev.preventDefault();
+        setHealthOpen(false);
+        return;
+      }
       if (inspectHelpActive || tourActive || library.saveAsModal || editor.selectedNodeIds.length > 1) return;
       ev.preventDefault();
       setIsFullscreen(false);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isFullscreen, isActive, inspectHelpActive, tourActive, library.saveAsModal, editor.selectedNodeIds.length]);
+  }, [isFullscreen, isActive, commandPaletteOpen, variablesOpen, healthOpen, inspectHelpActive, tourActive, library.saveAsModal, editor.selectedNodeIds.length]);
 
   return (
     <div
@@ -222,7 +306,29 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
           setTourActive(true);
         }}
         onToggleFullscreen={toggleFullscreen}
+        healthReport={healthReport}
+        healthOpen={healthOpen}
+        onToggleHealth={() => setHealthOpen((p) => !p)}
+        onCloseHealth={() => setHealthOpen(false)}
+        onFocusNode={editor.setSelectedNodeId}
+        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+        onExportLisp={handleExportLisp}
+        variableCount={editor.workflow.variables?.length || 0}
+        onOpenVariables={() => setVariablesOpen(true)}
+        simStepDelayMs={execution.simStepDelayMs}
+        onChangeSimStepDelayMs={execution.setSimStepDelayMs}
       />
+
+      {execution.pendingBreakpoint && (
+        <WorkflowStepDebuggerBar
+          node={execution.pendingBreakpoint.node}
+          input={execution.pendingBreakpoint.input}
+          reason={execution.pendingBreakpoint.reason}
+          onContinue={() => execution.resolvePendingBreakpoint('continue')}
+          onStepNext={() => execution.resolvePendingBreakpoint('step')}
+          onStop={() => execution.resolvePendingBreakpoint('stop')}
+        />
+      )}
 
       {execution.pendingPause && (
         <div className="shrink-0 bg-amber-50 dark:bg-amber-950/50 border-b border-amber-200 dark:border-amber-800 px-4 py-2.5 flex items-center justify-between gap-3">
@@ -367,6 +473,13 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
               onQuickAddAfterNode={editor.quickAddAfterNode}
               onAutoLayout={editor.autoLayout}
               onToggleRoutingMode={editor.toggleRoutingMode}
+              breakpoints={execution.breakpoints}
+              onToggleBreakpoint={execution.toggleBreakpoint}
+              onRunFromNode={(nodeId) =>
+                void execution.runPipeline(editor.workflow, { startFromNodeId: nodeId })
+              }
+              onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+              onAddNode={editor.addPaletteNode}
             />
           </div>
 
@@ -378,8 +491,11 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
             revertRecords={execution.revertRecords}
             isReverting={execution.isReverting}
             runLogs={execution.runLogs}
+            runHistory={execution.runHistory}
+            totalDurationMs={execution.totalDurationMs}
             onToggleDrawer={() => setShowLogsDrawer((p) => !p)}
             onRevertChanges={() => void execution.revertChanges()}
+            onFocusNode={editor.setSelectedNodeId}
           />
         </div>
 
@@ -397,6 +513,8 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
             onUpdateConfig={editor.updateConfig}
             onDeleteNode={editor.deleteNode}
             onQuickChainNext={editor.quickChainFromInspector}
+            hasBreakpoint={execution.breakpoints.includes(editor.selectedNode.id)}
+            onToggleBreakpoint={execution.toggleBreakpoint}
             onClose={() => editor.setSelectedNodeId(null)}
           />
         )}
@@ -422,6 +540,41 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
           onConfirm={library.confirmSaveAs}
         />
       )}
+
+      <WorkflowCommandPalette
+        open={commandPaletteOpen}
+        savedWorkflows={library.savedWorkflows}
+        isRunning={execution.isRunning}
+        dryRun={execution.dryRun}
+        isFullscreen={isFullscreen}
+        canUndo={editor.canUndo}
+        canRedo={editor.canRedo}
+        onClose={() => setCommandPaletteOpen(false)}
+        onRunPipeline={() => void execution.runPipeline(editor.workflow)}
+        onStopPipeline={execution.stopPipeline}
+        onSetDryRun={execution.setDryRun}
+        onAutoLayout={editor.autoLayout}
+        onToggleRoutingMode={editor.toggleRoutingMode}
+        onTogglePalette={() => setShowPalette((p) => !p)}
+        onToggleFullscreen={toggleFullscreen}
+        onToggleLogs={() => setShowLogsDrawer((p) => !p)}
+        onOpenHealth={() => setHealthOpen(true)}
+        onSaveCurrent={library.saveCurrentWorkflow}
+        onExportJson={library.exportJson}
+        onExportLisp={handleExportLisp}
+        onUndo={editor.undo}
+        onRedo={editor.redo}
+        onAddNode={editor.addPaletteNode}
+        onLoadWorkflow={handleLoadWorkflow}
+        onFocusPrompt={handleFocusPrompt}
+      />
+
+      <WorkflowVariablesPanel
+        open={variablesOpen}
+        workflow={editor.workflow}
+        onChangeVariables={editor.updateVariables}
+        onClose={() => setVariablesOpen(false)}
+      />
     </div>
   );
 };

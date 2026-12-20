@@ -42,6 +42,10 @@ import {
 } from 'lucide-react';
 import { aciHex } from '../../../utils/blockHighlightColors';
 import type { WorkflowAlignMode } from './hooks/useWorkflowEditor';
+import {
+  WorkflowContextMenu,
+  type CanvasContextMenuState,
+} from './ui/WorkflowContextMenu';
 import { WorkflowSelectionBar } from './ui/WorkflowSelectionBar';
 import {
   getCatalogItem,
@@ -101,6 +105,11 @@ interface WorkflowGraphCanvasProps {
   ) => void;
   onAutoLayout: () => void;
   onToggleRoutingMode: () => void;
+  breakpoints?: readonly string[];
+  onToggleBreakpoint?: (nodeId: string) => void;
+  onRunFromNode?: (nodeId: string) => void;
+  onOpenCommandPalette?: () => void;
+  onAddNode?: (type: WorkflowNodeType) => void;
 }
 
 function getNodeIcon(type: WorkflowNodeType, size = 15) {
@@ -454,12 +463,19 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
   onQuickAddAfterNode,
   onAutoLayout,
   onToggleRoutingMode,
+  breakpoints = [],
+  onToggleBreakpoint,
+  onRunFromNode,
+  onOpenCommandPalette,
+  onAddNode,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState<ViewportState>({ x: 40, y: 40, zoom: 0.92 });
   const [containerSize, setContainerSize] = useState({ width: 960, height: 600 });
   const [isPanning, setIsPanning] = useState(false);
   const [toolMode, setToolMode] = useState<'pan' | 'select'>('pan');
+  const [contextMenu, setContextMenu] = useState<CanvasContextMenuState | null>(null);
+  const breakpointSet = useMemo(() => new Set(breakpoints), [breakpoints]);
   const [snapToGrid, setSnapToGrid] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('kjl.wf.snapToGrid');
@@ -999,6 +1015,11 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
       data-wf-help="canvas-graph"
       onWheel={handleWheel}
       onPointerDown={handleCanvasPointerDown}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        setQuickAddMenu(null);
+        setContextMenu({ x: e.clientX, y: e.clientY, nodeId: null });
+      }}
       className={`relative w-full h-full overflow-hidden select-none bg-slate-50 dark:bg-slate-950 ${
         toolMode === 'select'
           ? 'cursor-crosshair'
@@ -1332,6 +1353,13 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                   mergeKey: `move:${Date.now().toString(36)}:${dragItems.map((i) => i.id).sort().join(',')}`,
                 };
               }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setQuickAddMenu(null);
+                onSelectNode(node.id);
+                setContextMenu({ x: e.clientX, y: e.clientY, nodeId: node.id });
+              }}
               style={{
                 left: node.x,
                 top: node.y,
@@ -1342,6 +1370,14 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                 node.disabled || status === 'skipped' ? 'opacity-55' : ''
               }`}
             >
+              {/* Breakpoint indicator */}
+              {breakpointSet.has(node.id) && (
+                <span
+                  title="Point d’arrêt actif (F9)"
+                  className="absolute -top-1.5 -left-1.5 w-3.5 h-3.5 rounded-full bg-rose-500 border-2 border-white dark:border-slate-900 shadow-sm z-20"
+                />
+              )}
+
               {/* Crisp 2px top category bar */}
               <div className={`h-0.5 w-full rounded-t-xl ${accent.topBar}`} />
 
@@ -1938,6 +1974,26 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
           </svg>
         </div>
       )}
+
+      <WorkflowContextMenu
+        menu={contextMenu}
+        nodeLabel={contextMenu?.nodeId ? nodeMap.get(contextMenu.nodeId)?.label : undefined}
+        nodeDisabled={contextMenu?.nodeId ? Boolean(nodeMap.get(contextMenu.nodeId)?.disabled) : false}
+        hasBreakpoint={contextMenu?.nodeId ? breakpointSet.has(contextMenu.nodeId) : false}
+        onClose={() => setContextMenu(null)}
+        onRunFromNode={onRunFromNode}
+        onToggleBreakpoint={onToggleBreakpoint}
+        onDuplicateNode={(id) => onDuplicateNodes?.([id])}
+        onToggleDisableNode={onToggleDisableNode}
+        onDeleteNode={onDeleteNode}
+        onOpenCommandPalette={onOpenCommandPalette}
+        onAddNode={onAddNode}
+        onFitView={fitToView}
+        onAutoLayout={() => {
+          onAutoLayout();
+          setTimeout(() => fitToView(), 50);
+        }}
+      />
     </div>
   );
 };

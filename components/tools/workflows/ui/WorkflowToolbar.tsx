@@ -1,12 +1,19 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Activity,
+  AlertTriangle,
+  Braces,
+  CheckCircle2,
   ChevronDown,
+  Command,
   Copy,
   CopyPlus,
   Download,
+  FileCode2,
   FilePlus2,
   FolderOpen,
   GitBranch,
+  Info,
   Maximize2,
   Minimize2,
   PanelLeftClose,
@@ -23,6 +30,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { WorkflowHelpButton } from '../WorkflowHelpSystem';
+import type { WorkflowHealthReport } from '../editor/WorkflowHealthAnalyzer';
 import { WORKFLOW_TEMPLATES } from '../workflowTemplates';
 import type { WorkflowDefinition } from '../workflowTypes';
 
@@ -59,6 +67,17 @@ interface WorkflowToolbarProps {
   onToggleInspectHelp: () => void;
   onStartTour: () => void;
   onToggleFullscreen?: () => void;
+  healthReport?: WorkflowHealthReport;
+  healthOpen?: boolean;
+  onToggleHealth?: () => void;
+  onCloseHealth?: () => void;
+  onFocusNode?: (nodeId: string) => void;
+  onOpenCommandPalette?: () => void;
+  onExportLisp?: () => void;
+  variableCount?: number;
+  onOpenVariables?: () => void;
+  simStepDelayMs?: number;
+  onChangeSimStepDelayMs?: (ms: number) => void;
 }
 
 export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
@@ -94,11 +113,23 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
   onToggleInspectHelp,
   onStartTour,
   onToggleFullscreen,
+  healthReport,
+  healthOpen = false,
+  onToggleHealth,
+  onCloseHealth,
+  onFocusNode,
+  onOpenCommandPalette,
+  onExportLisp,
+  variableCount = 0,
+  onOpenVariables,
+  simStepDelayMs = 0,
+  onChangeSimStepDelayMs,
 }) => {
   const [showTemplateMenu, setShowTemplateMenu] = useState(false);
   const [menuSearch, setMenuSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const templateMenuRef = useRef<HTMLDivElement>(null);
+  const healthMenuRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -106,10 +137,13 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
       if (templateMenuRef.current && !templateMenuRef.current.contains(e.target as Node)) {
         setShowTemplateMenu(false);
       }
+      if (healthOpen && healthMenuRef.current && !healthMenuRef.current.contains(e.target as Node)) {
+        onCloseHealth?.();
+      }
     };
     document.addEventListener('mousedown', onOutside);
     return () => document.removeEventListener('mousedown', onOutside);
-  }, []);
+  }, [healthOpen, onCloseHealth]);
 
   const templateCategories = Array.from(
     new Set(WORKFLOW_TEMPLATES.map((t) => t.category || 'Général'))
@@ -450,7 +484,140 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
           >
             <Download size={14} />
           </button>
+
+          {onExportLisp && (
+            <button
+              type="button"
+              onClick={onExportLisp}
+              title="Exporter le pipeline en script AutoLISP (.lsp)"
+              className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-sky-500 text-slate-600 dark:text-slate-300 hover:text-sky-600 dark:hover:text-sky-400 transition-colors"
+            >
+              <FileCode2 size={14} />
+            </button>
+          )}
         </div>
+
+        {/* Pre-flight Health Audit Badge & Popover */}
+        {healthReport && onToggleHealth && (
+          <div ref={healthMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={onToggleHealth}
+              title={`Audit pré-vol du graphe — Score ${healthReport.score}/100`}
+              className={`px-2 py-1.5 rounded-lg border text-[11px] font-mono tabular-nums flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                healthReport.errors > 0
+                  ? 'border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300'
+                  : healthReport.warnings > 0
+                    ? 'border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300'
+                    : 'border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/70 dark:bg-emerald-950/25 text-emerald-700 dark:text-emerald-300'
+              }`}
+            >
+              <Activity size={13} />
+              <span>{healthReport.score}</span>
+              {healthReport.errors > 0 ? (
+                <span className="hidden md:inline">· {healthReport.errors} err.</span>
+              ) : healthReport.warnings > 0 ? (
+                <span className="hidden md:inline">· {healthReport.warnings} al.</span>
+              ) : null}
+            </button>
+
+            {healthOpen && (
+              <div className="absolute right-0 mt-1.5 w-80 max-w-[calc(100vw-2rem)] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-2xl z-50 overflow-hidden">
+                <div className="px-3 py-2 bg-slate-50 dark:bg-slate-950 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                    Audit pré-vol du pipeline
+                  </span>
+                  <span className="text-[11px] font-mono tabular-nums font-semibold text-slate-500">
+                    {healthReport.score}/100
+                  </span>
+                </div>
+                <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                  {healthReport.issues.length === 0 ? (
+                    <div className="px-3 py-4 flex items-center gap-2 text-xs text-emerald-600 dark:text-emerald-400">
+                      <CheckCircle2 size={15} />
+                      <span>Aucun problème détecté. Pipeline prêt à exécuter.</span>
+                    </div>
+                  ) : (
+                    healthReport.issues.map((issue) => (
+                      <button
+                        key={issue.id}
+                        type="button"
+                        onClick={() => {
+                          if (issue.nodeId) onFocusNode?.(issue.nodeId);
+                          onCloseHealth?.();
+                        }}
+                        className="w-full px-3 py-2.5 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors flex items-start gap-2"
+                      >
+                        {issue.severity === 'error' ? (
+                          <AlertTriangle size={13} className="text-red-500 shrink-0 mt-0.5" />
+                        ) : issue.severity === 'warning' ? (
+                          <AlertTriangle size={13} className="text-amber-500 shrink-0 mt-0.5" />
+                        ) : (
+                          <Info size={13} className="text-sky-500 shrink-0 mt-0.5" />
+                        )}
+                        <div className="min-w-0">
+                          <p className="text-[11.5px] font-medium text-slate-800 dark:text-slate-100 leading-snug">
+                            {issue.message}
+                          </p>
+                          {issue.suggestion && (
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                              {issue.suggestion}
+                            </p>
+                          )}
+                        </div>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Global Variables Trigger */}
+        {onOpenVariables && (
+          <button
+            type="button"
+            onClick={onOpenVariables}
+            title="Variables globales du workflow (${NOM})"
+            className={`px-2 py-1.5 rounded-lg border text-[11px] font-mono flex items-center gap-1 whitespace-nowrap transition-colors ${
+              variableCount > 0
+                ? 'border-sky-300 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/30 text-sky-700 dark:text-sky-300'
+                : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 hover:border-sky-500'
+            }`}
+          >
+            <Braces size={12} />
+            <span className="tabular-nums">{variableCount}</span>
+          </button>
+        )}
+
+        {/* Simulation Cadence Selector (visible only in simulation mode) */}
+        {dryRun && onChangeSimStepDelayMs && (
+          <select
+            value={String(simStepDelayMs)}
+            onChange={(e) => onChangeSimStepDelayMs(Number(e.target.value) || 0)}
+            title="Cadence de simulation pas à pas"
+            className="px-1.5 py-1.5 rounded-lg border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/30 text-[11px] font-mono text-amber-700 dark:text-amber-300 focus:outline-none"
+          >
+            <option value="0">Turbo</option>
+            <option value="220">2×</option>
+            <option value="520">1×</option>
+            <option value="900">0.5×</option>
+          </select>
+        )}
+
+        {/* Command Palette Trigger */}
+        {onOpenCommandPalette && (
+          <button
+            type="button"
+            onClick={onOpenCommandPalette}
+            title="Ouvrir la palette de commandes (Ctrl+K)"
+            className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 hover:border-emerald-500 text-slate-600 dark:text-slate-300 flex items-center gap-1 text-[11px] font-mono whitespace-nowrap transition-colors"
+          >
+            <Command size={12} />
+            <span className="hidden lg:inline">K</span>
+          </button>
+        )}
 
         {/* Dry-Run vs Real Mode Segmented Switch */}
         <div

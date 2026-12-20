@@ -15,6 +15,18 @@ import type {
   WorkflowRevertRecord,
 } from '../workflowTypes';
 
+export interface WorkflowRunHistoryEntry {
+  id: string;
+  workflowName: string;
+  timestamp: string;
+  dryRun: boolean;
+  status: 'success' | 'error' | 'aborted';
+  durationMs: number;
+  done: number;
+  errors: number;
+  total: number;
+}
+
 export interface UseWorkflowExecutionOptions {
   activeFile: string;
   isConnected: boolean;
@@ -53,14 +65,40 @@ export function useWorkflowExecution({
     input: WorkflowPayload;
     resolve: (ok: boolean) => void;
   } | null>(null);
+  const [breakpoints, setBreakpoints] = useState<string[]>([]);
+  const [simStepDelayMs, setSimStepDelayMs] = useState<number>(0);
+  const [pendingBreakpoint, setPendingBreakpoint] = useState<{
+    node: WorkflowNode;
+    input: WorkflowPayload;
+    reason: 'breakpoint' | 'step';
+    resolve: (action: 'continue' | 'step' | 'stop') => void;
+  } | null>(null);
+  const [runHistory, setRunHistory] = useState<WorkflowRunHistoryEntry[]>([]);
+  const [totalDurationMs, setTotalDurationMs] = useState<number | null>(null);
 
   const abortControllerRef = useRef<AbortController | null>(null);
+  const breakpointsRef = useRef<string[]>(breakpoints);
+  breakpointsRef.current = breakpoints;
+  const simStepDelayRef = useRef<number>(simStepDelayMs);
+  simStepDelayRef.current = simStepDelayMs;
+
+  const toggleBreakpoint = useCallback((nodeId: string) => {
+    setBreakpoints((prev) =>
+      prev.includes(nodeId) ? prev.filter((id) => id !== nodeId) : [...prev, nodeId]
+    );
+  }, []);
+
+  const clearBreakpoints = useCallback(() => {
+    setBreakpoints([]);
+  }, []);
 
   const resetExecutionState = useCallback(() => {
     setNodeStates({});
     setEdgeStates({});
     setRunLogs([]);
     setRevertRecords([]);
+    setTotalDurationMs(null);
+    setPendingBreakpoint(null);
   }, []);
 
   const resetExecutionVisuals = useCallback(() => {
@@ -69,7 +107,7 @@ export function useWorkflowExecution({
   }, []);
 
   const runPipeline = useCallback(
-    async (workflow: WorkflowDefinition) => {
+    async (workflow: WorkflowDefinition, options?: { startFromNodeId?: string }) => {
       if (workflow.nodes.length === 0 || isRunning) return;
       if (!dryRun && !isConnected) {
         addToast(
@@ -87,7 +125,12 @@ export function useWorkflowExecution({
       resetExecutionVisuals();
 
       const eventBus = new WorkflowEventBus();
+      const latestStates = new Map<string, NodeExecutionState>();
+      const runStartedAt = performance.now();
+      setTotalDurationMs(null);
+
       const unsubNode = eventBus.on('node:state', ({ nodeId, state }) => {
+        latestStates.set(nodeId, state);
         setNodeStates((prev) => ({ ...prev, [nodeId]: state }));
       });
       const unsubEdge = eventBus.on('edge:state', ({ edgeId, status }) => {
@@ -111,9 +154,34 @@ export function useWorkflowExecution({
           simulationContext: simCtx,
           signal: controller.signal,
           eventBus,
+          breakpoints: breakpointsRef.current,
+          startFromNodeId: options?.startFromNodeId,
+          simStepDelayMs: simStepDelayRef.current,
           onPauseRequest: (node, input) =>
             new Promise<boolean>((resolve) => setPendingPause({ node, input, resolve })),
+          onBreakpointRequest: (node, input, reason) =>
+            new Promise<'continue' | 'step' | 'stop'>((resolve) =>
+              setPendingBreakpoint({ node, input, reason, resolve })
+            ),
         });
+
+        const elapsedMs = Math.max(1, Math.round(performance.now() - runStartedAt));
+        setTotalDurationMs(elapsedMs);
+        const stateVals = Array.from(latestStates.values());
+        const doneCount = stateVals.filter((s) => s.status === 'success').length;
+        const errCount = stateVals.filter((s) => s.status === 'error').length;
+        const entry: WorkflowRunHistoryEntry = {
+          id: `run_${Date.now()}`,
+          workflowName: workflow.name || 'Workflow',
+          timestamp: new Date().toLocaleTimeString('fr-FR', { hour12: false }),
+          dryRun,
+          status: result.aborted ? 'aborted' : result.success ? 'success' : 'error',
+          durationMs: elapsedMs,
+          done: doneCount,
+          errors: errCount,
+          total: workflow.nodes.length,
+        };
+        setRunHistory((prev) => [entry, ...prev].slice(0, 10));
 
         if (result.aborted) {
           addToast('Exécution du workflow arrêtée.', 'info');
@@ -121,8 +189,8 @@ export function useWorkflowExecution({
           onRunSuccess?.();
           addToast(
             dryRun
-              ? 'Simulation du pipeline terminée sans erreur.'
-              : 'Pipeline AutoCAD exécuté avec succès.',
+              ? `Simulation terminée sans erreur (${elapsedMs} ms).`
+              : `Pipeline AutoCAD exécuté avec succès (${elapsedMs} ms).`,
             'success'
           );
         } else {
@@ -135,6 +203,7 @@ export function useWorkflowExecution({
         unsubRevert();
         setIsRunning(false);
         setPendingPause(null);
+        setPendingBreakpoint(null);
         abortControllerRef.current = null;
       }
     },
@@ -158,8 +227,12 @@ export function useWorkflowExecution({
       pendingPause.resolve(false);
       setPendingPause(null);
     }
+    if (pendingBreakpoint) {
+      pendingBreakpoint.resolve('stop');
+      setPendingBreakpoint(null);
+    }
     abortControllerRef.current?.abort();
-  }, [pendingPause]);
+  }, [pendingPause, pendingBreakpoint]);
 
   const resolvePendingPause = useCallback(
     (confirmed: boolean) => {
@@ -168,6 +241,15 @@ export function useWorkflowExecution({
       setPendingPause(null);
     },
     [pendingPause]
+  );
+
+  const resolvePendingBreakpoint = useCallback(
+    (action: 'continue' | 'step' | 'stop') => {
+      if (!pendingBreakpoint) return;
+      pendingBreakpoint.resolve(action);
+      setPendingBreakpoint(null);
+    },
+    [pendingBreakpoint]
   );
 
   const revertChanges = useCallback(async () => {
@@ -207,9 +289,18 @@ export function useWorkflowExecution({
       nodeStates,
       edgeStates,
       runLogs,
+      runHistory,
+      totalDurationMs,
       revertRecords,
       isReverting,
       pendingPause,
+      breakpoints,
+      toggleBreakpoint,
+      clearBreakpoints,
+      pendingBreakpoint,
+      resolvePendingBreakpoint,
+      simStepDelayMs,
+      setSimStepDelayMs,
       resetExecutionState,
       runPipeline,
       stopPipeline,
@@ -223,9 +314,17 @@ export function useWorkflowExecution({
       nodeStates,
       edgeStates,
       runLogs,
+      runHistory,
+      totalDurationMs,
       revertRecords,
       isReverting,
       pendingPause,
+      breakpoints,
+      toggleBreakpoint,
+      clearBreakpoints,
+      pendingBreakpoint,
+      resolvePendingBreakpoint,
+      simStepDelayMs,
       resetExecutionState,
       runPipeline,
       stopPipeline,
