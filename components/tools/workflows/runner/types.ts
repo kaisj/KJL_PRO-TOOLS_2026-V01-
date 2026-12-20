@@ -1,4 +1,5 @@
 import type {
+  NativeStepFeedback,
   NodeExecutionState,
   WorkflowDefinition,
   WorkflowEdge,
@@ -49,6 +50,7 @@ export interface NodeExecutionResult {
   message: string;
   detail?: string;
   processedCount: number;
+  nativeSteps?: NativeStepFeedback[];
 }
 
 export interface INodeHandler {

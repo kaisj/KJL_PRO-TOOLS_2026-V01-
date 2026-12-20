@@ -304,6 +304,10 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
             { source: 'workflow_macro', confidence: 0.95 }
           )
         }
+        onSaveTrainedActionChain={promptOrchestrator.saveTrainedActionChain}
+        onInstallNativePacks={promptOrchestrator.installNativeTrainingPacks}
+        onTestRuleInPrompt={promptOrchestrator.testRuleInPrompt}
+        onLoadRuleToCanvas={promptOrchestrator.loadRuleToCanvas}
         onAddEmptyRule={() =>
           promptOrchestrator.persistPromptMappings([
             ...promptOrchestrator.promptMappings,

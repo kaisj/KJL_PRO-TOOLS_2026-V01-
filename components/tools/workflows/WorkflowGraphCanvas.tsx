@@ -107,6 +107,8 @@ function getNodeIcon(type: WorkflowNodeType, size = 15) {
   switch (type) {
     case 'source_query_entities':
       return <Search size={size} />;
+    case 'source_search_cad':
+      return <Search size={size} />;
     case 'source_select_cad':
       return <MousePointerClick size={size} />;
     case 'source_scan_blocks':
@@ -214,6 +216,36 @@ function summarizeNodeConfig(node: WorkflowNode): { text: string; swatch?: strin
       return {
         text: `Calque: ${c.layer || 'Tous'} · Type: ${c.entityType || 'ALL'}`,
       };
+    case 'source_search_cad': {
+      const targetLabels: Record<string, string> = {
+        all: 'Tout',
+        block: 'Blocs',
+        text: 'Textes',
+        dimension: 'Cotations',
+        mleader: 'Repères',
+        hatch: 'Hachures',
+        layer: 'Calque',
+        polyline: 'Polylignes',
+        line: 'Lignes',
+        circle: 'Cercles',
+        arc: 'Arcs',
+        handle: 'Handle',
+        entity: 'Entités',
+      };
+      const t = targetLabels[String(c.searchTarget || 'block')] || 'Blocs';
+      const q = String(c.query || '').trim();
+      const mode = c.matchMode === 'exact' ? '=' : c.matchMode === 'wildcard' ? '≈*' : 'contient';
+      const extras = [
+        c.layer ? `Calque:${c.layer}` : '',
+        c.highlightInCad ? 'Surbrillance' : '',
+        c.zoomFirst ? 'Zoom' : '',
+      ].filter(Boolean);
+      return {
+        text: q
+          ? `${t} ${mode} « ${q} »${extras.length ? ` · ${extras.join(' · ')}` : ''}`
+          : `${t} (tous)${extras.length ? ` · ${extras.join(' · ')}` : ''}`,
+      };
+    }
     case 'source_select_cad':
       return { text: 'Sélection manuelle dans AutoCAD' };
     case 'source_scan_blocks':
@@ -1523,6 +1555,61 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                     {typeof exec?.durationMs === 'number' ? `${exec.durationMs} ms` : '—'}
                   </span>
                 </div>
+
+                {/* Real-time native AutoCAD chain execution strip */}
+                {exec?.nativeSteps && exec.nativeSteps.length > 0 && (() => {
+                  const doneCount = exec.nativeSteps.filter((st) => st.status === 'success').length;
+                  const totalCount = exec.nativeSteps.length;
+                  const pct = Math.round((doneCount / Math.max(1, totalCount)) * 100);
+                  return (
+                    <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800/80 space-y-1">
+                      <div className="flex items-center justify-between gap-1 text-[9.5px] font-mono">
+                        <span className="text-slate-500 dark:text-slate-400 truncate">
+                          {status === 'running' && exec.activeCommand
+                            ? `↳ ${exec.activeCommand}`
+                            : 'Chaîne native'}
+                        </span>
+                        <span className="text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+                          {doneCount}/{totalCount}
+                        </span>
+                      </div>
+                      <div className="h-1 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                        <div
+                          className={`h-full transition-all duration-200 ${
+                            exec.nativeSteps.some((st) => st.status === 'error')
+                              ? 'bg-amber-500'
+                              : status === 'running'
+                                ? 'bg-sky-500'
+                                : 'bg-emerald-500'
+                          }`}
+                          style={{ width: `${Math.max(status === 'running' ? 12 : 0, pct)}%` }}
+                        />
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {exec.nativeSteps.map((st) => (
+                          <span
+                            key={st.id}
+                            title={`${st.label}${st.detail ? ` — ${st.detail}` : ''}${typeof st.durationMs === 'number' ? ` (${st.durationMs} ms)` : ''}`}
+                            className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-mono border ${
+                              st.status === 'success'
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/70'
+                                : st.status === 'error'
+                                  ? 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-800/70'
+                                  : st.status === 'running'
+                                    ? 'bg-sky-50 text-sky-700 border-sky-300 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-700'
+                                    : 'bg-slate-50 text-slate-400 border-slate-200 dark:bg-slate-900 dark:text-slate-500 dark:border-slate-800'
+                            }`}
+                          >
+                            {st.status === 'running' && <Loader2 size={8} className="animate-spin shrink-0" />}
+                            {st.status === 'success' && <CheckCircle2 size={8} className="shrink-0" />}
+                            {st.status === 'error' && <XCircle size={8} className="shrink-0" />}
+                            <span>{st.command}</span>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           );

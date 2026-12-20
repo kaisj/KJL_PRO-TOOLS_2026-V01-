@@ -2,6 +2,7 @@ import type { WorkflowNodeType } from '../workflowTypes';
 
 export type PromptIntentKind =
   | 'source_select'
+  | 'source_search'
   | 'source_query'
   | 'source_scan_blocks'
   | 'source_layers'
@@ -34,7 +35,8 @@ export type PromptRuleSource =
   | 'manual'
   | 'distilled_ai'
   | 'user_corrected'
-  | 'workflow_macro';
+  | 'workflow_macro'
+  | 'cad_action_chain';
 
 export type PromptRuleScope = 'segment' | 'workflow';
 
@@ -49,6 +51,7 @@ export interface DistilledWorkflowStep {
 export interface PromptMappingRule {
   id: string;
   keywords: string; // comma/pipe separated keywords or signature
+  description?: string;
   intent: PromptIntentKind;
   nodeType?: string;
   configJson?: string;

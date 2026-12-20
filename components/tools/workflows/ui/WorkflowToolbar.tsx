@@ -97,6 +97,7 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
 }) => {
   const [showTemplateMenu, setShowTemplateMenu] = useState(false);
   const [menuSearch, setMenuSearch] = useState('');
+  const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const templateMenuRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -110,6 +111,9 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
     return () => document.removeEventListener('mousedown', onOutside);
   }, []);
 
+  const templateCategories = Array.from(
+    new Set(WORKFLOW_TEMPLATES.map((t) => t.category || 'Général'))
+  );
   const query = menuSearch.trim().toLowerCase();
 
   return (
@@ -302,17 +306,57 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
                 </>
               )}
 
-              <div className="px-3 py-1.5 bg-slate-50/70 dark:bg-slate-950/70 border-y border-slate-100 dark:border-slate-800">
-                <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                  Modèles prêts à l’emploi ({WORKFLOW_TEMPLATES.length})
-                </span>
+              <div className="px-3 py-1.5 bg-slate-50/70 dark:bg-slate-950/70 border-y border-slate-100 dark:border-slate-800 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                    Modèles prêts à l’emploi ({WORKFLOW_TEMPLATES.length})
+                  </span>
+                  {selectedCategory !== 'ALL' && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedCategory('ALL')}
+                      className="text-[10px] text-emerald-600 dark:text-emerald-400 hover:underline"
+                    >
+                      Tout afficher
+                    </button>
+                  )}
+                </div>
+                <div className="flex gap-1 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCategory('ALL')}
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-medium border transition-colors ${
+                      selectedCategory === 'ALL'
+                        ? 'bg-emerald-600 text-white border-emerald-600'
+                        : 'bg-white dark:bg-slate-900 text-slate-500 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                    }`}
+                  >
+                    Tous
+                  </button>
+                  {templateCategories.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setSelectedCategory(cat)}
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-medium border transition-colors ${
+                        selectedCategory === cat
+                          ? 'bg-emerald-600 text-white border-emerald-600'
+                          : 'bg-white dark:bg-slate-900 text-slate-500 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                      }`}
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
               </div>
-              <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-56 overflow-y-auto">
+              <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-64 overflow-y-auto">
                 {WORKFLOW_TEMPLATES.filter((tpl) => {
+                  const cat = tpl.category || 'Général';
+                  if (selectedCategory !== 'ALL' && cat !== selectedCategory) return false;
                   if (!query) return true;
                   return (
                     tpl.name.toLowerCase().includes(query) ||
-                    (tpl.category || '').toLowerCase().includes(query) ||
+                    cat.toLowerCase().includes(query) ||
                     (tpl.description || '').toLowerCase().includes(query)
                   );
                 }).map((tpl) => (
@@ -336,6 +380,9 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
                           {tpl.nodes.length} nœuds
                         </span>
                       </div>
+                      <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-medium mt-0.5">
+                        {tpl.category || 'Général'}
+                      </p>
                       <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">
                         {tpl.description}
                       </p>

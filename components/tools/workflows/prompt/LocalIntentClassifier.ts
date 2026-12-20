@@ -1,3 +1,4 @@
+import { CAD_COMMAND_PRESETS } from '../workflowTemplates';
 import type { WorkflowNodeType } from '../workflowTypes';
 import type { DistilledWorkflowStep, PromptIntentKind, PromptMappingRule } from './promptMappingTypes';
 import {
@@ -53,13 +54,24 @@ export class LocalIntentClassifier {
         if (cand === norm) {
           return m;
         }
+        // Fast exact substring trigger match for multi-alias trained chains (when trigger >= 5 chars)
+        const containsScore =
+          cand.length >= 6 && norm.includes(cand)
+            ? 0.91
+            : norm.length >= 8 && cand.includes(norm)
+              ? 0.84
+              : 0;
         const sim = this.normalizer.tokenSimilarity(norm, cand);
         const structSim =
-          maskedPromptCount >= 4
+          maskedPromptCount >= 3
             ? this.normalizer.tokenSimilarity(maskedPrompt, this.maskParameterTokens(cand))
             : 0;
-        const effectiveScore = Math.max(sim, structSim >= 0.9 ? structSim * 0.95 : 0);
-        if (effectiveScore >= 0.8 && (!best || effectiveScore > best.score)) {
+        const effectiveScore = Math.max(
+          containsScore,
+          sim,
+          structSim >= 0.82 ? structSim * 0.95 : 0
+        );
+        if (effectiveScore >= 0.72 && (!best || effectiveScore > best.score)) {
           best = { rule: m, score: effectiveScore };
         }
       }
@@ -75,6 +87,7 @@ export class LocalIntentClassifier {
   ): DistilledWorkflowStep[] {
     const norm = this.normalizer.normalize(prompt);
     const slots = this.slotExtractor.extractAll(prompt, norm, context);
+    const quoted = this.normalizer.extractQuoted(prompt);
 
     return steps.map((step) => {
       const cfg = { ...(step.config || {}) };
@@ -84,6 +97,20 @@ export class LocalIntentClassifier {
         }
         if (slots.blockTarget) cfg.blockName = slots.blockTarget;
         if (slots.entityTypeParam) cfg.entityType = slots.entityTypeParam;
+      } else if (step.nodeType === 'source_search_cad') {
+        const sp = this.slotExtractor.extractSearchParams(prompt, norm, slots, context);
+        if (sp.query) cfg.query = sp.query;
+        if (sp.searchTarget) cfg.searchTarget = sp.searchTarget;
+        if (sp.matchMode) cfg.matchMode = sp.matchMode;
+        if (sp.layer) cfg.layer = sp.layer;
+        if (sp.entityType && sp.entityType !== 'ALL') cfg.entityType = sp.entityType;
+        if (sp.caseSensitive) cfg.caseSensitive = true;
+        if (sp.preferredNativeTools && sp.preferredNativeTools.length > 0) {
+          cfg.preferredNativeTools = sp.preferredNativeTools;
+        }
+        if (sp.nativeExecutionMode) cfg.nativeExecutionMode = sp.nativeExecutionMode;
+        if (sp.nativeColor) cfg.nativeColor = sp.nativeColor;
+        if (sp.nativeTargetLayer) cfg.nativeTargetLayer = sp.nativeTargetLayer;
       } else if (step.nodeType === 'logic_filter') {
         if (slots.blockTarget) cfg.blockPattern = slots.blockTarget;
         if (slots.sourceLayerTarget || slots.layerTarget) {
@@ -94,11 +121,59 @@ export class LocalIntentClassifier {
           cfg.layer = slots.destinationLayerTarget || slots.layerTarget;
         }
         if (slots.colorParam) cfg.color = slots.colorParam;
+      } else if (step.nodeType === 'action_create_layer') {
+        if (slots.destinationLayerTarget || slots.layerTarget) {
+          cfg.layerName = slots.destinationLayerTarget || slots.layerTarget;
+        }
+        if (slots.colorParam) cfg.color = slots.colorParam;
       } else if (step.nodeType === 'action_colorize_blocks') {
         if (slots.colorParam) cfg.color = slots.colorParam;
         if (slots.blockTarget) cfg.blockNamesText = slots.blockTarget;
       } else if (step.nodeType === 'action_highlight_blocks') {
         if (slots.blockTarget) cfg.blockNamesText = slots.blockTarget;
+      } else if (step.nodeType === 'action_distribute_polyline') {
+        const dp = this.slotExtractor.extractDistributePolylineParams(
+          norm,
+          quoted,
+          slots.destinationLayerTarget || slots.layerTarget,
+          slots.blockTarget
+        );
+        if (slots.blockTarget) cfg.blockName = dp.blockName;
+        if (slots.destinationLayerTarget || slots.layerTarget) cfg.layer = dp.layer;
+        if (/\b(?:tous\s+les|pas|espacement|diviser|milieu)\b/.test(norm)) {
+          cfg.mode = dp.mode;
+          cfg.step = dp.step;
+          cfg.count = dp.count;
+        }
+      } else if (step.nodeType === 'action_edit_attributes') {
+        const ep = this.slotExtractor.extractEditAttributesParams(prompt, norm, quoted);
+        if (ep.attributeTag) cfg.attributeTag = ep.attributeTag;
+        if (ep.prefix) cfg.prefix = ep.prefix;
+        if (ep.suffix) cfg.suffix = ep.suffix;
+        if (ep.startNumber && /\b(?:depart|debut|start|a partir de)\b/.test(norm)) {
+          cfg.startNumber = ep.startNumber;
+        }
+      } else if (step.nodeType === 'action_cad_command') {
+        const targetLayer = slots.destinationLayerTarget || slots.layerTarget;
+        if (targetLayer && typeof cfg.argsText === 'string' && cfg.argsText.includes('{{layer}}')) {
+          cfg.argsText = cfg.argsText.replace(/\{\{layer\}\}/g, targetLayer);
+        }
+      } else if (step.nodeType === 'output_cad_table') {
+        const tp = this.slotExtractor.extractCadTableParams(
+          prompt,
+          norm,
+          slots.destinationLayerTarget || slots.layerTarget
+        );
+        if (tp.layer) cfg.layer = tp.layer;
+        if (tp.placementMode === 'coordinates') {
+          cfg.placementMode = 'coordinates';
+          cfg.insertX = tp.insertX;
+          cfg.insertY = tp.insertY;
+          cfg.insertZ = tp.insertZ;
+        } else if (tp.placementMode === 'view_center') {
+          cfg.placementMode = 'view_center';
+        }
+        if (tp.zoomAfterInsert) cfg.zoomAfterInsert = true;
       } else if (step.nodeType === 'output_export_excel') {
         if (norm.includes('csv')) cfg.format = 'csv';
         else if (norm.includes('xlsx') || norm.includes('excel')) cfg.format = 'xlsx';
@@ -329,6 +404,35 @@ export class LocalIntentClassifier {
       });
     }
 
+    const isExactSearchPhrase =
+      /\b(?:chercher|cherche|cherchez|rechercher|recherche|recherchez|trouver|trouve|trouvez|retrouver|retrouve|localiser|localise|localisez|reperer|repere|reperez|search|find|locate)\b/.test(
+        s
+      );
+    const isFuzzySearchPhrase =
+      !isExactSearchPhrase &&
+      fuzzyHasWord(['chercher', 'rechercher', 'trouver', 'localiser', 'reperer', 'search', 'locate']);
+    if (isExactSearchPhrase || isFuzzySearchPhrase) {
+      const sp = this.slotExtractor.extractSearchParams(raw, s, slots, context);
+      const searchLabel = sp.query
+        ? `Chercher « ${sp.query} »`
+        : sp.layer
+          ? `Chercher (${sp.layer})`
+          : 'Chercher dans AutoCAD';
+      add(
+        'source_search',
+        isExactSearchPhrase ? 99 : 93,
+        searchLabel,
+        {
+          ...sp,
+          ...(maxResults ? { maxResults } : {}),
+        },
+        !sp.query && !sp.layer && sp.entityType === 'ALL'
+          ? 'Terme de recherche à préciser.'
+          : undefined,
+        isFuzzySearchPhrase
+      );
+    }
+
     // --- LOGIC ---
     const mentionsBlocks = hasAny(['bloc', 'blocs', 'block', 'blocks']);
     const mentionsLayer = hasAny(['calque', 'calques', 'layer', 'layers']);
@@ -448,8 +552,9 @@ export class LocalIntentClassifier {
     }
 
     if (
-      (hasAny(['coloriser', 'colorer', 'teinter', 'colorier']) ||
-        fuzzyHasWord(['coloriser', 'colorier', 'colorer'])) &&
+      (hasAny(['coloriser', 'colorer', 'teinter', 'colorier', 'colorize', 'colorizer', 'coloriz']) ||
+        (!/\b_?(?:color|chprop)\b/i.test(raw) &&
+          fuzzyHasWord(['coloriser', 'colorier', 'colorer', 'colorizer']))) &&
       (mentionsBlocks || !layerTarget || Boolean(colorParam))
     ) {
       add(
@@ -461,7 +566,7 @@ export class LocalIntentClassifier {
           blockNamesText: quoted.join(', ') || patterns.join(', ') || blockTarget || '',
         },
         undefined,
-        !hasAny(['coloriser', 'colorer', 'teinter', 'colorier'])
+        !hasAny(['coloriser', 'colorer', 'teinter', 'colorier', 'colorize', 'colorizer', 'coloriz'])
       );
     }
 
@@ -476,19 +581,69 @@ export class LocalIntentClassifier {
         'retirer halo',
         'clear highlight',
         'enlever halo',
+        'enlever cadre',
+        'retirer cadre',
+        'supprimer cadre',
       ])
     ) {
       add('clear_highlights', 97, 'Effacer surbrillances');
-    } else if (hasAny(['surbrillance', 'surligner', 'highlight', 'halo', 'mettre en evidence'])) {
-      add('highlight_blocks', 94, 'Surbrillance blocs', {
-        blockNamesText: quoted.join(', ') || patterns.join(', ') || blockTarget || '',
-        ...(highlightParams.paddingPercent !== undefined
-          ? { paddingPercent: highlightParams.paddingPercent }
-          : {}),
-        ...(highlightParams.transparency !== undefined
-          ? { transparency: highlightParams.transparency }
-          : {}),
-      });
+    } else if (
+      hasAny([
+        'surbrillance',
+        'surligner',
+        'surligne',
+        'surlignez',
+        'highlight',
+        'halo',
+        'mettre en evidence',
+        'encadrer',
+        'encadre',
+        'encadrez',
+        'entourer',
+        'entoure',
+        'entourez',
+        'mettre un cadre',
+        'cadre autour',
+        'frame',
+      ]) ||
+      fuzzyHasWord(['encadrer', 'entourer', 'surligner', 'surbrillance', 'highlight'])
+    ) {
+      const exactHighlight = hasAny([
+        'surbrillance',
+        'surligner',
+        'surligne',
+        'surlignez',
+        'highlight',
+        'halo',
+        'mettre en evidence',
+        'encadrer',
+        'encadre',
+        'encadrez',
+        'entourer',
+        'entoure',
+        'entourez',
+        'mettre un cadre',
+        'cadre autour',
+        'frame',
+      ]);
+      add(
+        'highlight_blocks',
+        exactHighlight ? 95 : 88,
+        hasAny(['encadrer', 'encadre', 'encadrez', 'entourer', 'entoure', 'entourez', 'cadre', 'frame'])
+          ? 'Encadrer / Surbrillance blocs'
+          : 'Surbrillance blocs',
+        {
+          blockNamesText: quoted.join(', ') || patterns.join(', ') || blockTarget || '',
+          ...(highlightParams.paddingPercent !== undefined
+            ? { paddingPercent: highlightParams.paddingPercent }
+            : {}),
+          ...(highlightParams.transparency !== undefined
+            ? { transparency: highlightParams.transparency }
+            : {}),
+        },
+        undefined,
+        !exactHighlight
+      );
     }
 
     if (
@@ -602,8 +757,15 @@ export class LocalIntentClassifier {
       });
     }
 
-    // CAD command / aliases
-    this.scoreCadCommandAliases(raw, s, quoted, add);
+    // CAD command / aliases / native action phrases
+    this.scoreCadCommandAliases(
+      raw,
+      s,
+      quoted,
+      add,
+      layerTarget || destinationLayerTarget || sourceLayerTarget,
+      colorParam
+    );
 
     // --- OUTPUTS & TAKEOFF ---
     if (hasAny(['zoom', 'zoomer', 'cadrer', 'centrer vue'])) {
@@ -653,7 +815,7 @@ export class LocalIntentClassifier {
       mentionsBlocks &&
       (quoted.length > 0 || patterns.length > 0 || Boolean(blockTarget)) &&
       prev &&
-      ['source_select', 'source_query', 'source_scan_blocks'].includes(prev.kind)
+      ['source_select', 'source_query', 'source_search', 'source_scan_blocks'].includes(prev.kind)
     ) {
       add('filter', 84, 'Filtrer blocs', {
         blockPattern: blockTarget || quoted[0] || patterns[0],
@@ -822,10 +984,83 @@ export class LocalIntentClassifier {
       label: string,
       params?: Record<string, any>,
       warning?: string
-    ) => void
+    ) => void,
+    layerTarget?: string,
+    colorParam?: string
   ): void {
     const angleMatch = s.match(/(?:rotation|rotate|pivoter|tourner)\s*(?:de)?\s*(-?\d+(?:[.,]\d+)?)/);
     const scaleMatch = s.match(/(?:echelle|scale|agrandir|reduire)\s*(?:de|x)?\s*(\d+(?:[.,]\d+)?)/);
+    const distMatch = s.match(/(?:decaler|offset)\s*(?:de)?\s*(\d+(?:[.,]\d+)?)/);
+    const layerArg = layerTarget || quoted[0] || '';
+    const aciColorArg = colorParam && /^\d+$/.test(colorParam) ? colorParam : '1';
+
+    // Rich natural-language native AutoCAD command phrases (recognized anywhere in clause)
+    const nativePhrases: Array<{
+      needles: string[];
+      score: number;
+      presetId: string;
+      label: string;
+      argsOverride?: string;
+    }> = [
+      { needles: ['purge regapp', 'purger regapp', 'purger les regapp', 'supprimer regapp'], score: 96, presetId: 'purge_regapps', label: 'Purge RegApps (-PURGE R)' },
+      { needles: ['purge profondeur', 'purge profonde', 'purge totale', 'purger tout', 'purge all', 'purge -all'], score: 94, presetId: 'purge_all', label: 'Purge profonde (-PURGE A)' },
+      { needles: ['purge geometrie', 'longueur nulle', 'geometries nulles'], score: 95, presetId: 'purge_zero_length', label: 'Purger géométries nulles (-PURGE Z)' },
+      { needles: ['textes vides', 'purge texte'], score: 95, presetId: 'purge_empty_text', label: 'Purger textes vides (-PURGE E)' },
+      { needles: ['regenall', 'regenerer tout', 'regenerer vues', 'regenerer dessin', 'regenerer'], score: 95, presetId: 'regen_all', label: 'Régénérer tout (REGENALL)' },
+      { needles: ['zoom etendu', 'zoom extents', 'zoom global', 'zoom tout'], score: 96, presetId: 'zoom_extents', label: 'Zoom étendu (_ZOOM E)' },
+      { needles: ['zoom precedent', 'zoom previous'], score: 95, presetId: 'zoom_previous', label: 'Zoom précédent (_ZOOM P)' },
+      { needles: ['zoom objet', 'zoom selection'], score: 95, presetId: 'zoom_object', label: 'Zoom objet (_ZOOM O)' },
+      { needles: ['qsave', 'enregistrer dwg', 'enregistrer le dwg', 'sauvegarder dwg', 'sauvegarder le dwg', 'sauvegarder plan', 'sauvegarder le plan', 'enregistrer plan'], score: 95, presetId: 'qsave_dwg', label: 'Enregistrer DWG (QSAVE)' },
+      { needles: ['pedit', 'joindre polyligne', 'joindre les polylignes', 'assembler polyligne'], score: 96, presetId: 'pedit_join', label: 'Joindre polylignes (PEDIT)' },
+      { needles: ['joindre', 'join'], score: 90, presetId: 'join_entities', label: 'Joindre (JOIN)' },
+      { needles: ['flatten', 'aplatir en 2d', 'aplatir 2d', 'aplatir', 'mettre a z 0', 'projeter 2d'], score: 95, presetId: 'flatten_objects', label: 'Aplatir 2D (FLATTEN)' },
+      { needles: ['burst', 'eclater bloc', 'eclater les blocs'], score: 96, presetId: 'burst_blocks', label: 'Éclater blocs (BURST)' },
+      { needles: ['exploser', 'decomposer', 'explode'], score: 92, presetId: 'explode_capture', label: 'Exploser (EXPLODE)' },
+      { needles: ['geler calque', 'geler le calque', 'freeze layer'], score: 96, presetId: 'layer_freeze', label: 'Geler calque (-LAYER F)', argsOverride: layerArg ? `F\n${layerArg}\n\n` : undefined },
+      { needles: ['eteindre calque', 'eteindre le calque', 'layer off'], score: 96, presetId: 'layer_off', label: 'Éteindre calque (-LAYER OFF)', argsOverride: layerArg ? `OFF\n${layerArg}\n\n` : undefined },
+      { needles: ['verrouiller calque', 'verrouiller le calque', 'lock layer'], score: 96, presetId: 'layer_lock', label: 'Verrouiller calque (-LAYER LO)', argsOverride: layerArg ? `LO\n${layerArg}\n\n` : undefined },
+      { needles: ['deverrouiller calque', 'deverrouiller le calque', 'unlock layer'], score: 96, presetId: 'layer_unlock', label: 'Déverrouiller calque (-LAYER U)', argsOverride: layerArg ? `U\n${layerArg}\n\n` : undefined },
+      { needles: ['laythw', 'degeler tous', 'liberer tous les calques', 'liberer calques'], score: 96, presetId: 'layer_thaw_all', label: 'Libérer tous calques (LAYTHW)' },
+      { needles: ['layon', 'allumer tous', 'activer tous les calques', 'rallumer calques'], score: 96, presetId: 'layer_on_all', label: 'Activer tous calques (LAYON)' },
+      { needles: ['layiso', 'isoler calque', 'isoler les calques'], score: 96, presetId: 'layer_isolate', label: 'Isoler calques (LAYISO)' },
+      { needles: ['layuniso', 'desisoler'], score: 96, presetId: 'layer_unisolate', label: 'Désisoler calques (LAYUNISO)' },
+      { needles: ['laymrg', 'fusionner calque', 'fusionner les calques'], score: 95, presetId: 'layer_merge', label: 'Fusionner calques (-LAYMRG)' },
+      { needles: ['attsync', 'synchroniser attribut', 'synchro attribut'], score: 96, presetId: 'attsync_all', label: 'Synchroniser attributs (ATTSYNC)' },
+      { needles: ['attdisp', 'afficher attribut'], score: 94, presetId: 'attdisp_normal', label: 'Affichage attributs (ATTDISP)' },
+      { needles: ['hatchtoback', 'hachures derriere', 'hachures a l arriere', 'hachures arriere'], score: 96, presetId: 'hatch_back_order', label: 'Hachures arrière (HATCHTOBACK)' },
+      { needles: ['texttofront', 'textes devant', 'textes au premier plan', 'cotes devant'], score: 96, presetId: 'text_to_front', label: 'Textes avant (TEXTTOFRONT)' },
+      { needles: ['premier plan', 'draworder front'], score: 93, presetId: 'draworder_front', label: 'Premier plan (DRAWORDER F)' },
+      { needles: ['arriere plan', 'draworder back'], score: 93, presetId: 'draworder_back', label: 'Arrière-plan (DRAWORDER B)' },
+      { needles: ['recharger xref', 'recharger les xref', 'reload xref', 'xref reload'], score: 96, presetId: 'xref_reload_all', label: 'Recharger XRefs (-XREF R)' },
+      { needles: ['decaler', 'offset'], score: 91, presetId: 'offset_distance', label: 'Décaler (OFFSET)', argsOverride: distMatch ? distMatch[1].replace(',', '.') : undefined },
+      { needles: ['raccord', 'fillet'], score: 91, presetId: 'fillet_zero', label: 'Raccord R=0 (FILLET)' },
+      { needles: ['aligner', 'align'], score: 91, presetId: 'align_entities', label: 'Aligner (ALIGN)' },
+      { needles: ['matchprop', 'copier proprietes', 'copier les proprietes'], score: 94, presetId: 'matchprop_cmd', label: 'Copier propriétés (MATCHPROP)' },
+      { needles: ['wblock', 'exporter en dwg', 'exporter selection dwg'], score: 94, presetId: 'wblock_selected', label: 'Export DWG (-WBLOCK)' },
+      { needles: ['rotation', 'rotate', 'pivoter', 'tourner'], score: 90, presetId: 'rotate_interactive', label: 'Rotation (ROTATE)', argsOverride: `0,0\n${angleMatch ? angleMatch[1].replace(',', '.') : '90'}` },
+      { needles: ['echelle', 'scale', 'agrandir', 'reduire'], score: 89, presetId: 'scale_interactive', label: 'Échelle (SCALE)', argsOverride: `0,0\n${scaleMatch ? scaleMatch[1].replace(',', '.') : '2'}` },
+      { needles: ['_qselect', 'qselect', 'selection rapide'], score: 91, presetId: 'qselect_filter', label: 'Sélection rapide (_QSELECT)' },
+      { needles: ['_find'], score: 91, presetId: 'find_text_cmd', label: 'Rechercher texte (_FIND)', argsOverride: quoted[0] || undefined },
+      { needles: ['_chprop', 'chprop', 'couleur native'], score: 91, presetId: 'chprop_color', label: `Couleur sélection (_.CHPROP ${aciColorArg})`, argsOverride: `_P\n\n_C\n${aciColorArg}\n` },
+      { needles: ['_color'], score: 91, presetId: 'chprop_color', label: `Couleur native (_COLOR ${aciColorArg})`, argsOverride: `_P\n\n_C\n${aciColorArg}\n` },
+    ];
+
+    for (const np of nativePhrases) {
+      if (this.normalizer.hasAny(s, np.needles)) {
+        const preset = CAD_COMMAND_PRESETS.find((p) => p.id === np.presetId);
+        if (preset) {
+          add('cad_command', np.score, np.label, {
+            presetId: preset.id,
+            command: preset.command,
+            argsText: np.argsOverride ?? preset.argsText,
+            selectionMode: preset.selectionMode,
+            outputCaptureMode: preset.outputCaptureMode,
+          });
+          return;
+        }
+      }
+    }
+
     const aliasMap: Record<
       string,
       { command: string; argsText?: string; selectionMode?: 'pickfirst' | 'none' }
@@ -841,54 +1076,18 @@ export class LocalIntentClassifier {
       move: { command: '_.MOVE', selectionMode: 'pickfirst' },
       mi: { command: '_.MIRROR', selectionMode: 'pickfirst' },
       mirror: { command: '_.MIRROR', selectionMode: 'pickfirst' },
-      ro: {
-        command: '_.ROTATE',
-        argsText: `0,0\n${angleMatch ? angleMatch[1].replace(',', '.') : '90'}`,
-        selectionMode: 'pickfirst',
-      },
-      rotate: {
-        command: '_.ROTATE',
-        argsText: `0,0\n${angleMatch ? angleMatch[1].replace(',', '.') : '90'}`,
-        selectionMode: 'pickfirst',
-      },
-      rotation: {
-        command: '_.ROTATE',
-        argsText: `0,0\n${angleMatch ? angleMatch[1].replace(',', '.') : '90'}`,
-        selectionMode: 'pickfirst',
-      },
-      pivoter: {
-        command: '_.ROTATE',
-        argsText: `0,0\n${angleMatch ? angleMatch[1].replace(',', '.') : '90'}`,
-        selectionMode: 'pickfirst',
-      },
-      ec: {
-        command: '_.SCALE',
-        argsText: `0,0\n${scaleMatch ? scaleMatch[1].replace(',', '.') : '2'}`,
-        selectionMode: 'pickfirst',
-      },
-      scale: {
-        command: '_.SCALE',
-        argsText: `0,0\n${scaleMatch ? scaleMatch[1].replace(',', '.') : '2'}`,
-        selectionMode: 'pickfirst',
-      },
+      ro: { command: '_.ROTATE', argsText: `0,0\n${angleMatch ? angleMatch[1].replace(',', '.') : '90'}`, selectionMode: 'pickfirst' },
+      ec: { command: '_.SCALE', argsText: `0,0\n${scaleMatch ? scaleMatch[1].replace(',', '.') : '2'}`, selectionMode: 'pickfirst' },
       x: { command: '_.EXPLODE', selectionMode: 'pickfirst' },
-      explode: { command: '_.EXPLODE', selectionMode: 'pickfirst' },
-      exploser: { command: '_.EXPLODE', selectionMode: 'pickfirst' },
-      decomposer: { command: '_.EXPLODE', selectionMode: 'pickfirst' },
       j: { command: '_.JOIN', selectionMode: 'pickfirst' },
-      join: { command: '_.JOIN', selectionMode: 'pickfirst' },
-      joindre: { command: '_.JOIN', selectionMode: 'pickfirst' },
-      pe: {
-        command: '_.PEDIT',
-        argsText: 'M\n<SELECTION>\n<ENTER>\nJ\n0.01\n<ENTER>',
-        selectionMode: 'pickfirst',
-      },
-      flatten: { command: '_.FLATTEN', selectionMode: 'pickfirst' },
-      aplatir: { command: '_.FLATTEN', selectionMode: 'pickfirst' },
-      burst: { command: '_.BURST', selectionMode: 'pickfirst' },
+      pe: { command: '_.PEDIT', argsText: 'M\n<SELECTION>\n<ENTER>\nJ\n0.01\n<ENTER>', selectionMode: 'pickfirst' },
+      dc: { command: '_.OFFSET', argsText: distMatch ? distMatch[1].replace(',', '.') : '1.0', selectionMode: 'pickfirst' },
+      al: { command: '_.ALIGN', selectionMode: 'pickfirst' },
+      ma: { command: '_.MATCHPROP', selectionMode: 'pickfirst' },
+      dr: { command: '_.DRAWORDER', argsText: 'F', selectionMode: 'pickfirst' },
+      bo: { command: '_.-BOUNDARY', selectionMode: 'none' },
+      wb: { command: '_.-WBLOCK', selectionMode: 'pickfirst' },
       rea: { command: '_.REGENALL', selectionMode: 'none' },
-      regenall: { command: '_.REGENALL', selectionMode: 'none' },
-      qsave: { command: '_.QSAVE', selectionMode: 'none' },
       co: { command: '_.PASTESPEC', selectionMode: 'none' },
       l: { command: '_.LINE', selectionMode: 'none' },
       pl: { command: '_.PLINE', selectionMode: 'none' },
@@ -902,11 +1101,28 @@ export class LocalIntentClassifier {
         argsText: a.argsText || '',
         selectionMode: a.selectionMode || 'none',
       });
+    } else if (/^_?-?\.?layer\b/i.test(raw.trim())) {
+      const layerArgRaw =
+        raw.match(/^_?-?\.?layer\b(?:\s*(?:=|:)\s*|\s+)(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_*?.-]+))/i);
+      const targetLyr = (layerArgRaw?.[1] || layerArgRaw?.[2] || layerArgRaw?.[3] || layerArg || '').trim();
+      add('cad_command', 91, targetLyr ? `Calque natif (_.-LAYER ${targetLyr})` : 'Calque natif (_.-LAYER)', {
+        presetId: 'custom',
+        command: '_.-LAYER',
+        argsText: targetLyr ? `_M\n${targetLyr}\n` : '',
+        selectionMode: 'none',
+        outputCaptureMode: 'upstream',
+      });
     } else if (/^_\.?-?[A-Z0-9-]+$/i.test(raw)) {
-      add('cad_command', 90, `Commande ${raw.toUpperCase()}`, {
-        command: raw.toUpperCase(),
-        argsText: '',
-        selectionMode: 'pickfirst',
+      const normalizedCmd = raw.toUpperCase();
+      const matchedPreset = CAD_COMMAND_PRESETS.find(
+        (p) => p.command.toUpperCase() === normalizedCmd
+      );
+      add('cad_command', 92, `Commande ${normalizedCmd}`, {
+        presetId: matchedPreset?.id || 'custom',
+        command: normalizedCmd,
+        argsText: matchedPreset?.argsText || '',
+        selectionMode: matchedPreset?.selectionMode || 'pickfirst',
+        outputCaptureMode: matchedPreset?.outputCaptureMode || 'created',
       });
     } else if (
       this.normalizer.hasAny(s, ['commande autocad', 'commande ', 'lancer commande', 'executer commande'])

@@ -319,6 +319,7 @@ export class WorkflowExecutionEngine {
           message: res.message,
           output: res.output,
           branchTaken: res.branchTaken,
+          ...(res.nativeSteps ? { nativeSteps: res.nativeSteps } : {}),
         });
 
         callbacks.onLog({

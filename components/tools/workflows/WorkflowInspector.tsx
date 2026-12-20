@@ -1,13 +1,16 @@
 import React, { useState } from 'react';
 import {
   AlertTriangle,
+  CheckCircle2,
   Eye,
   EyeOff,
   HelpCircle,
+  Loader2,
   Plus,
   Sliders,
   Trash2,
   X,
+  XCircle,
 } from 'lucide-react';
 import type { SelectableBlockItem } from '../BlockNameSelector';
 import type { SelectableLayerItem } from '../LayerComboSelector';
@@ -44,6 +47,7 @@ const INSPECTOR_SECTION_REGISTRY: Record<
   React.ComponentType<InspectorSectionProps>
 > = {
   source_query_entities: SourceNodeInspector,
+  source_search_cad: SourceNodeInspector,
   source_select_cad: SourceNodeInspector,
   source_scan_blocks: SourceNodeInspector,
   source_fetch_layers: SourceNodeInspector,
@@ -287,6 +291,52 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                     {execState.output.blockNames.length} · Calques:{' '}
                     {execState.output.layers.length}
                   </p>
+                )}
+                {execState.nativeSteps && execState.nativeSteps.length > 0 && (
+                  <div className="pt-2 mt-1 border-t border-slate-200 dark:border-slate-800 space-y-1">
+                    <div className="flex items-center justify-between text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                      <span>Exécution chaîne native</span>
+                      <span className="font-mono tabular-nums">
+                        {execState.nativeSteps.filter((st) => st.status === 'success').length}/
+                        {execState.nativeSteps.length}
+                      </span>
+                    </div>
+                    {execState.nativeSteps.map((st) => (
+                      <div
+                        key={st.id}
+                        className="flex items-start justify-between gap-2 text-[10px] font-mono"
+                      >
+                        <span className="flex items-start gap-1.5 min-w-0">
+                          {st.status === 'success' && (
+                            <CheckCircle2 size={11} className="text-emerald-500 shrink-0 mt-0.5" />
+                          )}
+                          {st.status === 'running' && (
+                            <Loader2 size={11} className="text-sky-500 animate-spin shrink-0 mt-0.5" />
+                          )}
+                          {st.status === 'error' && (
+                            <XCircle size={11} className="text-red-500 shrink-0 mt-0.5" />
+                          )}
+                          {st.status === 'pending' && (
+                            <span className="w-2.5 h-2.5 rounded-full border border-slate-400 shrink-0 mt-0.5" />
+                          )}
+                          <span className="min-w-0">
+                            <span className="font-semibold text-slate-700 dark:text-slate-200">
+                              {st.command}
+                            </span>{' '}
+                            <span className="text-slate-500 dark:text-slate-400">{st.label}</span>
+                            {st.detail ? (
+                              <span className="block text-[9.5px] text-slate-400 truncate">
+                                {st.detail}
+                              </span>
+                            ) : null}
+                          </span>
+                        </span>
+                        <span className="text-slate-400 tabular-nums shrink-0">
+                          {typeof st.durationMs === 'number' ? `${st.durationMs} ms` : '—'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
             )}

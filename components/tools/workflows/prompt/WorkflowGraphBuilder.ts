@@ -95,11 +95,26 @@ export class WorkflowGraphBuilder {
     if (nodes.some((n) => n.type === 'action_edit_attributes')) {
       return 'Édition attributs (généré)';
     }
+    if (nodes.some((n) => n.type === 'output_cad_table')) {
+      return 'Tableau AutoCAD (workflow généré)';
+    }
+    if (nodes.some((n) => n.type === 'action_drawing_cleanup')) {
+      return 'Nettoyage & Maintenance DWG (généré)';
+    }
+    if (nodes.some((n) => n.type === 'action_replace_blocks')) {
+      return 'Remplacement blocs (généré)';
+    }
+    if (nodes.some((n) => n.type === 'action_cad_command')) {
+      return 'Chaîne AutoCAD native (généré)';
+    }
     if (nodes.some((n) => n.type === 'output_export_excel')) {
       return 'Workflow export généré';
     }
     if (nodes.some((n) => n.type === 'action_transform_handles')) {
       return 'Workflow transformation généré';
+    }
+    if (nodes.some((n) => n.type === 'source_search_cad')) {
+      return 'Recherche AutoCAD (généré)';
     }
     return 'Workflow généré depuis commande';
   }
@@ -153,6 +168,70 @@ export class WorkflowGraphBuilder {
         if (n.config.layer) n.label = `Requête (${n.config.layer})`;
         else if (n.config.blockName) n.label = `Requête (${n.config.blockName})`;
         return { node: n };
+      }
+      case 'source_search': {
+        const n = createWorkflowNode('source_search_cad', 40, 80);
+        const query = String(intent.params.query ?? '').trim();
+        const searchTarget = String(intent.params.searchTarget || 'block');
+        const matchMode = String(intent.params.matchMode || 'contains');
+        n.config = {
+          ...n.config,
+          query,
+          searchTarget,
+          matchMode,
+          ...(intent.params.entityType && VALID_ENTITY_TYPES.has(String(intent.params.entityType))
+            ? { entityType: String(intent.params.entityType) }
+            : {}),
+          ...(intent.params.layer ? { layer: String(intent.params.layer) } : {}),
+          caseSensitive: Boolean(intent.params.caseSensitive),
+          ...(intent.params.highlightInCad !== undefined
+            ? { highlightInCad: Boolean(intent.params.highlightInCad) }
+            : {}),
+          ...(intent.params.zoomFirst !== undefined
+            ? { zoomFirst: Boolean(intent.params.zoomFirst) }
+            : {}),
+          ...(typeof intent.params.maxResults === 'number'
+            ? { maxResults: intent.params.maxResults }
+            : {}),
+          ...(intent.params.nativeExecutionMode
+            ? { nativeExecutionMode: intent.params.nativeExecutionMode }
+            : {}),
+          ...(intent.params.nativeTargetLayer
+            ? { nativeTargetLayer: String(intent.params.nativeTargetLayer) }
+            : {}),
+          ...(intent.params.nativeColor
+            ? { nativeColor: String(intent.params.nativeColor) }
+            : {}),
+          ...(Array.isArray(intent.params.preferredNativeTools)
+            ? { preferredNativeTools: intent.params.preferredNativeTools }
+            : {}),
+        };
+        const targetWords: Record<string, string> = {
+          block: 'bloc',
+          text: 'texte',
+          dimension: 'cotations',
+          mleader: 'repères',
+          hatch: 'hachures',
+          layer: 'calque',
+          polyline: 'polylignes',
+          line: 'lignes',
+          circle: 'cercles',
+          arc: 'arcs',
+          handle: 'handle',
+        };
+        const targetWord = targetWords[searchTarget] || '';
+        if (query) {
+          n.label = targetWord ? `Chercher ${targetWord} « ${query} »` : `Chercher « ${query} »`;
+        } else if (targetWord) {
+          n.label = n.config.layer
+            ? `Chercher ${targetWord} (${n.config.layer})`
+            : `Chercher ${targetWord}`;
+        } else if (searchTarget === 'entity' && n.config.entityType && n.config.entityType !== 'ALL') {
+          n.label = n.config.layer
+            ? `Chercher ${n.config.entityType} (${n.config.layer})`
+            : `Chercher ${n.config.entityType}`;
+        }
+        return { node: n, warning: intent.warning };
       }
       case 'source_scan_blocks': {
         const n = createWorkflowNode('source_scan_blocks', 40, 80);
@@ -261,12 +340,19 @@ export class WorkflowGraphBuilder {
         const n = createWorkflowNode('action_cad_command', 40, 80);
         n.config = {
           ...n.config,
+          ...(intent.params.presetId ? { presetId: String(intent.params.presetId) } : {}),
           command: String(intent.params.command || n.config.command || ''),
-          argsText: String(intent.params.argsText || ''),
+          argsText: String(intent.params.argsText ?? ''),
           selectionMode: intent.params.selectionMode || 'pickfirst',
+          ...(intent.params.outputCaptureMode
+            ? { outputCaptureMode: intent.params.outputCaptureMode }
+            : {}),
         };
         if (n.config.command) {
-          n.label = `Commande ${String(n.config.command).replace(/^_+\./, '')}`;
+          n.label =
+            intent.label && intent.label.startsWith('Commande ')
+              ? intent.label
+              : intent.label || `Commande ${String(n.config.command).replace(/^_+\./, '')}`;
         }
         return { node: n, warning: intent.warning };
       }
@@ -430,7 +516,7 @@ export class WorkflowGraphBuilder {
   public shouldPrependImplicitSelect(firstSegment: string): boolean {
     const firstNorm = this.normalizer.normalize(firstSegment);
     const firstHasExplicitSource =
-      /\b(requete|rechercher|chercher|selection|selectionne|selectionnee|selected|scanner|scan|lire|lister|handles|query|tous|toutes|vue|mettre|exporter|coloriser|surbrillance)\b/.test(
+      /\b(requete|rechercher|recherche|chercher|cherche|hercher|trouver|trouve|localiser|localise|reperer|repere|search|find|locate|selection|selectionne|selectionnee|selected|scanner|scan|lire|lister|handles|query|tous|toutes|vue|mettre|exporter|coloriser|colorize|colorizer|encadrer|entourer|surbrillance)\b/.test(
         firstNorm
       );
     return (

@@ -246,14 +246,29 @@ export class HybridPromptEngine {
           continue;
         }
 
-        if (node.type.startsWith('source_') && nodes.some((n) => n.type === node.type)) {
-          chips.push({
-            label: `${best.label} (déjà présent)`,
-            status: 'warning',
-            nodeId: nodes.find((n) => n.type === node.type)?.id,
+        if (node.type.startsWith('source_')) {
+          const dup = nodes.find((n) => {
+            if (n.type !== node.type) return false;
+            if (node.type === 'source_search_cad') {
+              return (
+                String(n.config?.query || '').trim().toLowerCase() ===
+                  String(node.config?.query || '').trim().toLowerCase() &&
+                String(n.config?.searchTarget || '') === String(node.config?.searchTarget || '') &&
+                String(n.config?.layer || '').trim().toLowerCase() ===
+                  String(node.config?.layer || '').trim().toLowerCase()
+              );
+            }
+            return true;
           });
-          prevIntent = best;
-          continue;
+          if (dup) {
+            chips.push({
+              label: `${best.label} (déjà présent)`,
+              status: 'warning',
+              nodeId: dup.id,
+            });
+            prevIntent = best;
+            continue;
+          }
         }
 
         // Domain enrichment: prepend implicit query source when starting directly with polyline/attribute/modify actions

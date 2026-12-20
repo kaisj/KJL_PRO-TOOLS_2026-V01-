@@ -2,8 +2,13 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { SelectableBlockItem } from '../../BlockNameSelector';
 import type { SelectableLayerItem } from '../../LayerComboSelector';
 import { defaultBrowserStorage } from '../ports/IStorageProvider';
+import {
+  NATIVE_CAD_TRAINING_PACKS,
+  buildRuleFromTrainingPack,
+} from '../prompt/nativeCadTrainingPack';
 import { promptMappingRepository } from '../prompt/PromptMappingRepository';
 import type { PromptIntentOption, PromptMappingRule } from '../prompt/promptMappingTypes';
+import { WorkflowGraphBuilder } from '../prompt/WorkflowGraphBuilder';
 import { hybridPromptEngine, type WorkflowPromptPreview } from '../workflowPromptParser';
 import type { WorkflowDefinition } from '../workflowTypes';
 
@@ -458,6 +463,96 @@ export function useHybridPromptOrchestrator({
     [promptMappings, persistPromptMappings, addToast]
   );
 
+  const saveTrainedActionChain = useCallback(
+    (rule: PromptMappingRule, loadToCanvas = false) => {
+      const { mappings: nextMappings } = promptMappingRepository.upsertTrainingRules(
+        promptMappings,
+        [rule]
+      );
+      persistPromptMappings(nextMappings);
+      const triggerPreview = rule.keywords.split('|')[0]?.trim() || rule.keywords;
+      setPromptText(triggerPreview);
+      setPromptPreview(
+        hybridPromptEngine.buildLocalPreview({
+          prompt: triggerPreview,
+          addValidationBeforeDestructive: promptAddValidation,
+          currentWorkflow: getCurrentWorkflow(),
+          customMappings: nextMappings.map((m) => ({ ...m, enabled: m.enabled !== false })),
+          availableLayers: layerNames,
+          availableBlocks: blockNames,
+        })
+      );
+      if (loadToCanvas && rule.steps && rule.steps.length > 0) {
+        const builder = new WorkflowGraphBuilder();
+        const built = builder.buildFromStepsList(triggerPreview, rule.steps, {
+          workflowName: rule.description || triggerPreview,
+          addValidationBeforeDestructive: promptAddValidation,
+        });
+        onReplaceWorkflow(built.workflow);
+      }
+      addToast(
+        loadToCanvas
+          ? `Chaîne AutoCAD entraînée et chargée sur le graphe (« ${triggerPreview} »).`
+          : `Chaîne AutoCAD mémorisée dans le NLP (« ${triggerPreview} »).`,
+        'success'
+      );
+    },
+    [
+      promptMappings,
+      persistPromptMappings,
+      promptAddValidation,
+      getCurrentWorkflow,
+      layerNames,
+      blockNames,
+      onReplaceWorkflow,
+      addToast,
+    ]
+  );
+
+  const installNativeTrainingPacks = useCallback(
+    (packIds?: string[]) => {
+      const specs = packIds
+        ? NATIVE_CAD_TRAINING_PACKS.filter((p) => packIds.includes(p.id))
+        : NATIVE_CAD_TRAINING_PACKS;
+      if (specs.length === 0) return;
+      const incoming = specs.map((spec) => buildRuleFromTrainingPack(spec));
+      const { mappings: nextMappings, added, updated } =
+        promptMappingRepository.upsertTrainingRules(promptMappings, incoming);
+      persistPromptMappings(nextMappings);
+      addToast(
+        `Packs AutoCAD entraînés : ${added} ajoutée(s)${updated ? `, ${updated} mise(s) à jour` : ''}.`,
+        'success'
+      );
+    },
+    [promptMappings, persistPromptMappings, addToast]
+  );
+
+  const testRuleInPrompt = useCallback(
+    (rule: PromptMappingRule) => {
+      const trigger = rule.keywords.split(/[|;]/)[0]?.trim() || rule.keywords.trim();
+      if (!trigger) return;
+      setPromptText(trigger);
+      setAiErrorMessage(null);
+      setPromptPreview(buildLocalPreviewForText(trigger));
+    },
+    [buildLocalPreviewForText]
+  );
+
+  const loadRuleToCanvas = useCallback(
+    (rule: PromptMappingRule) => {
+      if (!rule.steps || rule.steps.length === 0) return;
+      const trigger = rule.keywords.split(/[|;]/)[0]?.trim() || 'Chaîne apprise';
+      const builder = new WorkflowGraphBuilder();
+      const built = builder.buildFromStepsList(trigger, rule.steps, {
+        workflowName: rule.description || trigger,
+        addValidationBeforeDestructive: promptAddValidation,
+      });
+      onReplaceWorkflow(built.workflow);
+      addToast(`Chaîne chargée sur le graphe (${built.workflow.nodes.length} étapes).`, 'success');
+    },
+    [promptAddValidation, onReplaceWorkflow, addToast]
+  );
+
   return {
     promptBarCollapsed,
     promptText,
@@ -484,6 +579,10 @@ export function useHybridPromptOrchestrator({
     persistPromptMappings,
     recordActiveRuleSuccess,
     distillPreviewOrWorkflow,
+    saveTrainedActionChain,
+    installNativeTrainingPacks,
+    testRuleInPrompt,
+    loadRuleToCanvas,
     previewPrompt,
     applyGeneratedWorkflow,
     toggleCollapsed,

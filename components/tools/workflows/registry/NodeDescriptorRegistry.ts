@@ -57,6 +57,50 @@ const DEFAULT_DESCRIPTORS: WorkflowNodeDescriptor[] = [
     },
   },
   {
+    type: 'source_search_cad',
+    category: 'source',
+    label: 'Chercher dans AutoCAD',
+    shortDesc: 'Blocs, textes, cotations, repères, hachures, calques, formes ou handles',
+    hasInput: false,
+    outputs: [{ id: 'out', label: 'Résultats' }],
+    defaultConfig: {
+      query: '',
+      searchTarget: 'block',
+      matchMode: 'contains',
+      entityType: 'ALL',
+      layer: '',
+      caseSensitive: false,
+      highlightInCad: false,
+      zoomFirst: false,
+      maxResults: 500,
+      nativeExecutionMode: 'hybrid',
+      nativeTargetLayer: '',
+      nativeColor: '',
+      preferredNativeTools: [],
+    },
+    flowContract: {
+      inputs: 'Aucune entrée requise (point de départ).',
+      operation:
+        'Recherche des objets AutoCAD et compile automatiquement une chaîne native (LISP / _QSELECT / _FIND / _.-LAYER / _.CHPROP) avec retour d’exécution étape par étape.',
+      outputs:
+        'Transmet handles, entités, blockNames uniques, comptages blocks et lignes de synthèse pour alimenter colorisation, encadrement, zoom ou export.',
+      tip: 'Laissez le terme vide pour lister toutes les entités d’un type (ex. toutes les cotations ou hachures), ou activez LISP / _LAYER / _COLOR pour chaîner des actions natives.',
+      recommendedNext: [
+        'action_colorize_blocks',
+        'action_highlight_blocks',
+        'output_zoom_entities',
+        'action_batch_modify',
+        'output_export_excel',
+      ],
+    },
+    aiConfigHint:
+      "rechercher dans AutoCAD avec chaîne native (LISP/_QSELECT/_FIND/_LAYER/_COLOR). Config: query (string, vide=tous), searchTarget ('block'|'text'|'dimension'|'mleader'|'hatch'|'layer'|'polyline'|'line'|'circle'|'arc'|'handle'|'entity'|'all'), matchMode ('contains'|'wildcard'|'exact'), entityType ('ALL'|'BLOCK'|'POLYLINE'|'LINE'|'CIRCLE'|'ARC'|'TEXT'|'HATCH'|'DIMENSION'|'MLEADER'), layer (string), caseSensitive (boolean), highlightInCad (boolean), zoomFirst (boolean), maxResults (number, défaut 500), nativeExecutionMode ('api'|'hybrid'|'native_lisp'), nativeTargetLayer (string), nativeColor (string ACI ou '#RRGGBB'), preferredNativeTools (('qselect'|'find'|'layer'|'color'|'lisp')[])",
+    promptIntent: {
+      value: 'source_search',
+      label: 'Source: Chercher dans AutoCAD',
+    },
+  },
+  {
     type: 'source_select_cad',
     category: 'source',
     label: 'Sélection AutoCAD',

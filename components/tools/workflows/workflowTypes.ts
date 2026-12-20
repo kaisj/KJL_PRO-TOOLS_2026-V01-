@@ -2,6 +2,7 @@ export type WorkflowNodeCategory = 'source' | 'action' | 'logic' | 'output';
 
 export type WorkflowNodeType =
   | 'source_query_entities'
+  | 'source_search_cad'
   | 'source_select_cad'
   | 'source_scan_blocks'
   | 'source_fetch_layers'
@@ -107,6 +108,15 @@ export interface WorkflowRevertRecord {
   createdHandles?: string[];
 }
 
+export interface NativeStepFeedback {
+  id: string;
+  command: string;
+  label: string;
+  status: 'pending' | 'running' | 'success' | 'error' | 'skipped';
+  durationMs?: number;
+  detail?: string;
+}
+
 export interface NodeExecutionState {
   nodeId: string;
   status: NodeRunStatus;
@@ -117,6 +127,8 @@ export interface NodeExecutionState {
   error?: string;
   output?: WorkflowPayload;
   branchTaken?: 'out' | 'true' | 'false';
+  activeCommand?: string;
+  nativeSteps?: NativeStepFeedback[];
 }
 
 export interface WorkflowLogEntry {

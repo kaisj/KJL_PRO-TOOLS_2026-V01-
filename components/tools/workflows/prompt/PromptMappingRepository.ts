@@ -259,6 +259,7 @@ export class PromptMappingRepository {
       toAdd.push({
         id: `imp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         keywords: kw,
+        ...(raw.description ? { description: String(raw.description) } : {}),
         normalizedPrompt: raw.normalizedPrompt
           ? this.normalizeRuleText(String(raw.normalizedPrompt))
           : undefined,
@@ -281,6 +282,41 @@ export class PromptMappingRepository {
       added: toAdd.length,
       skipped,
     };
+  }
+
+  public upsertTrainingRules(
+    existing: PromptMappingRule[],
+    incoming: PromptMappingRule[]
+  ): { mappings: PromptMappingRule[]; added: number; updated: number } {
+    const next = [...existing];
+    let added = 0;
+    let updated = 0;
+
+    for (const rule of incoming) {
+      const incomingNorm = this.normalizeRuleText(rule.normalizedPrompt || rule.keywords);
+      const matchIdx = next.findIndex(
+        (r) =>
+          r.id === rule.id ||
+          (r.scope === rule.scope &&
+            this.normalizeRuleText(r.normalizedPrompt || r.keywords) === incomingNorm)
+      );
+      if (matchIdx >= 0) {
+        const prev = next[matchIdx];
+        next[matchIdx] = {
+          ...prev,
+          ...rule,
+          id: prev.id,
+          usageCount: prev.usageCount || 0,
+          successCount: prev.successCount || 0,
+        };
+        updated++;
+      } else {
+        next.unshift(rule);
+        added++;
+      }
+    }
+
+    return { mappings: next, added, updated };
   }
 }
 

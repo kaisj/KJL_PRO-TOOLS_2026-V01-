@@ -5,6 +5,12 @@ const COMPOUND_AND_PHRASES: ReadonlyArray<RegExp> = [
   /\baudit\s+et\s+purge\b/gi,
   /\boverkill\s+et\s+purge\b/gi,
   /\bpurge\s+et\s+audit\b/gi,
+  /\baudit\s+et\s+corrig\w*\b/gi,
+  /\bflatten\s+et\s+join\b/gi,
+  /\baplatir\s+et\s+joindre\b/gi,
+  /\bnom\s+et\s+type\b/gi,
+  /\bcouleur\s+et\s+calque\b/gi,
+  /\blongueur\s+et\s+surface\b/gi,
   /\bbilan\s+et\s+synthese\b/gi,
   /\bx\s+et\s+y\b/gi,
   /\bx\s*,\s*y(?:\s*,\s*z|\s+et\s+z)?\b/gi,
@@ -12,7 +18,7 @@ const COMPOUND_AND_PHRASES: ReadonlyArray<RegExp> = [
 ];
 
 const CLAUSE_VERBS_RE =
-  /\b(?:selectionner|selectionne|selectionnez|select|scanner|scanne|scan|compter|compte|comptez|lire|lister|liste|requete|rechercher|chercher|query|filtrer|filtre|filtrez|garder|boucle|iterer|valider|validation|pause|confirmer|modifier|modifie|modifiez|changer|changez|mettre|passer|affecter|standardiser|creer|coloriser|colorer|colorise|colorisez|teinter|surligner|surbrillance|effacer|supprimer|enlever|retirer|nettoyer|purger|purge|overkill|audit|remplacer|substituer|deplacer|move|copier|copy|dupliquer|miroir|mirror|pivoter|tourner|rotation|echelle|exploser|explose|decomposer|joindre|aplatir|calepiner|calepinage|repartir|distribuer|implanter|renumeroter|numeroter|editer|zoom|zoomer|cadrer|centrer|exporter|export|generer|inserer|synchroniser|calculer|bilan|rapport|synthese)\b/;
+  /\b(?:selectionner|selectionne|selectionnez|select|scanner|scanne|scan|compter|compte|comptez|lire|lister|liste|requete|rechercher|recherche|recherchez|chercher|cherche|cherchez|hercher|trouver|trouve|trouvez|retrouver|retrouve|localiser|localise|localisez|reperer|repere|reperez|search|find|locate|query|qselect|_qselect|_find|_layer|_color|chprop|_chprop|autolisp|lisp|filtrer|filtre|filtrez|garder|boucle|iterer|valider|validation|pause|confirmer|modifier|modifie|modifiez|changer|changez|mettre|passer|affecter|standardiser|normaliser|harmoniser|creer|coloriser|colorer|colorise|colorisez|colorizer|colorize|colorizez|coloriz|teinter|surligner|surligne|surlignez|surbrillance|encadrer|encadre|encadrez|entourer|entoure|entourez|frame|effacer|supprimer|enlever|retirer|nettoyer|purger|purge|overkill|audit|remplacer|substituer|deplacer|move|copier|copy|dupliquer|miroir|mirror|pivoter|tourner|rotation|echelle|exploser|explose|decomposer|eclater|burst|joindre|join|pedit|aplatir|flatten|decaler|offset|raccorder|fillet|aligner|align|calepiner|calepinage|repartir|distribuer|implanter|renumeroter|numeroter|editer|zoom|zoomer|cadrer|centrer|exporter|export|extraire|generer|inserer|synchroniser|recharger|calculer|geler|degeler|liberer|eteindre|allumer|verrouiller|deverrouiller|isoler|desisoler|fusionner|regenerer|regen|sauvegarder|enregistrer|qsave|controler|verifier|inventorier|lancer|executer|appliquer|bilan|rapport|synthese)\b/;
 
 export class TextNormalizer {
   public normalize(input: string): string {
@@ -65,15 +71,17 @@ export class TextNormalizer {
   }
 
   public tokenSimilarity(a: string, b: string): number {
-    const wa = new Set(this.tokenizeWords(a));
-    const wb = new Set(this.tokenizeWords(b));
+    const wa = new Set(this.tokenizeWords(a).map((w) => this.stemFrenchToken(w)));
+    const wb = new Set(this.tokenizeWords(b).map((w) => this.stemFrenchToken(w)));
     if (wa.size === 0 || wb.size === 0) return 0;
     let intersection = 0;
     for (const w of wa) {
       if (wb.has(w)) intersection++;
     }
     const union = wa.size + wb.size - intersection;
-    return union > 0 ? intersection / union : 0;
+    const jaccard = union > 0 ? intersection / union : 0;
+    const dice = (2 * intersection) / (wa.size + wb.size);
+    return jaccard * 0.6 + dice * 0.4;
   }
 
   public fuzzyHasWord(tokens: string[], targets: string[], maxDist = 1): boolean {
@@ -179,12 +187,14 @@ export class TextNormalizer {
     const trimmed = String(raw || '').trim();
     if (!trimmed) return [];
 
-    const protectedStr = this.protectSensitiveTokens(trimmed);
+    // Strip leading numbered list prefixes like "1. foo 2. bar" or "1) foo\n2) bar"
+    const deNumbered = trimmed.replace(/(?:^|[\n;])\s*\d+[.)]\s+/g, '\n');
+    const protectedStr = this.protectSensitiveTokens(deNumbered);
 
     // Split on explicit pipeline separators and sentence-ending periods
     const coarseParts = protectedStr
       .split(
-        /\s*(?:->|=>|\bpuis\b|\bensuite\b|\bthen\b|\bavant\s+de\b|\bafin\s+de\b|\bpour\s+ensuite\b|[;\n]|(?<!\d)\.(?!\d)|,)+\s*/i
+        /\s*(?:->|=>|→|>>|\||\bet\s+puis\b|\bet\s+ensuite\b|\bpuis\b|\bensuite\b|\bapres\b|\baprès\b|\bfinalement\b|\benfin\b|\bthen\b|\bavant\s+de\b|\bafin\s+de\b|\bpour\s+ensuite\b|[;\n]|(?<!\d)\.(?!\d)|,)+\s*/i
       )
       .filter(Boolean);
 

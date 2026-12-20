@@ -1,39 +1,64 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   Brain,
+  Check,
   ChevronDown,
   ChevronUp,
+  Copy,
   CornerDownLeft,
   Loader2,
   Sparkles,
+  Terminal,
   Wand2,
 } from 'lucide-react';
 import type { SelectableBlockItem } from '../../BlockNameSelector';
 import type { SelectableLayerItem } from '../../LayerComboSelector';
+import { compileSearchNodeToNativeChain } from '../prompt/CadNativeChainCompiler';
 import type { PromptIntentOption, PromptMappingRule } from '../prompt/promptMappingTypes';
 import type { WorkflowPromptPreview } from '../workflowPromptParser';
+import { CAD_COMMAND_PRESETS } from '../workflowTemplates';
 import { WorkflowMappingPanel } from './WorkflowMappingPanel';
 
 const PROMPT_EXAMPLES: Array<{ label: string; prompt: string }> = [
+  {
+    label: 'Chercher & Coloriser',
+    prompt: 'chercher bloc "pt " et coloriser en rouge',
+  },
+  {
+    label: 'Chercher & Encadrer',
+    prompt: 'chercher bloc "*door*" et encadrer les',
+  },
+  {
+    label: '_QSELECT + _COLOR',
+    prompt: 'chercher bloc "*door*" avec _QSELECT et _COLOR rouge',
+  },
+  {
+    label: 'LISP Cotations',
+    prompt: 'chercher cotations en LISP et coloriser en vert',
+  },
   {
     label: 'Coords Blocs → Excel',
     prompt: 'exporter les coordonnées des blocs "PT*" vers excel',
   },
   {
-    label: 'Calepinage + Couleur',
-    prompt: 'requête polylignes, calepiner tous les 5m bloc "PT", coloriser en vert',
+    label: 'Reconstruction 2D',
+    prompt: 'sélection courante, aplatir en 2d, joindre polylignes, overkill puis zoom étendu',
   },
   {
-    label: 'Attributs + Export',
-    prompt: 'requête blocs "PT*", renuméroter attributs préfixe "P-", export coordonnées vers excel',
+    label: 'Livraison DWG',
+    prompt: 'audit, purge regapps, hachures arrière, textes devant, regenerer puis enregistrer dwg',
+  },
+  {
+    label: 'Calepinage + Renum.',
+    prompt: 'requête polylignes, calepiner tous les 5m bloc "PT", renuméroter attributs préfixe "P-"',
   },
   {
     label: 'Conditionnel (si/sinon)',
     prompt: 'scanner les blocs, si > 0 alors surbrillance sinon bilan',
   },
   {
-    label: 'Audit & Purge',
-    prompt: 'nettoyage dwg, purger blocs inutilisés puis zoom',
+    label: 'BURST + Purge',
+    prompt: 'requête blocs, validation, eclater blocs burst, purge blocs inutilisés',
   },
 ];
 
@@ -49,7 +74,7 @@ const QUICK_COLOR_SUGGESTIONS = [
 ];
 
 interface AutocompleteContext {
-  kind: 'layer' | 'block' | 'color';
+  kind: 'layer' | 'block' | 'color' | 'command';
   query: string;
   replaceStart: number;
   replaceEnd: number;
@@ -92,6 +117,10 @@ interface WorkflowPromptBarProps {
   onClearUnknownSegment: () => void;
   onAssignUnknownSegment: (segment: string, opt: PromptIntentOption) => void;
   onSaveCurrentAsMacro: () => void;
+  onSaveTrainedActionChain: (rule: PromptMappingRule, loadToCanvas?: boolean) => void;
+  onInstallNativePacks: (packIds?: string[]) => void;
+  onTestRuleInPrompt: (rule: PromptMappingRule) => void;
+  onLoadRuleToCanvas: (rule: PromptMappingRule) => void;
   onAddEmptyRule: () => void;
   onUpdateRule: (index: number, nextRule: PromptMappingRule) => void;
   onDeleteRule: (ruleId: string) => void;
@@ -135,6 +164,10 @@ export const WorkflowPromptBar: React.FC<WorkflowPromptBarProps> = ({
   onClearUnknownSegment,
   onAssignUnknownSegment,
   onSaveCurrentAsMacro,
+  onSaveTrainedActionChain,
+  onInstallNativePacks,
+  onTestRuleInPrompt,
+  onLoadRuleToCanvas,
   onAddEmptyRule,
   onUpdateRule,
   onDeleteRule,
@@ -145,6 +178,26 @@ export const WorkflowPromptBar: React.FC<WorkflowPromptBarProps> = ({
   const [cursorPos, setCursorPos] = useState(0);
   const [activeSuggestionIdx, setActiveSuggestionIdx] = useState(0);
   const [isInputFocused, setIsInputFocused] = useState(false);
+  const [copiedLisp, setCopiedLisp] = useState(false);
+
+  const previewNativeChain = useMemo(() => {
+    if (!promptPreview) return null;
+    const searchNode = promptPreview.workflow.nodes.find((n) => n.type === 'source_search_cad');
+    if (!searchNode) return null;
+    const downstreamNodes = promptPreview.workflow.nodes.filter((n) => n.id !== searchNode.id);
+    return compileSearchNodeToNativeChain(searchNode.config || {}, { downstreamNodes });
+  }, [promptPreview]);
+
+  const handleCopyPreviewLisp = async () => {
+    if (!previewNativeChain) return;
+    try {
+      await navigator.clipboard?.writeText(previewNativeChain.lispScript);
+      setCopiedLisp(true);
+      window.setTimeout(() => setCopiedLisp(false), 1600);
+    } catch {
+      // Clipboard may be restricted
+    }
+  };
 
   const autocomplete = useMemo<AutocompleteContext | null>(() => {
     if (!isInputFocused) return null;
@@ -204,6 +257,28 @@ export const WorkflowPromptBar: React.FC<WorkflowPromptBarProps> = ({
           kind: 'color',
           query: colorMatch[1],
           replaceStart: cursorPos - colorMatch[1].length,
+          replaceEnd: cursorPos,
+          items,
+        };
+      }
+    }
+
+    const cmdMatch = beforeCursor.match(/(?:^|[,;>\s])(_\.?-?[A-Za-z0-9-]*)$/);
+    if (cmdMatch) {
+      const q = cmdMatch[1].toLowerCase();
+      const items = CAD_COMMAND_PRESETS.filter(
+        (p) =>
+          p.command.toLowerCase().includes(q) ||
+          p.label.toLowerCase().includes(q) ||
+          (p.aliases || []).some((a) => a.toLowerCase().includes(q))
+      )
+        .slice(0, 7)
+        .map((p) => ({ value: p.command, meta: p.category || 'AutoCAD' }));
+      if (items.length > 0) {
+        return {
+          kind: 'command',
+          query: cmdMatch[1],
+          replaceStart: cursorPos - cmdMatch[1].length,
           replaceEnd: cursorPos,
           items,
         };
@@ -414,7 +489,7 @@ export const WorkflowPromptBar: React.FC<WorkflowPromptBarProps> = ({
                   }}
                   rows={2}
                   placeholder={
-                    'Ex: exporter les coordonnées des blocs "PT*" vers excel · ou · mettre les blocs VANNE* du calque VRD sur le calque EAU et coloriser en vert'
+                    'Ex: chercher bloc "pt " et coloriser en rouge · chercher bloc "*door*" et encadrer les · exporter les coordonnées des blocs "PT*" vers excel'
                   }
                   className="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-emerald-500 resize-y"
                 />
@@ -426,7 +501,9 @@ export const WorkflowPromptBar: React.FC<WorkflowPromptBarProps> = ({
                         ? 'Calques DWG :'
                         : autocomplete.kind === 'block'
                           ? 'Blocs DWG :'
-                          : 'Couleurs :'}
+                          : autocomplete.kind === 'command'
+                            ? 'Commandes AutoCAD :'
+                            : 'Couleurs :'}
                     </span>
                     {autocomplete.items.map((item, idx) => (
                       <button
@@ -509,8 +586,8 @@ export const WorkflowPromptBar: React.FC<WorkflowPromptBarProps> = ({
               >
                 <Wand2 size={11} />
                 {showPromptMapping
-                  ? `Masquer Mémoire (${promptMappings.length})`
-                  : `Mémoire & Mapping (${promptMappings.length})`}
+                  ? `Masquer Entraînement (${promptMappings.length})`
+                  : `Entraîner & Mémoire (${promptMappings.length})`}
               </button>
               {PROMPT_EXAMPLES.map((ex) => (
                 <button
@@ -527,11 +604,17 @@ export const WorkflowPromptBar: React.FC<WorkflowPromptBarProps> = ({
 
             {showPromptMapping && (
               <WorkflowMappingPanel
+                promptText={promptText}
+                promptPreview={promptPreview}
                 promptMappings={promptMappings}
                 selectedUnknownSegment={selectedUnknownSegment}
                 onClearSelectedUnknown={onClearUnknownSegment}
                 onAssignUnknownSegment={onAssignUnknownSegment}
                 onSaveCurrentAsMacro={onSaveCurrentAsMacro}
+                onSaveTrainedActionChain={onSaveTrainedActionChain}
+                onInstallNativePacks={onInstallNativePacks}
+                onTestRuleInPrompt={onTestRuleInPrompt}
+                onLoadRuleToCanvas={onLoadRuleToCanvas}
                 onAddEmptyRule={onAddEmptyRule}
                 onUpdateRule={onUpdateRule}
                 onDeleteRule={onDeleteRule}
@@ -659,6 +742,39 @@ export const WorkflowPromptBar: React.FC<WorkflowPromptBarProps> = ({
                         </button>
                       ))}
                     </div>
+                    {previewNativeChain && (
+                      <div className="rounded-lg border border-sky-200/80 dark:border-sky-900/70 bg-sky-50/50 dark:bg-sky-950/25 px-2.5 py-2 flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                          <Terminal size={12} className="text-sky-600 dark:text-sky-400 shrink-0" />
+                          <span className="text-[10px] font-semibold text-sky-800 dark:text-sky-200">
+                            Chaîne native :
+                          </span>
+                          {previewNativeChain.summaryBadges.map((b) => (
+                            <span
+                              key={b}
+                              className="px-1.5 py-0.5 rounded bg-white/80 dark:bg-slate-900 border border-sky-200 dark:border-sky-800 text-[9.5px] font-mono text-sky-700 dark:text-sky-300"
+                            >
+                              {b}
+                            </span>
+                          ))}
+                          <span className="text-[9.5px] font-mono text-slate-500 dark:text-slate-400 truncate max-w-[300px]">
+                            {previewNativeChain.ssgetFilter}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleCopyPreviewLisp}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-sky-300 dark:border-sky-800 bg-white dark:bg-slate-900 hover:border-sky-500 text-[10px] font-medium text-sky-700 dark:text-sky-300 shrink-0"
+                        >
+                          {copiedLisp ? (
+                            <Check size={10} className="text-emerald-500" />
+                          ) : (
+                            <Copy size={10} />
+                          )}
+                          {copiedLisp ? 'LISP copié' : 'Copier LISP'}
+                        </button>
+                      </div>
+                    )}
                     {promptPreview.warnings.length > 0 && (
                       <div className="text-[10px] text-amber-700 dark:text-amber-300 space-y-0.5">
                         {promptPreview.warnings.slice(0, 4).map((w, i) => (
