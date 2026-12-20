@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PauseCircle } from 'lucide-react';
 import { useToast } from '../../ToastContext';
 import WorkflowGraphCanvas from './WorkflowGraphCanvas';
@@ -37,6 +37,8 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
   const [inspectHelpActive, setInspectHelpActive] = useState(false);
   const [tourActive, setTourActive] = useState(false);
   const [tourStep, setTourStep] = useState(0);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const toggleFullscreen = useCallback(() => setIsFullscreen((prev) => !prev), []);
 
   const editor = useWorkflowEditor({
     initialWorkflow: WORKFLOW_TEMPLATES[0],
@@ -155,13 +157,37 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
     [editor.selectedNodeId, editor.setSelectedNodeId, editor.workflow.nodes]
   );
 
+  useEffect(() => {
+    if (!isFullscreen) return;
+    if (!isActive) {
+      setIsFullscreen(false);
+      return;
+    }
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape') return;
+      if (inspectHelpActive || tourActive || library.saveAsModal) return;
+      ev.preventDefault();
+      setIsFullscreen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isFullscreen, isActive, inspectHelpActive, tourActive, library.saveAsModal]);
+
   return (
-    <div className="h-full w-full flex flex-col bg-slate-50 dark:bg-slate-950 overflow-hidden">
+    <div
+      data-wf-fullscreen={isFullscreen ? 'true' : 'false'}
+      className={
+        isFullscreen
+          ? 'fixed inset-0 z-[150] h-screen w-screen flex flex-col bg-slate-50 dark:bg-slate-950 overflow-hidden'
+          : 'h-full w-full flex flex-col bg-slate-50 dark:bg-slate-950 overflow-hidden'
+      }
+    >
       <WorkflowToolbar
         workflow={editor.workflow}
         savedWorkflows={library.savedWorkflows}
         activeFile={activeFile}
         showPalette={showPalette}
+        isFullscreen={isFullscreen}
         dryRun={execution.dryRun}
         isRunning={execution.isRunning}
         inspectHelpActive={inspectHelpActive}
@@ -195,6 +221,7 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
           setTourStep(0);
           setTourActive(true);
         }}
+        onToggleFullscreen={toggleFullscreen}
       />
 
       {execution.pendingPause && (

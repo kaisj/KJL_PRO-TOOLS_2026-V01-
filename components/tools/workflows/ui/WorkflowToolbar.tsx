@@ -7,6 +7,8 @@ import {
   FilePlus2,
   FolderOpen,
   GitBranch,
+  Maximize2,
+  Minimize2,
   PanelLeftClose,
   PanelLeftOpen,
   Play,
@@ -29,6 +31,7 @@ interface WorkflowToolbarProps {
   savedWorkflows: WorkflowDefinition[];
   activeFile: string;
   showPalette: boolean;
+  isFullscreen?: boolean;
   dryRun: boolean;
   isRunning: boolean;
   inspectHelpActive: boolean;
@@ -55,6 +58,7 @@ interface WorkflowToolbarProps {
   onStopPipeline: () => void;
   onToggleInspectHelp: () => void;
   onStartTour: () => void;
+  onToggleFullscreen?: () => void;
 }
 
 export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
@@ -62,6 +66,7 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
   savedWorkflows,
   activeFile,
   showPalette,
+  isFullscreen = false,
   dryRun,
   isRunning,
   inspectHelpActive,
@@ -88,6 +93,7 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
   onStopPipeline,
   onToggleInspectHelp,
   onStartTour,
+  onToggleFullscreen,
 }) => {
   const [showTemplateMenu, setShowTemplateMenu] = useState(false);
   const [menuSearch, setMenuSearch] = useState('');
@@ -459,6 +465,29 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
           onToggleInspectHelp={onToggleInspectHelp}
           onStartTour={onStartTour}
         />
+
+        {onToggleFullscreen && (
+          <button
+            type="button"
+            onClick={onToggleFullscreen}
+            aria-pressed={isFullscreen}
+            title={
+              isFullscreen
+                ? 'Quitter le mode plein écran (Échap)'
+                : 'Passer Workflows Studio en plein écran'
+            }
+            className={`px-2.5 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+              isFullscreen
+                ? 'border-emerald-500 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
+                : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-200 hover:border-emerald-500'
+            }`}
+          >
+            {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+            <span className="hidden sm:inline">
+              {isFullscreen ? 'Quitter (Échap)' : 'Plein écran'}
+            </span>
+          </button>
+        )}
       </div>
     </header>
   );
