@@ -98,6 +98,16 @@ export const HELP_HOTSPOTS: HelpHotspotItem[] = [
     placement: 'bottom',
   },
   {
+    id: 'canvas-style',
+    title: 'Thèmes et fonds du canevas',
+    zone: 'Contrôles du canevas',
+    summary:
+      'Personnalisez l’espace de travail avec cinq ambiances (Studio clair, Graphite, Aurora, Papier chaud et Menthe), puis choisissez un fond à points, quadrillé ou uni.',
+    gesture: 'Fond → choisir une ambiance et un motif',
+    cadTip: 'Le thème et le motif choisis sont mémorisés localement sur cet appareil.',
+    placement: 'top',
+  },
+  {
     id: 'canvas-controls',
     title: 'Outils de cadrage & routage',
     zone: 'Bas gauche du canevas',

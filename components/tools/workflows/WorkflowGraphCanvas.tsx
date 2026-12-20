@@ -23,6 +23,7 @@ import {
   Network,
   Palette,
   PauseCircle,
+  Paintbrush,
   Plus,
   Move,
   Repeat,
@@ -58,6 +59,68 @@ import {
 
 export const NODE_WIDTH = 272;
 export const NODE_HEIGHT = 104;
+
+type WorkflowCanvasThemeId = 'studio' | 'graphite' | 'aurora' | 'paper' | 'mint';
+type WorkflowCanvasPattern = 'dots' | 'grid' | 'none';
+
+const WORKFLOW_CANVAS_THEMES: Array<{
+  id: WorkflowCanvasThemeId;
+  label: string;
+  backgroundColor: string;
+  preview: string;
+  overlays: string[];
+  dotColor: string;
+  lineColor: string;
+}> = [
+  {
+    id: 'studio',
+    label: 'Studio clair',
+    backgroundColor: '#f8fafc',
+    preview: 'linear-gradient(135deg, #f8fafc, #e2e8f0)',
+    overlays: [],
+    dotColor: 'rgba(100, 116, 139, 0.28)',
+    lineColor: 'rgba(100, 116, 139, 0.14)',
+  },
+  {
+    id: 'graphite',
+    label: 'Graphite',
+    backgroundColor: '#111827',
+    preview: 'linear-gradient(135deg, #111827, #334155)',
+    overlays: [],
+    dotColor: 'rgba(148, 163, 184, 0.28)',
+    lineColor: 'rgba(148, 163, 184, 0.13)',
+  },
+  {
+    id: 'aurora',
+    label: 'Aurora',
+    backgroundColor: '#0b1020',
+    preview: 'linear-gradient(135deg, #0b1020 15%, #155e75 58%, #6d28d9)',
+    overlays: [
+      'radial-gradient(ellipse at 18% 24%, rgba(20, 184, 166, 0.22), transparent 46%)',
+      'radial-gradient(ellipse at 84% 72%, rgba(139, 92, 246, 0.24), transparent 48%)',
+    ],
+    dotColor: 'rgba(148, 163, 184, 0.24)',
+    lineColor: 'rgba(148, 163, 184, 0.12)',
+  },
+  {
+    id: 'paper',
+    label: 'Papier chaud',
+    backgroundColor: '#f4efe6',
+    preview: 'linear-gradient(135deg, #f4efe6, #e7d7c2)',
+    overlays: [],
+    dotColor: 'rgba(120, 90, 60, 0.24)',
+    lineColor: 'rgba(120, 90, 60, 0.12)',
+  },
+  {
+    id: 'mint',
+    label: 'Menthe',
+    backgroundColor: '#ecfdf5',
+    preview: 'linear-gradient(135deg, #ecfdf5, #a7f3d0)',
+    overlays: ['radial-gradient(ellipse at 78% 18%, rgba(16, 185, 129, 0.12), transparent 55%)'],
+    dotColor: 'rgba(5, 150, 105, 0.24)',
+    lineColor: 'rgba(5, 150, 105, 0.12)',
+  },
+];
 
 interface ViewportState {
   x: number;
@@ -444,6 +507,25 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
       return true;
     }
   });
+  const [canvasTheme, setCanvasTheme] = useState<WorkflowCanvasThemeId>(() => {
+    try {
+      const saved = localStorage.getItem('kjl.wf.canvasTheme');
+      return WORKFLOW_CANVAS_THEMES.some((theme) => theme.id === saved)
+        ? saved as WorkflowCanvasThemeId
+        : 'studio';
+    } catch {
+      return 'studio';
+    }
+  });
+  const [canvasPattern, setCanvasPattern] = useState<WorkflowCanvasPattern>(() => {
+    try {
+      const saved = localStorage.getItem('kjl.wf.canvasPattern');
+      return saved === 'grid' || saved === 'none' || saved === 'dots' ? saved : 'dots';
+    } catch {
+      return 'dots';
+    }
+  });
+  const [showCanvasStyleMenu, setShowCanvasStyleMenu] = useState(false);
   const [alignGuides, setAlignGuides] = useState<{ x?: number; y?: number }>({});
   const [marquee, setMarquee] = useState<{
     x1: number;
@@ -487,6 +569,24 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
       }
       return next;
     });
+  }, []);
+
+  const selectCanvasTheme = useCallback((themeId: WorkflowCanvasThemeId) => {
+    setCanvasTheme(themeId);
+    try {
+      localStorage.setItem('kjl.wf.canvasTheme', themeId);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const selectCanvasPattern = useCallback((pattern: WorkflowCanvasPattern) => {
+    setCanvasPattern(pattern);
+    try {
+      localStorage.setItem('kjl.wf.canvasPattern', pattern);
+    } catch {
+      // Ignore storage errors
+    }
   }, []);
 
   const panStartRef = useRef<{
@@ -867,6 +967,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
           }
         }
       } else if (ev.key === 'Escape') {
+        setShowCanvasStyleMenu(false);
         setQuickAddMenu(null);
         setWireDraft(null);
         setMarquee(null);
@@ -899,6 +1000,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
 
   const handleCanvasPointerDown = (ev: React.PointerEvent<HTMLDivElement>) => {
     if (ev.button !== 0 && ev.button !== 1) return;
+    setShowCanvasStyleMenu(false);
     setQuickAddMenu(null);
 
     const startMarquee = ev.button === 0 && (toolMode === 'select' || ev.shiftKey);
@@ -950,6 +1052,21 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
   };
 
   const gridSpacing = Math.max(12, 20 * viewport.zoom);
+  const activeCanvasTheme = WORKFLOW_CANVAS_THEMES.find((theme) => theme.id === canvasTheme) || WORKFLOW_CANVAS_THEMES[0];
+  const canvasPatternLayers = canvasPattern === 'dots'
+    ? [`radial-gradient(circle, ${activeCanvasTheme.dotColor} 1px, transparent 1px)`]
+    : canvasPattern === 'grid'
+      ? [
+          `linear-gradient(to right, ${activeCanvasTheme.lineColor} 1px, transparent 1px)`,
+          `linear-gradient(to bottom, ${activeCanvasTheme.lineColor} 1px, transparent 1px)`,
+        ]
+      : [];
+  const canvasBackgroundLayers = [...activeCanvasTheme.overlays, ...canvasPatternLayers];
+  const canvasBackgroundSize = [
+    ...activeCanvasTheme.overlays.map(() => 'auto'),
+    ...canvasPatternLayers.map(() => `${canvasPattern === 'dots' ? gridSpacing : gridSpacing * 2}px ${canvasPattern === 'dots' ? gridSpacing : gridSpacing * 2}px`),
+  ];
+  const canvasBackgroundPosition = canvasBackgroundLayers.map(() => `${viewport.x}px ${viewport.y}px`);
   const allSelectedDisabled =
     effectiveSelectedIds.length > 0 &&
     effectiveSelectedIds.every((id) => nodeMap.get(id)?.disabled);
@@ -967,7 +1084,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
       data-wf-help="canvas-graph"
       onWheel={handleWheel}
       onPointerDown={handleCanvasPointerDown}
-      className={`relative w-full h-full overflow-hidden select-none bg-slate-50 dark:bg-slate-950 ${
+      className={`relative w-full h-full overflow-hidden select-none ${
         toolMode === 'select'
           ? 'cursor-crosshair'
           : isPanning
@@ -975,11 +1092,10 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
             : 'cursor-grab'
       }`}
       style={{
-        backgroundImage: snapToGrid
-          ? 'radial-gradient(circle, rgba(148, 163, 184, 0.38) 1px, transparent 1px)'
-          : 'none',
-        backgroundSize: `${gridSpacing}px ${gridSpacing}px`,
-        backgroundPosition: `${viewport.x}px ${viewport.y}px`,
+        backgroundColor: activeCanvasTheme.backgroundColor,
+        backgroundImage: canvasBackgroundLayers.length > 0 ? canvasBackgroundLayers.join(', ') : 'none',
+        backgroundSize: canvasBackgroundSize.join(', '),
+        backgroundPosition: canvasBackgroundPosition.join(', '),
       }}
     >
       {/* Transformed Stage */}
@@ -1661,6 +1777,93 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
         }}
       />
 
+      {showCanvasStyleMenu && (
+        <section
+          id="workflow-canvas-style-menu"
+          aria-label="Thèmes et fonds du canevas"
+          onPointerDown={(event) => event.stopPropagation()}
+          className="absolute bottom-[4.25rem] left-4 z-50 w-[min(21rem,calc(100%-2rem))] rounded-2xl border border-slate-200 bg-white/95 p-4 shadow-2xl shadow-slate-950/15 backdrop-blur-xl dark:border-slate-700 dark:bg-slate-900/95"
+        >
+          <div className="mb-3 flex items-start justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">Ambiance du canevas</h3>
+              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">Personnalise ton espace de travail.</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowCanvasStyleMenu(false)}
+              aria-label="Fermer les thèmes du canevas"
+              className="rounded-lg px-2 py-1 text-xs text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              Fermer
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2" role="group" aria-label="Choisir un thème">
+            {WORKFLOW_CANVAS_THEMES.map((theme) => {
+              const selected = canvasTheme === theme.id;
+              return (
+                <button
+                  key={theme.id}
+                  type="button"
+                  onClick={() => selectCanvasTheme(theme.id)}
+                  aria-pressed={selected}
+                  className={`group flex items-center gap-2 rounded-xl border p-2 text-left transition-all hover:-translate-y-0.5 hover:shadow-md ${
+                    selected
+                      ? 'border-emerald-500 bg-emerald-50/80 ring-2 ring-emerald-500/15 dark:bg-emerald-950/30'
+                      : 'border-slate-200 bg-white/70 hover:border-slate-300 dark:border-slate-700 dark:bg-slate-950/50 dark:hover:border-slate-500'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className="h-9 w-12 shrink-0 rounded-lg border border-black/10 shadow-inner"
+                    style={{ background: theme.preview }}
+                  />
+                  <span className="min-w-0">
+                    <span className="block truncate text-[11px] font-semibold text-slate-800 dark:text-slate-100">{theme.label}</span>
+                    <span className="block text-[9px] text-slate-500 dark:text-slate-400">{selected ? 'Actif' : 'Appliquer'}</span>
+                  </span>
+                  {selected && <span className="ml-auto text-xs font-bold text-emerald-600 dark:text-emerald-400">✓</span>}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="mt-4 border-t border-slate-200 pt-3 dark:border-slate-700">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">Motif de fond</span>
+              <span className="text-[9px] text-slate-400">enregistré sur cet appareil</span>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Motif de fond">
+              {([
+                { id: 'dots', label: 'Points', sample: 'radial-gradient(circle, #94a3b8 1px, transparent 1px)' },
+                { id: 'grid', label: 'Grille', sample: 'linear-gradient(to right, #94a3b8 1px, transparent 1px), linear-gradient(to bottom, #94a3b8 1px, transparent 1px)' },
+                { id: 'none', label: 'Uni', sample: 'none' },
+              ] as const).map((pattern) => (
+                <button
+                  key={pattern.id}
+                  type="button"
+                  onClick={() => selectCanvasPattern(pattern.id)}
+                  aria-pressed={canvasPattern === pattern.id}
+                  className={`rounded-lg border p-1.5 transition-colors ${
+                    canvasPattern === pattern.id
+                      ? 'border-sky-500 bg-sky-50 text-sky-800 dark:bg-sky-950/40 dark:text-sky-200'
+                      : 'border-slate-200 text-slate-600 hover:border-slate-400 dark:border-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  <span
+                    aria-hidden="true"
+                    className="mb-1 block h-7 rounded-md border border-slate-200/70 dark:border-slate-700/70"
+                    style={{ backgroundColor: activeCanvasTheme.backgroundColor, backgroundImage: pattern.sample, backgroundSize: pattern.id === 'grid' ? '8px 8px, 8px 8px' : '8px 8px' }}
+                  />
+                  <span className="block text-[10px] font-medium">{pattern.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* Bottom-Left Canvas Controls */}
       <div
         data-wf-help="canvas-controls"
@@ -1699,8 +1902,8 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
           aria-pressed={snapToGrid}
           title={
             snapToGrid
-              ? 'Magnétisme grille 20 px activé (maintenir Alt pour désactiver temporairement)'
-              : 'Activer le magnétisme grille 20 px et les guides d’alignement'
+              ? 'Magnétisme activé (maintenir Alt pour désactiver temporairement)'
+              : 'Activer le magnétisme et les guides d’alignement'
           }
           className={`px-2 py-1.5 rounded-lg text-[11px] font-medium flex items-center gap-1 whitespace-nowrap transition-colors ${
             snapToGrid
@@ -1709,7 +1912,23 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
           }`}
         >
           <Magnet size={13} />
-          Grille
+          Aimant
+        </button>
+        <button
+          type="button"
+          onClick={() => setShowCanvasStyleMenu((open) => !open)}
+          aria-expanded={showCanvasStyleMenu}
+          aria-controls="workflow-canvas-style-menu"
+          data-wf-help="canvas-style"
+          title="Choisir un thème et un motif de fond"
+          className={`px-2 py-1.5 rounded-lg text-[11px] font-medium flex items-center gap-1 whitespace-nowrap transition-colors ${
+            showCanvasStyleMenu
+              ? 'bg-violet-500/15 text-violet-700 dark:text-violet-300'
+              : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+          }`}
+        >
+          <Paintbrush size={13} />
+          Fond
         </button>
         <div className="w-px h-4 bg-slate-200 dark:bg-slate-800 mx-0.5" />
         <button

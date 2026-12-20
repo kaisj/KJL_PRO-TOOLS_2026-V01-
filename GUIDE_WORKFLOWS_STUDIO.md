@@ -57,7 +57,13 @@ Le bouton **Vérifier** contrôle le graphe avant son lancement et présente un 
 
 Les erreurs structurelles bloquent l’exécution. Les avertissements peuvent être confirmés explicitement ; cliquer sur le nom d’une étape dans le rapport la sélectionne dans le canevas.
 
-### 6) Correctif UX
+### 6) Thèmes et fonds interactifs du canevas
+Le bouton **Fond** dans les contrôles du canevas ouvre un sélecteur d’apparence :
+- cinq thèmes : **Studio clair**, **Graphite**, **Aurora**, **Papier chaud** et **Menthe**
+- trois motifs de fond : **Points**, **Grille** ou **Uni**
+- préférences mémorisées localement sur l’appareil ; le magnétisme des nœuds reste indépendant du motif choisi
+
+### 7) Correctif UX
 - Le scroll dans la liste **« Chaîner une étape »** ne zoome plus le canevas quand le pointeur est au-dessus du menu.
 
 ---
