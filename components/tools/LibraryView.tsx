@@ -19,6 +19,7 @@ import DocumentVisualizer from './DocumentVisualizer';
 import BlockThumbnail from '../BlockThumbnail';
 import { useToast } from '../ToastContext';
 import { matchesWildcard, matchesAnyWildcard } from '../../utils/wildcardMatch';
+import { asRecord, normalizeAssets, normalizeBrowseFsResponse, normalizeCollections, responseArray } from '../../utils/libraryResponse';
 
 interface Asset {
   id: string;
@@ -142,7 +143,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
   const loadLibraryFolders = async (syncLocalPath: boolean = false) => {
     try {
       const state = await CADService.getLibraryFolders();
-      setLibraries(state.libraries || []);
+      setLibraries(Array.isArray(state.libraries) ? state.libraries : []);
       setActiveLibrary(state.activeLibrary || null);
       if (state.activeLibrary?.path && (syncLocalPath || !localPath)) {
         setLocalPath(state.activeLibrary.path);
@@ -172,7 +173,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
     setLoading(true);
     try {
       const data = await CADService.getLibraryAssets(lib?.id);
-      setAssets(Array.isArray(data) ? data : []);
+      setAssets(normalizeAssets(data, 'assets', 'items', 'content'));
     } catch (e) {
       console.warn(e);
       addToast("Erreur lors de l'indexation des fichiers CAO de la bibliothèque.", 'error');
@@ -188,7 +189,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
     setLocalError(null);
     try {
       const data = await CADService.getLocalLibraryContent(targetPath, recursive);
-      setLocalItems(Array.isArray(data) ? data : []);
+      setLocalItems(normalizeAssets(data, 'content', 'items', 'assets'));
     } catch (e: any) {
       console.warn(e);
       const msg = e?.message || `Échec de lecture du dossier "${targetPath}".`;
@@ -218,9 +219,17 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
     setLoading(true);
     setDuplicatesError(null);
     try {
-      const groups = await CADService.getAllDuplicates(targetPath, duplicateAlgo);
-      setDuplicateGroups(groups || []);
-      if (groups && groups.length > 0) {
+      const response = await CADService.getAllDuplicates(targetPath, duplicateAlgo);
+      const rawGroups = responseArray(response, 'duplicates', 'groups');
+      const groups: DuplicateGroup[] = rawGroups.map((group, index) => {
+        const raw = asRecord(group);
+        return {
+          hash: String(raw.hash || raw.name || `duplicate-${index}`),
+          items: normalizeAssets(raw.items, 'items'),
+        };
+      }).filter((group) => group.items.length > 0);
+      setDuplicateGroups(groups);
+      if (groups.length > 0) {
         setSelectedDuplicateHash(groups[0].hash);
       } else {
         setSelectedDuplicateHash(null);
@@ -252,7 +261,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
   const fetchVirtualCollections = async () => {
     try {
       const colls = await CADService.getVirtualCollections();
-      setVirtualCollections(colls || {});
+      setVirtualCollections(normalizeCollections(colls));
     } catch (e) {
       console.warn(e);
     }
@@ -287,7 +296,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
   const handleSelectSavedLibrary = async (lib: LibraryFolderEntry) => {
     try {
       const state = await CADService.activateLibraryFolder(lib.id);
-      setLibraries(state.libraries || []);
+      setLibraries(Array.isArray(state.libraries) ? state.libraries : []);
       setActiveLibrary(state.activeLibrary || lib);
       setLocalPath(state.activeLibrary?.path || lib.path);
       setActiveCollectionName(null);
@@ -313,7 +322,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
     setFsError(null);
     try {
       const res = await CADService.browseFileSystem(pathToOpen);
-      setFsBrowser(res);
+      setFsBrowser(normalizeBrowseFsResponse(res, pathToOpen));
     } catch (e: any) {
       setFsError(formatFolderApiError(e, 'Impossible de lister ce dossier.'));
     } finally {
@@ -371,7 +380,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
     try {
       if (folderModalMode === 'add') {
         const res = await CADService.addLibraryFolder(cleanPath, modalNameInput.trim() || undefined, true);
-        setLibraries(res.libraries || []);
+        setLibraries(Array.isArray(res.libraries) ? res.libraries : []);
         setActiveLibrary(res.activeLibrary || null);
         if (res.activeLibrary?.path) {
           setLocalPath(res.activeLibrary.path);
@@ -388,7 +397,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
           path: cleanPath,
           name: modalNameInput.trim() || undefined,
         });
-        setLibraries(res.libraries || []);
+        setLibraries(Array.isArray(res.libraries) ? res.libraries : []);
         setActiveLibrary(res.activeLibrary || null);
         if (res.activeLibrary?.id === editingLibrary.id && res.activeLibrary.path) {
           setLocalPath(res.activeLibrary.path);
@@ -416,7 +425,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       confirmLabel: 'Retirer de la liste',
       onConfirm: async () => {
         const state = await CADService.removeLibraryFolder(lib.id);
-        setLibraries(state.libraries || []);
+        setLibraries(Array.isArray(state.libraries) ? state.libraries : []);
         setActiveLibrary(state.activeLibrary || null);
         if (state.activeLibrary?.path) {
           setLocalPath(state.activeLibrary.path);
@@ -1407,7 +1416,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
 
                               {asset.tags && asset.tags.length > 0 && (
                                 <div className="flex flex-wrap gap-1 py-1">
-                                  {asset.tags.map((t, i) => (
+                                  {(asset.tags || []).map((t, i) => (
                                     <span key={i} className="text-[7px] bg-slate-100 dark:bg-slate-850 px-1 py-0.5 rounded font-black text-slate-400 uppercase tracking-tighter">#{t}</span>
                                   ))}
                                 </div>
@@ -1508,7 +1517,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
                                 <td className="p-3 max-w-[120px] truncate">
                                   {asset.tags && asset.tags.length > 0 ? (
                                     <div className="flex gap-1 overflow-x-auto scrollbar-none">
-                                      {asset.tags.map((t, idx) => (
+                                      {(asset.tags || []).map((t, idx) => (
                                         <span key={idx} className="bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-300 font-extrabold text-[7px] uppercase tracking-tighter px-1 rounded">
                                           #{t}
                                         </span>
@@ -2019,7 +2028,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
                     <div className="space-y-1">
                       <span className="text-[8px] font-black uppercase tracking-widest text-slate-400">Section Tags</span>
                       <div className="flex flex-wrap gap-1.5">
-                        {current.tags.map((t, i) => (
+                        {(current.tags || []).map((t, i) => (
                           <span key={i} className="text-[9px] font-bold bg-slate-100 dark:bg-slate-850 border border-slate-200/50 dark:border-slate-800/50 text-slate-600 dark:text-slate-300 px-2 py-0.5 rounded-full uppercase tracking-tighter">
                             #{t}
                           </span>
@@ -2174,7 +2183,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
                 <div className="p-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 flex-wrap">
                   <span className="text-[9px] font-black uppercase tracking-widest text-slate-500">Explorateur PC intégré</span>
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    {fsBrowser?.drives.map((d) => (
+                    {(fsBrowser?.drives || []).map((d) => (
                       <button
                         key={d.path}
                         type="button"
@@ -2184,7 +2193,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
                         {d.name}
                       </button>
                     ))}
-                    {fsBrowser?.quickPlaces.map((qp) => (
+                    {(fsBrowser?.quickPlaces || []).map((qp) => (
                       <button
                         key={qp.path}
                         type="button"
@@ -2237,7 +2246,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
                       Aucun sous-dossier visible ici
                     </div>
                   ) : (
-                    fsBrowser?.directories.map((dir) => (
+                    (fsBrowser?.directories || []).map((dir) => (
                       <button
                         key={dir.path}
                         type="button"
