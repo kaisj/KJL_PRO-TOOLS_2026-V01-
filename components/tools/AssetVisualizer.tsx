@@ -4,6 +4,7 @@ import {
   RefreshCw, Layers, Play, Pause, AlertCircle
 } from 'lucide-react';
 import { CADService } from '../../bridge';
+import { normalizeAssetGeometry } from '../../utils/assetGeometry';
 
 interface Point3D {
   x: number;
@@ -47,9 +48,10 @@ const AssetVisualizer: React.FC<AssetVisualizerProps> = ({
       try {
         const data = await CADService.getAssetGeometry(assetId, filePath);
         if (!alive) return;
-        setGeometry(data);
-        if (data?.states && data.states.length > 0) {
-          setSelectedState(data.states[0]);
+        const normalizedGeometry = normalizeAssetGeometry(data);
+        setGeometry(normalizedGeometry);
+        if (normalizedGeometry?.states.length) {
+          setSelectedState(normalizedGeometry.states[0]);
         } else {
           setSelectedState('Standard');
         }

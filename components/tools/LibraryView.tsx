@@ -497,7 +497,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
     if (!trimmed) return;
     try {
       const colls = await CADService.createVirtualCollection(trimmed);
-      setVirtualCollections(colls || {});
+      setVirtualCollections(normalizeCollections(colls));
       setNewCollectionName('');
       setCollectionModalOpen(false);
       addToast(`Collection virtuelle "${trimmed}" créée.`, 'success');
@@ -515,7 +515,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       danger: true,
       onConfirm: async () => {
         const colls = await CADService.deleteVirtualCollection(name);
-        setVirtualCollections(colls || {});
+        setVirtualCollections(normalizeCollections(colls));
         if (activeCollectionName === name) {
           setActiveCollectionName(null);
         }
@@ -622,7 +622,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
     try {
       const paths = getSelectedFilesPaths();
       const colls = await CADService.addToVirtualCollection(batchCollAssign, paths);
-      setVirtualCollections(colls || {});
+      setVirtualCollections(normalizeCollections(colls));
       addToast(`${paths.length} fichier(s) ajouté(s) à "${batchCollAssign}".`, 'success');
       setBatchCollAssign('');
       setSelectedLocalIds([]);
