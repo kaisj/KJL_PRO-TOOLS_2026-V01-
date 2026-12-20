@@ -90,6 +90,7 @@ L'espace de travail est organisé en 6 zones :
 3. **Palette gauche (Blocs de traitement)**
    - Nœuds par familles : **Sources & Lecture**, **Actions AutoCAD**, **Logique & Contrôle**, **Sorties & Livrables**
    - Clic pour ajouter un nœud
+   - En-tête **Blocs de traitement** repliable, ainsi que chaque famille (état mémorisé localement)
    - **Sync DWG** (calques/blocs/types de ligne selon contexte)
 
 4. **Canevas nodal (centre)**
