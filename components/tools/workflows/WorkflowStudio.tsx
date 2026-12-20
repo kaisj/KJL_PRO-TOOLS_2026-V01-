@@ -165,13 +165,13 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
     }
     const onKeyDown = (ev: KeyboardEvent) => {
       if (ev.key !== 'Escape') return;
-      if (inspectHelpActive || tourActive || library.saveAsModal) return;
+      if (inspectHelpActive || tourActive || library.saveAsModal || editor.selectedNodeIds.length > 1) return;
       ev.preventDefault();
       setIsFullscreen(false);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isFullscreen, isActive, inspectHelpActive, tourActive, library.saveAsModal]);
+  }, [isFullscreen, isActive, inspectHelpActive, tourActive, library.saveAsModal, editor.selectedNodeIds.length]);
 
   return (
     <div
@@ -341,17 +341,25 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
               edges={editor.workflow.edges}
               routingMode={editor.workflow.routingMode || 'bezier'}
               selectedNodeId={editor.selectedNodeId}
+              selectedNodeIds={editor.selectedNodeIds}
               selectedEdgeId={editor.selectedEdgeId}
               nodeStates={execution.nodeStates}
               edgeStates={execution.edgeStates}
               isRunning={execution.isRunning}
               onSelectNode={editor.setSelectedNodeId}
+              onSelectNodes={editor.setSelectedNodeIds}
+              onToggleSelectNode={editor.toggleSelectNode}
               onSelectEdge={editor.setSelectedEdgeId}
               onMoveNode={editor.moveNode}
+              onMoveNodes={editor.moveNodes}
               onConnectEdge={editor.connectEdge}
               onDeleteEdge={editor.deleteEdge}
               onDeleteNode={editor.deleteNode}
+              onDeleteNodes={editor.deleteNodes}
+              onDuplicateNodes={editor.duplicateNodes}
               onToggleDisableNode={editor.toggleDisableNode}
+              onToggleDisableNodes={editor.toggleDisableNodes}
+              onAlignNodes={editor.alignNodes}
               onQuickAddAfterNode={editor.quickAddAfterNode}
               onAutoLayout={editor.autoLayout}
               onToggleRoutingMode={editor.toggleRoutingMode}
@@ -371,7 +379,7 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
           />
         </div>
 
-        {editor.selectedNode && (
+        {editor.selectedNodeIds.length === 1 && editor.selectedNode && (
           <WorkflowInspector
             node={editor.selectedNode}
             execState={execution.nodeStates[editor.selectedNode.id]}

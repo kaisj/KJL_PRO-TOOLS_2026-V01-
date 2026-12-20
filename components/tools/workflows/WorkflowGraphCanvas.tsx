@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
+  BoxSelect,
   CheckCircle2,
   Crosshair,
   Eraser,
@@ -10,8 +11,11 @@ import {
   FileSpreadsheet,
   Filter,
   GitBranch,
+  Hand,
   Layers,
   Loader2,
+  Magnet,
+  Map as MapIcon,
   Maximize2,
   Minus,
   MousePointerClick,
@@ -37,6 +41,8 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import { aciHex } from '../../../utils/blockHighlightColors';
+import type { WorkflowAlignMode } from './hooks/useWorkflowEditor';
+import { WorkflowSelectionBar } from './ui/WorkflowSelectionBar';
 import {
   getCatalogItem,
   WORKFLOW_NODE_CATALOG,
@@ -65,13 +71,17 @@ interface WorkflowGraphCanvasProps {
   edges: WorkflowEdge[];
   routingMode: 'bezier' | 'orthogonal';
   selectedNodeId: string | null;
+  selectedNodeIds?: string[];
   selectedEdgeId: string | null;
   nodeStates: Record<string, NodeExecutionState>;
   edgeStates: Record<string, 'idle' | 'active' | 'success' | 'skipped' | 'error'>;
   isRunning: boolean;
   onSelectNode: (nodeId: string | null) => void;
+  onSelectNodes?: (nodeIds: string[]) => void;
+  onToggleSelectNode?: (nodeId: string) => void;
   onSelectEdge: (edgeId: string | null) => void;
   onMoveNode: (nodeId: string, x: number, y: number) => void;
+  onMoveNodes?: (updates: Array<{ id: string; x: number; y: number }>, mergeKey?: string) => void;
   onConnectEdge: (
     sourceId: string,
     sourcePort: 'out' | 'true' | 'false',
@@ -79,7 +89,11 @@ interface WorkflowGraphCanvasProps {
   ) => void;
   onDeleteEdge: (edgeId: string) => void;
   onDeleteNode: (nodeId: string) => void;
+  onDeleteNodes?: (nodeIds: string[]) => void;
+  onDuplicateNodes?: (nodeIds: string[]) => void;
   onToggleDisableNode: (nodeId: string) => void;
+  onToggleDisableNodes?: (nodeIds: string[]) => void;
+  onAlignNodes?: (nodeIds: string[], mode: WorkflowAlignMode) => void;
   onQuickAddAfterNode: (
     sourceNodeId: string,
     sourcePort: 'out' | 'true' | 'false',
@@ -386,24 +400,94 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
   edges,
   routingMode,
   selectedNodeId,
+  selectedNodeIds,
   selectedEdgeId,
   nodeStates,
   edgeStates,
   isRunning,
   onSelectNode,
+  onSelectNodes,
+  onToggleSelectNode,
   onSelectEdge,
   onMoveNode,
+  onMoveNodes,
   onConnectEdge,
   onDeleteEdge,
   onDeleteNode,
+  onDeleteNodes,
+  onDuplicateNodes,
   onToggleDisableNode,
+  onToggleDisableNodes,
+  onAlignNodes,
   onQuickAddAfterNode,
   onAutoLayout,
   onToggleRoutingMode,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState<ViewportState>({ x: 40, y: 40, zoom: 0.92 });
+  const [containerSize, setContainerSize] = useState({ width: 960, height: 600 });
   const [isPanning, setIsPanning] = useState(false);
+  const [toolMode, setToolMode] = useState<'pan' | 'select'>('pan');
+  const [snapToGrid, setSnapToGrid] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('kjl.wf.snapToGrid');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const [showMinimap, setShowMinimap] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('kjl.wf.showMinimap');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const [alignGuides, setAlignGuides] = useState<{ x?: number; y?: number }>({});
+  const [marquee, setMarquee] = useState<{
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+  } | null>(null);
+
+  const effectiveSelectedIds = useMemo(
+    () => (selectedNodeIds ? selectedNodeIds : selectedNodeId ? [selectedNodeId] : []),
+    [selectedNodeIds, selectedNodeId]
+  );
+  const selectedIdSet = useMemo(() => new Set(effectiveSelectedIds), [effectiveSelectedIds]);
+  const selectedIdSetRef = useRef(selectedIdSet);
+  selectedIdSetRef.current = selectedIdSet;
+  const effectiveSelectedIdsRef = useRef(effectiveSelectedIds);
+  effectiveSelectedIdsRef.current = effectiveSelectedIds;
+
+  const snapToGridRef = useRef(snapToGrid);
+  snapToGridRef.current = snapToGrid;
+
+  const toggleSnapToGrid = useCallback(() => {
+    setSnapToGrid((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('kjl.wf.snapToGrid', next ? '1' : '0');
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  const toggleMinimap = useCallback(() => {
+    setShowMinimap((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('kjl.wf.showMinimap', next ? '1' : '0');
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
 
   const panStartRef = useRef<{
     pointerX: number;
@@ -412,12 +496,24 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
     vpY: number;
   } | null>(null);
 
+  const minimapDragRef = useRef<boolean>(false);
+  const minimapElRef = useRef<HTMLDivElement>(null);
+
+  const marqueeRef = useRef<{
+    startX: number;
+    startY: number;
+    x2: number;
+    y2: number;
+    additive: boolean;
+    baseIds: string[];
+  } | null>(null);
+
   const dragNodeRef = useRef<{
-    nodeId: string;
+    anchorId: string;
     pointerStartX: number;
     pointerStartY: number;
-    origX: number;
-    origY: number;
+    items: Array<{ id: string; origX: number; origY: number }>;
+    mergeKey: string;
   } | null>(null);
 
   const [wireDraft, setWireDraft] = useState<{
@@ -496,13 +592,26 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
-    const timer = setTimeout(() => fitToView(), 40);
+    const syncSize = () => {
+      const r = el.getBoundingClientRect();
+      if (r.width >= 40 && r.height >= 40) {
+        setContainerSize({ width: r.width, height: r.height });
+      }
+    };
+    syncSize();
+    const timer = setTimeout(() => {
+      syncSize();
+      fitToView();
+    }, 40);
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
       observer = new ResizeObserver((entries) => {
         const rect = entries[0]?.contentRect;
-        if (rect && rect.width >= 40 && rect.height >= 40 && !hasAutoFittedRef.current) {
-          fitToView();
+        if (rect && rect.width >= 40 && rect.height >= 40) {
+          setContainerSize({ width: rect.width, height: rect.height });
+          if (!hasAutoFittedRef.current) {
+            fitToView();
+          }
         }
       });
       observer.observe(el);
@@ -527,8 +636,52 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
   const hoveredInputRef = useRef(hoveredInputNodeId);
   hoveredInputRef.current = hoveredInputNodeId;
 
+  // Minimap bounds
+  const minimapBounds = useMemo(() => {
+    if (nodes.length === 0) return { minX: 0, minY: 0, width: 1200, height: 700 };
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    nodes.forEach((n) => {
+      minX = Math.min(minX, n.x - 80);
+      minY = Math.min(minY, n.y - 80);
+      maxX = Math.max(maxX, n.x + NODE_WIDTH + 80);
+      maxY = Math.max(maxY, n.y + NODE_HEIGHT + 80);
+    });
+    return {
+      minX,
+      minY,
+      width: Math.max(600, maxX - minX),
+      height: Math.max(360, maxY - minY),
+    };
+  }, [nodes]);
+  const minimapBoundsRef = useRef(minimapBounds);
+  minimapBoundsRef.current = minimapBounds;
+
+  const panToMinimapClientPoint = useCallback((clientX: number, clientY: number) => {
+    const miniRect = minimapElRef.current?.getBoundingClientRect();
+    const hostRect = containerRef.current?.getBoundingClientRect();
+    if (!miniRect || !hostRect) return;
+    const relX = Math.min(1, Math.max(0, (clientX - miniRect.left) / miniRect.width));
+    const relY = Math.min(1, Math.max(0, (clientY - miniRect.top) / miniRect.height));
+    const bounds = minimapBoundsRef.current;
+    const targetCanvasX = bounds.minX + relX * bounds.width;
+    const targetCanvasY = bounds.minY + relY * bounds.height;
+    setViewport((prev) => ({
+      ...prev,
+      x: hostRect.width / 2 - targetCanvasX * prev.zoom,
+      y: hostRect.height / 2 - targetCanvasY * prev.zoom,
+    }));
+  }, []);
+
   useEffect(() => {
     const onPointerMove = (ev: PointerEvent) => {
+      if (minimapDragRef.current) {
+        panToMinimapClientPoint(ev.clientX, ev.clientY);
+        return;
+      }
+
       const pan = panStartRef.current;
       if (pan) {
         const nextX = pan.vpX + (ev.clientX - pan.pointerX);
@@ -541,14 +694,98 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
         return;
       }
 
+      const m = marqueeRef.current;
+      if (m) {
+        const rect = containerRef.current?.getBoundingClientRect();
+        const vp = viewportRef.current;
+        if (!rect) return;
+        const cx = (ev.clientX - rect.left - vp.x) / vp.zoom;
+        const cy = (ev.clientY - rect.top - vp.y) / vp.zoom;
+        m.x2 = cx;
+        m.y2 = cy;
+        setMarquee({ x1: m.startX, y1: m.startY, x2: cx, y2: cy });
+        const left = Math.min(m.startX, cx);
+        const right = Math.max(m.startX, cx);
+        const top = Math.min(m.startY, cy);
+        const bottom = Math.max(m.startY, cy);
+        const hitIds = nodesRef.current
+          .filter(
+            (n) =>
+              n.x < right &&
+              n.x + NODE_WIDTH > left &&
+              n.y < bottom &&
+              n.y + NODE_HEIGHT > top
+          )
+          .map((n) => n.id);
+        const combined = m.additive ? [...m.baseIds, ...hitIds] : hitIds;
+        if (onSelectNodes) {
+          onSelectNodes(combined);
+        } else if (combined.length > 0) {
+          onSelectNode(combined[combined.length - 1]);
+        } else {
+          onSelectNode(null);
+        }
+        return;
+      }
+
       const drag = dragNodeRef.current;
       if (drag) {
         const zoom = viewportRef.current.zoom || 1;
         const dx = (ev.clientX - drag.pointerStartX) / zoom;
         const dy = (ev.clientY - drag.pointerStartY) / zoom;
-        const snappedX = Math.round((drag.origX + dx) / 20) * 20;
-        const snappedY = Math.round((drag.origY + dy) / 20) * 20;
-        onMoveNode(drag.nodeId, Math.max(20, snappedX), Math.max(20, snappedY));
+        const anchor = drag.items.find((it) => it.id === drag.anchorId) || drag.items[0];
+        let targetAnchorX = anchor.origX + dx;
+        let targetAnchorY = anchor.origY + dy;
+
+        const doSnap = snapToGridRef.current && !ev.altKey;
+        if (doSnap) {
+          targetAnchorX = Math.round(targetAnchorX / 20) * 20;
+          targetAnchorY = Math.round(targetAnchorY / 20) * 20;
+        }
+
+        // Smart magnetic alignment guides against non-dragged nodes
+        const draggedSet = new Set(drag.items.map((it) => it.id));
+        const threshold = 9;
+        let guideX: number | undefined;
+        let guideY: number | undefined;
+        let bestDx = threshold + 1;
+        let bestDy = threshold + 1;
+
+        for (const other of nodesRef.current) {
+          if (draggedSet.has(other.id)) continue;
+          const xDist = Math.abs(targetAnchorX - other.x);
+          if (xDist < bestDx) {
+            bestDx = xDist;
+            guideX = other.x;
+          }
+          const yDist = Math.abs(targetAnchorY - other.y);
+          if (yDist < bestDy) {
+            bestDy = yDist;
+            guideY = other.y;
+          }
+        }
+
+        if (doSnap) {
+          if (guideX !== undefined) targetAnchorX = guideX;
+          if (guideY !== undefined) targetAnchorY = guideY;
+        }
+
+        setAlignGuides(
+          guideX !== undefined || guideY !== undefined ? { x: guideX, y: guideY } : {}
+        );
+
+        const appliedDx = targetAnchorX - anchor.origX;
+        const appliedDy = targetAnchorY - anchor.origY;
+        const updates = drag.items.map((it) => ({
+          id: it.id,
+          x: Math.max(20, Math.round(it.origX + appliedDx)),
+          y: Math.max(20, Math.round(it.origY + appliedDy)),
+        }));
+        if (updates.length > 1 && onMoveNodes) {
+          onMoveNodes(updates, drag.mergeKey);
+        } else if (updates.length === 1) {
+          onMoveNode(updates[0].id, updates[0].x, updates[0].y);
+        }
         return;
       }
 
@@ -584,11 +821,15 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
       if (draft && hitTarget) {
         onConnectEdge(draft.sourceId, draft.sourcePort, hitTarget);
       }
+      minimapDragRef.current = false;
       panStartRef.current = null;
       dragNodeRef.current = null;
+      marqueeRef.current = null;
       wireDraftRef.current = null;
       hoveredInputRef.current = null;
       setIsPanning(false);
+      setMarquee(null);
+      setAlignGuides({});
       setWireDraft(null);
       setHoveredInputNodeId(null);
     };
@@ -601,14 +842,15 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
       window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('pointercancel', onPointerUp);
     };
-  }, [onMoveNode, onConnectEdge]);
+  }, [onMoveNode, onMoveNodes, onConnectEdge, onSelectNode, onSelectNodes, panToMinimapClientPoint]);
 
   useEffect(() => {
     const onKeyDown = (ev: KeyboardEvent) => {
       if (
         ev.target instanceof HTMLInputElement ||
         ev.target instanceof HTMLTextAreaElement ||
-        ev.target instanceof HTMLSelectElement
+        ev.target instanceof HTMLSelectElement ||
+        (ev.target instanceof HTMLElement && ev.target.isContentEditable)
       ) {
         return;
       }
@@ -616,15 +858,27 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
         if (selectedEdgeId) {
           ev.preventDefault();
           onDeleteEdge(selectedEdgeId);
+        } else if (effectiveSelectedIdsRef.current.length > 0) {
+          ev.preventDefault();
+          if (onDeleteNodes) {
+            onDeleteNodes(effectiveSelectedIdsRef.current);
+          } else {
+            onDeleteNode(effectiveSelectedIdsRef.current[0]);
+          }
         }
       } else if (ev.key === 'Escape') {
         setQuickAddMenu(null);
         setWireDraft(null);
+        setMarquee(null);
+        if (effectiveSelectedIdsRef.current.length > 1) {
+          if (onSelectNodes) onSelectNodes([]);
+          else onSelectNode(null);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedEdgeId, onDeleteEdge]);
+  }, [selectedEdgeId, onDeleteEdge, onDeleteNode, onDeleteNodes, onSelectNode, onSelectNodes]);
 
   const handleWheel = (ev: React.WheelEvent<HTMLDivElement>) => {
     const rect = containerRef.current?.getBoundingClientRect();
@@ -646,6 +900,28 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
   const handleCanvasPointerDown = (ev: React.PointerEvent<HTMLDivElement>) => {
     if (ev.button !== 0 && ev.button !== 1) return;
     setQuickAddMenu(null);
+
+    const startMarquee = ev.button === 0 && (toolMode === 'select' || ev.shiftKey);
+    if (startMarquee) {
+      const pt = toCanvasCoords(ev.clientX, ev.clientY);
+      const additive = ev.shiftKey && toolMode === 'select';
+      marqueeRef.current = {
+        startX: pt.x,
+        startY: pt.y,
+        x2: pt.x,
+        y2: pt.y,
+        additive,
+        baseIds: additive ? effectiveSelectedIdsRef.current : [],
+      };
+      setMarquee({ x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y });
+      if (!additive) {
+        onSelectEdge(null);
+        if (onSelectNodes) onSelectNodes([]);
+        else onSelectNode(null);
+      }
+      return;
+    }
+
     onSelectNode(null);
     onSelectEdge(null);
     setIsPanning(true);
@@ -673,28 +949,17 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
     });
   };
 
-  // Minimap bounds
-  const minimapBounds = useMemo(() => {
-    if (nodes.length === 0) return { minX: 0, minY: 0, width: 1200, height: 700 };
-    let minX = Infinity;
-    let minY = Infinity;
-    let maxX = -Infinity;
-    let maxY = -Infinity;
-    nodes.forEach((n) => {
-      minX = Math.min(minX, n.x - 60);
-      minY = Math.min(minY, n.y - 60);
-      maxX = Math.max(maxX, n.x + NODE_WIDTH + 60);
-      maxY = Math.max(maxY, n.y + NODE_HEIGHT + 60);
-    });
-    return {
-      minX,
-      minY,
-      width: Math.max(600, maxX - minX),
-      height: Math.max(360, maxY - minY),
-    };
-  }, [nodes]);
-
   const gridSpacing = Math.max(12, 20 * viewport.zoom);
+  const allSelectedDisabled =
+    effectiveSelectedIds.length > 0 &&
+    effectiveSelectedIds.every((id) => nodeMap.get(id)?.disabled);
+
+  const visibleWorldRect = {
+    x: -viewport.x / viewport.zoom,
+    y: -viewport.y / viewport.zoom,
+    width: containerSize.width / viewport.zoom,
+    height: containerSize.height / viewport.zoom,
+  };
 
   return (
     <div
@@ -703,11 +968,16 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
       onWheel={handleWheel}
       onPointerDown={handleCanvasPointerDown}
       className={`relative w-full h-full overflow-hidden select-none bg-slate-50 dark:bg-slate-950 ${
-        isPanning ? 'cursor-grabbing' : 'cursor-grab'
+        toolMode === 'select'
+          ? 'cursor-crosshair'
+          : isPanning
+            ? 'cursor-grabbing'
+            : 'cursor-grab'
       }`}
       style={{
-        backgroundImage:
-          'radial-gradient(circle, rgba(148, 163, 184, 0.35) 1px, transparent 1px)',
+        backgroundImage: snapToGrid
+          ? 'radial-gradient(circle, rgba(148, 163, 184, 0.38) 1px, transparent 1px)'
+          : 'none',
         backgroundSize: `${gridSpacing}px ${gridSpacing}px`,
         backgroundPosition: `${viewport.x}px ${viewport.y}px`,
       }}
@@ -928,6 +1198,46 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
               className="kjl-wire-animated"
             />
           )}
+          {/* Smart magnetic alignment guides while dragging */}
+          {alignGuides.x !== undefined && (
+            <line
+              x1={alignGuides.x}
+              y1={minimapBounds.minY - 1200}
+              x2={alignGuides.x}
+              y2={minimapBounds.minY + minimapBounds.height + 1200}
+              stroke="#10b981"
+              strokeWidth={1.25}
+              strokeDasharray="5 5"
+              opacity={0.75}
+            />
+          )}
+          {alignGuides.y !== undefined && (
+            <line
+              x1={minimapBounds.minX - 1200}
+              y1={alignGuides.y}
+              x2={minimapBounds.minX + minimapBounds.width + 1200}
+              y2={alignGuides.y}
+              stroke="#10b981"
+              strokeWidth={1.25}
+              strokeDasharray="5 5"
+              opacity={0.75}
+            />
+          )}
+
+          {/* Marquee selection rectangle */}
+          {marquee && (
+            <rect
+              x={Math.min(marquee.x1, marquee.x2)}
+              y={Math.min(marquee.y1, marquee.y2)}
+              width={Math.abs(marquee.x2 - marquee.x1)}
+              height={Math.abs(marquee.y2 - marquee.y1)}
+              fill="rgba(16, 185, 129, 0.12)"
+              stroke="#10b981"
+              strokeWidth={1.5}
+              strokeDasharray="5 3"
+              rx={4}
+            />
+          )}
         </svg>
 
         {/* Nodes Layer */}
@@ -935,7 +1245,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
           const meta = getCatalogItem(node.type);
           const accent = categoryAccent(meta.category);
           const exec = nodeStates[node.id];
-          const isSelected = selectedNodeId === node.id;
+          const isSelected = selectedIdSet.has(node.id);
           const summary = summarizeNodeConfig(node);
           const status = exec?.status || 'idle';
 
@@ -943,7 +1253,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
             'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700';
           if (isSelected) {
             borderClass =
-              'border-emerald-500 ring-2 ring-emerald-500/20 shadow-lg';
+              'border-emerald-500 ring-2 ring-emerald-500/25 shadow-lg';
           } else if (status === 'running' || status === 'waiting_confirm') {
             borderClass =
               'border-emerald-500 ring-2 ring-emerald-500/35 shadow-lg';
@@ -959,14 +1269,35 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
               onPointerDown={(e) => {
                 e.stopPropagation();
                 setQuickAddMenu(null);
-                onSelectNode(node.id);
                 onSelectEdge(null);
+
+                const isMultiToggle = e.shiftKey || e.ctrlKey || e.metaKey;
+                if (isMultiToggle && onToggleSelectNode) {
+                  onToggleSelectNode(node.id);
+                  return;
+                }
+
+                const draggingGroup =
+                  selectedIdSetRef.current.has(node.id) &&
+                  effectiveSelectedIdsRef.current.length > 1;
+
+                if (!draggingGroup) {
+                  onSelectNode(node.id);
+                }
+
+                const dragItems = draggingGroup
+                  ? effectiveSelectedIdsRef.current
+                      .map((id) => nodeMap.get(id))
+                      .filter((n): n is WorkflowNode => Boolean(n))
+                      .map((n) => ({ id: n.id, origX: n.x, origY: n.y }))
+                  : [{ id: node.id, origX: node.x, origY: node.y }];
+
                 dragNodeRef.current = {
-                  nodeId: node.id,
+                  anchorId: node.id,
                   pointerStartX: e.clientX,
                   pointerStartY: e.clientY,
-                  origX: node.x,
-                  origY: node.y,
+                  items: dragItems,
+                  mergeKey: `move:${Date.now().toString(36)}:${dragItems.map((i) => i.id).sort().join(',')}`,
                 };
               }}
               style={{
@@ -1310,12 +1641,77 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
         </div>
       )}
 
+      {/* Floating Multi-Selection Action Bar */}
+      <WorkflowSelectionBar
+        count={effectiveSelectedIds.length}
+        allDisabled={allSelectedDisabled}
+        onAlign={(mode) => onAlignNodes?.(effectiveSelectedIds, mode)}
+        onToggleDisable={() => {
+          if (onToggleDisableNodes) onToggleDisableNodes(effectiveSelectedIds);
+          else effectiveSelectedIds.forEach((id) => onToggleDisableNode(id));
+        }}
+        onDuplicate={() => onDuplicateNodes?.(effectiveSelectedIds)}
+        onDelete={() => {
+          if (onDeleteNodes) onDeleteNodes(effectiveSelectedIds);
+          else effectiveSelectedIds.forEach((id) => onDeleteNode(id));
+        }}
+        onClear={() => {
+          if (onSelectNodes) onSelectNodes([]);
+          else onSelectNode(null);
+        }}
+      />
+
       {/* Bottom-Left Canvas Controls */}
       <div
         data-wf-help="canvas-controls"
         onPointerDown={(e) => e.stopPropagation()}
-        className="absolute bottom-4 left-4 flex items-center gap-1.5 bg-white/95 dark:bg-slate-900/95 backdrop-blur border border-slate-200 dark:border-slate-800 rounded-xl p-1 shadow-sm"
+        className="absolute bottom-4 left-4 flex items-center gap-1 bg-white/95 dark:bg-slate-900/95 backdrop-blur border border-slate-200 dark:border-slate-800 rounded-xl p-1 shadow-sm flex-wrap max-w-[calc(100%-13rem)]"
       >
+        <div className="flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+          <button
+            type="button"
+            onClick={() => setToolMode('pan')}
+            title="Mode déplacement (Main) — maintenez Maj pour sélectionner"
+            className={`p-1.5 rounded-md transition-colors ${
+              toolMode === 'pan'
+                ? 'bg-white dark:bg-slate-800 text-emerald-600 dark:text-emerald-400 shadow-sm'
+                : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            <Hand size={13} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setToolMode('select')}
+            title="Mode sélection par cadre (Marquee)"
+            className={`p-1.5 rounded-md transition-colors ${
+              toolMode === 'select'
+                ? 'bg-white dark:bg-slate-800 text-emerald-600 dark:text-emerald-400 shadow-sm'
+                : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            <BoxSelect size={13} />
+          </button>
+        </div>
+        <button
+          type="button"
+          onClick={toggleSnapToGrid}
+          aria-pressed={snapToGrid}
+          title={
+            snapToGrid
+              ? 'Magnétisme grille 20 px activé (maintenir Alt pour désactiver temporairement)'
+              : 'Activer le magnétisme grille 20 px et les guides d’alignement'
+          }
+          className={`px-2 py-1.5 rounded-lg text-[11px] font-medium flex items-center gap-1 whitespace-nowrap transition-colors ${
+            snapToGrid
+              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+              : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+          }`}
+        >
+          <Magnet size={13} />
+          Grille
+        </button>
+        <div className="w-px h-4 bg-slate-200 dark:bg-slate-800 mx-0.5" />
         <button
           type="button"
           onClick={() => zoomStep(-0.12)}
@@ -1324,7 +1720,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
         >
           <Minus size={14} />
         </button>
-        <span className="px-1.5 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300 w-12 text-center">
+        <span className="px-1 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300 w-11 text-center">
           {Math.round(viewport.zoom * 100)}%
         </span>
         <button
@@ -1366,30 +1762,33 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
           <Spline size={13} />
           {routingMode === 'bezier' ? 'Courbe' : 'Ortho'}
         </button>
+        <button
+          type="button"
+          onClick={toggleMinimap}
+          aria-pressed={showMinimap}
+          title={showMinimap ? 'Masquer la mini-carte' : 'Afficher la mini-carte'}
+          className={`hidden md:flex p-1.5 rounded-lg transition-colors ${
+            showMinimap
+              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+              : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+          }`}
+        >
+          <MapIcon size={13} />
+        </button>
       </div>
 
-      {/* Bottom-Right Mini-Map */}
-      {nodes.length > 0 && (
+      {/* Bottom-Right Interactive Mini-Map */}
+      {nodes.length > 0 && showMinimap && (
         <div
+          ref={minimapElRef}
           data-wf-help="minimap"
           onPointerDown={(e) => {
             e.stopPropagation();
-            const rect = e.currentTarget.getBoundingClientRect();
-            const relX = (e.clientX - rect.left) / rect.width;
-            const relY = (e.clientY - rect.top) / rect.height;
-            const targetCanvasX = minimapBounds.minX + relX * minimapBounds.width;
-            const targetCanvasY = minimapBounds.minY + relY * minimapBounds.height;
-            const hostRect = containerRef.current?.getBoundingClientRect();
-            if (hostRect) {
-              setViewport((prev) => ({
-                ...prev,
-                x: hostRect.width / 2 - targetCanvasX * prev.zoom,
-                y: hostRect.height / 2 - targetCanvasY * prev.zoom,
-              }));
-            }
+            minimapDragRef.current = true;
+            panToMinimapClientPoint(e.clientX, e.clientY);
           }}
-          title="Mini-carte — cliquer pour recentrer"
-          className="hidden md:block absolute bottom-4 right-4 w-44 h-28 bg-white/90 dark:bg-slate-900/90 backdrop-blur border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm overflow-hidden cursor-pointer"
+          title="Mini-carte — cliquer ou glisser pour naviguer"
+          className="hidden md:block absolute bottom-4 right-4 w-48 h-32 bg-white/95 dark:bg-slate-900/95 backdrop-blur border border-slate-200 dark:border-slate-800 rounded-xl shadow-md overflow-hidden cursor-pointer"
         >
           <svg
             viewBox={`${minimapBounds.minX} ${minimapBounds.minY} ${minimapBounds.width} ${minimapBounds.height}`}
@@ -1415,6 +1814,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
             {nodes.map((n) => {
               const cat = getCatalogItem(n.type).category;
               const status = nodeStates[n.id]?.status;
+              const isSel = selectedIdSet.has(n.id);
               const fill =
                 status === 'error'
                   ? '#dc2626'
@@ -1430,12 +1830,24 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                   height={NODE_HEIGHT}
                   rx={16}
                   fill={fill}
-                  fillOpacity={selectedNodeId === n.id ? 1 : 0.72}
-                  stroke={selectedNodeId === n.id ? '#0f172a' : 'none'}
-                  strokeWidth={14}
+                  fillOpacity={isSel ? 1 : 0.72}
+                  stroke={isSel ? '#10b981' : 'none'}
+                  strokeWidth={isSel ? 22 : 0}
                 />
               );
             })}
+            {/* Live viewport frame */}
+            <rect
+              x={visibleWorldRect.x}
+              y={visibleWorldRect.y}
+              width={visibleWorldRect.width}
+              height={visibleWorldRect.height}
+              fill="rgba(16, 185, 129, 0.08)"
+              stroke="#10b981"
+              strokeWidth={Math.max(8, minimapBounds.width * 0.01)}
+              strokeOpacity={0.85}
+              rx={12}
+            />
           </svg>
         </div>
       )}

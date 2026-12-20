@@ -12,6 +12,8 @@ import type {
   WorkflowNodeType,
 } from '../workflowTypes';
 
+export type WorkflowAlignMode = 'left' | 'top' | 'center_y' | 'distribute_x';
+
 export interface UseWorkflowEditorOptions {
   initialWorkflow: WorkflowDefinition;
   isActive?: boolean;
@@ -27,9 +29,53 @@ export function useWorkflowEditor({
   const workflowRef = useRef<WorkflowDefinition>(workflow);
   workflowRef.current = workflow;
 
-  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
-    initialWorkflow.nodes[0]?.id || null
+  const [selectedNodeIds, setSelectedNodeIdsState] = useState<string[]>(() =>
+    initialWorkflow.nodes[0]?.id ? [initialWorkflow.nodes[0].id] : []
   );
+  const selectedNodeIdsRef = useRef<string[]>(selectedNodeIds);
+  selectedNodeIdsRef.current = selectedNodeIds;
+
+  const setSelectedNodeIds = useCallback((ids: string[] | ((prev: string[]) => string[])) => {
+    setSelectedNodeIdsState((prev) => {
+      const raw = typeof ids === 'function' ? ids(prev) : ids;
+      const seen = new Set<string>();
+      const unique: string[] = [];
+      for (const id of raw) {
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        unique.push(id);
+      }
+      selectedNodeIdsRef.current = unique;
+      return unique;
+    });
+  }, []);
+
+  const setSelectedNodeId = useCallback(
+    (id: string | null) => {
+      setSelectedNodeIds(id ? [id] : []);
+    },
+    [setSelectedNodeIds]
+  );
+
+  const toggleSelectNode = useCallback(
+    (id: string) => {
+      setSelectedNodeIds((prev) =>
+        prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+      );
+    },
+    [setSelectedNodeIds]
+  );
+
+  const selectAllNodes = useCallback(() => {
+    setSelectedNodeIds(workflowRef.current.nodes.map((n) => n.id));
+  }, [setSelectedNodeIds]);
+
+  const clearSelection = useCallback(() => {
+    setSelectedNodeIds([]);
+    setSelectedEdgeId(null);
+  }, [setSelectedNodeIds]);
+
+  const selectedNodeId = selectedNodeIds.length > 0 ? selectedNodeIds[selectedNodeIds.length - 1] : null;
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
 
   const historyRef = useRef<WorkflowCommandHistory>(new WorkflowCommandHistory(60));
@@ -60,15 +106,18 @@ export function useWorkflowEditor({
     []
   );
 
-  const replaceWorkflowResetHistory = useCallback((def: WorkflowDefinition) => {
-    const cloned = cloneWorkflowDefinition(def);
-    historyRef.current.clear();
-    workflowRef.current = cloned;
-    setWorkflow(cloned);
-    setSelectedNodeId(cloned.nodes[0]?.id || null);
-    setSelectedEdgeId(null);
-    setHistoryTick((t) => t + 1);
-  }, []);
+  const replaceWorkflowResetHistory = useCallback(
+    (def: WorkflowDefinition) => {
+      const cloned = cloneWorkflowDefinition(def);
+      historyRef.current.clear();
+      workflowRef.current = cloned;
+      setWorkflow(cloned);
+      setSelectedNodeIds(cloned.nodes[0]?.id ? [cloned.nodes[0].id] : []);
+      setSelectedEdgeId(null);
+      setHistoryTick((t) => t + 1);
+    },
+    [setSelectedNodeIds]
+  );
 
   const syncSavedWorkflowMeta = useCallback((saved: WorkflowDefinition) => {
     const next = cloneWorkflowDefinition(saved);
@@ -76,39 +125,88 @@ export function useWorkflowEditor({
     setWorkflow(next);
   }, []);
 
+  const reconcileSelectionWithGraph = useCallback(
+    (graph: WorkflowDefinition) => {
+      const validIds = new Set(graph.nodes.map((n) => n.id));
+      setSelectedNodeIds((curr) => {
+        const kept = curr.filter((id) => validIds.has(id));
+        if (kept.length > 0) return kept;
+        return graph.nodes[0]?.id ? [graph.nodes[0].id] : [];
+      });
+      setSelectedEdgeId((curr) =>
+        curr && graph.edges.some((e) => e.id === curr) ? curr : null
+      );
+    },
+    [setSelectedNodeIds]
+  );
+
   const undo = useCallback(() => {
     const restored = historyRef.current.undo(workflowRef.current);
     if (!restored) return false;
     workflowRef.current = restored;
     setWorkflow(restored);
-    setSelectedNodeId((curr) =>
-      curr && restored.nodes.some((n) => n.id === curr)
-        ? curr
-        : restored.nodes[0]?.id || null
-    );
-    setSelectedEdgeId((curr) =>
-      curr && restored.edges.some((e) => e.id === curr) ? curr : null
-    );
+    reconcileSelectionWithGraph(restored);
     setHistoryTick((t) => t + 1);
     return true;
-  }, []);
+  }, [reconcileSelectionWithGraph]);
 
   const redo = useCallback(() => {
     const reapplied = historyRef.current.redo(workflowRef.current);
     if (!reapplied) return false;
     workflowRef.current = reapplied;
     setWorkflow(reapplied);
-    setSelectedNodeId((curr) =>
-      curr && reapplied.nodes.some((n) => n.id === curr)
-        ? curr
-        : reapplied.nodes[0]?.id || null
-    );
-    setSelectedEdgeId((curr) =>
-      curr && reapplied.edges.some((e) => e.id === curr) ? curr : null
-    );
+    reconcileSelectionWithGraph(reapplied);
     setHistoryTick((t) => t + 1);
     return true;
-  }, []);
+  }, [reconcileSelectionWithGraph]);
+
+  const duplicateNodes = useCallback(
+    (nodeIds: string[]) => {
+      const idSet = new Set(nodeIds);
+      if (idSet.size === 0) return;
+      const newIds: string[] = [];
+      commitChange(
+        idSet.size > 1 ? `Dupliquer ${idSet.size} nœuds` : 'Dupliquer le nœud',
+        (curr) => {
+          const sources = curr.nodes.filter((n) => idSet.has(n.id));
+          if (sources.length === 0) return curr;
+          const stamp = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+          const idMap = new Map<string, string>();
+          const clones: WorkflowNode[] = sources.map((n, idx) => {
+            const nextId = `node_${stamp}_${idx}`;
+            idMap.set(n.id, nextId);
+            newIds.push(nextId);
+            return {
+              ...n,
+              id: nextId,
+              x: n.x + 40,
+              y: n.y + 40,
+              config: JSON.parse(JSON.stringify(n.config || {})),
+            };
+          });
+          const clonedEdges: WorkflowEdge[] = curr.edges
+            .filter((e) => idMap.has(e.source) && idMap.has(e.target))
+            .map((e, idx) => ({
+              ...e,
+              id: `edge_${stamp}_${idx}`,
+              source: idMap.get(e.source)!,
+              target: idMap.get(e.target)!,
+            }));
+          return {
+            ...curr,
+            nodes: [...curr.nodes, ...clones],
+            edges: [...curr.edges, ...clonedEdges],
+            updatedAt: new Date().toISOString(),
+          };
+        }
+      );
+      if (newIds.length > 0) {
+        setSelectedNodeIds(newIds);
+        setSelectedEdgeId(null);
+      }
+    },
+    [commitChange, setSelectedNodeIds]
+  );
 
   useEffect(() => {
     if (!isActive) return;
@@ -130,11 +228,22 @@ export function useWorkflowEditor({
           e.preventDefault();
           redo();
         }
+      } else if (key === 'a') {
+        if (workflowRef.current.nodes.length > 0) {
+          e.preventDefault();
+          selectAllNodes();
+        }
+      } else if (key === 'd') {
+        const ids = selectedNodeIdsRef.current;
+        if (ids.length > 0) {
+          e.preventDefault();
+          duplicateNodes(ids);
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isActive, undo, redo]);
+  }, [isActive, undo, redo, selectAllNodes, duplicateNodes]);
 
   const addPaletteNode = useCallback(
     (type: WorkflowNodeType) => {
@@ -180,18 +289,36 @@ export function useWorkflowEditor({
     [commitChange]
   );
 
-  const moveNode = useCallback(
-    (nodeId: string, x: number, y: number) => {
+  const moveNodes = useCallback(
+    (updates: Array<{ id: string; x: number; y: number }>, mergeKey?: string) => {
+      if (updates.length === 0) return;
+      const posMap = new Map(updates.map((u) => [u.id, u]));
       commitChange(
-        'Déplacer le nœud',
-        (curr) => ({
-          ...curr,
-          nodes: curr.nodes.map((n) => (n.id === nodeId ? { ...n, x, y } : n)),
-        }),
-        { mergeKey: `move:${nodeId}`, mergeWindowMs: 450 }
+        updates.length > 1 ? `Déplacer ${updates.length} nœuds` : 'Déplacer le nœud',
+        (curr) => {
+          let changed = false;
+          const nextNodes = curr.nodes.map((n) => {
+            const target = posMap.get(n.id);
+            if (!target || (n.x === target.x && n.y === target.y)) return n;
+            changed = true;
+            return { ...n, x: target.x, y: target.y };
+          });
+          return changed ? { ...curr, nodes: nextNodes } : curr;
+        },
+        {
+          mergeKey: mergeKey || `move:${updates.map((u) => u.id).sort().join(',')}`,
+          mergeWindowMs: 450,
+        }
       );
     },
     [commitChange]
+  );
+
+  const moveNode = useCallback(
+    (nodeId: string, x: number, y: number) => {
+      moveNodes([{ id: nodeId, x, y }], `move:${nodeId}`);
+    },
+    [moveNodes]
   );
 
   const connectEdge = useCallback(
@@ -233,25 +360,108 @@ export function useWorkflowEditor({
     [commitChange]
   );
 
+  const deleteNodes = useCallback(
+    (nodeIds: string[]) => {
+      const idSet = new Set(nodeIds);
+      if (idSet.size === 0) return;
+      commitChange(
+        idSet.size > 1 ? `Supprimer ${idSet.size} nœuds` : 'Supprimer le nœud',
+        (curr) => ({
+          ...curr,
+          nodes: curr.nodes.filter((n) => !idSet.has(n.id)),
+          edges: curr.edges.filter((e) => !idSet.has(e.source) && !idSet.has(e.target)),
+          updatedAt: new Date().toISOString(),
+        })
+      );
+      setSelectedNodeIds((curr) => curr.filter((id) => !idSet.has(id)));
+    },
+    [commitChange, setSelectedNodeIds]
+  );
+
   const deleteNode = useCallback(
     (nodeId: string) => {
-      commitChange('Supprimer le nœud', (curr) => ({
-        ...curr,
-        nodes: curr.nodes.filter((n) => n.id !== nodeId),
-        edges: curr.edges.filter((e) => e.source !== nodeId && e.target !== nodeId),
-        updatedAt: new Date().toISOString(),
-      }));
-      setSelectedNodeId((curr) => (curr === nodeId ? null : curr));
+      deleteNodes([nodeId]);
+    },
+    [deleteNodes]
+  );
+
+  const toggleDisableNodes = useCallback(
+    (nodeIds: string[]) => {
+      const idSet = new Set(nodeIds);
+      if (idSet.size === 0) return;
+      commitChange(
+        idSet.size > 1 ? `Activer/Désactiver ${idSet.size} nœuds` : 'Activer/Désactiver le nœud',
+        (curr) => {
+          const targets = curr.nodes.filter((n) => idSet.has(n.id));
+          if (targets.length === 0) return curr;
+          const nextDisabled = targets.some((n) => !n.disabled);
+          return {
+            ...curr,
+            nodes: curr.nodes.map((n) =>
+              idSet.has(n.id) ? { ...n, disabled: nextDisabled } : n
+            ),
+          };
+        }
+      );
     },
     [commitChange]
   );
 
   const toggleDisableNode = useCallback(
     (nodeId: string) => {
-      commitChange('Activer/Désactiver le nœud', (curr) => ({
-        ...curr,
-        nodes: curr.nodes.map((n) => (n.id === nodeId ? { ...n, disabled: !n.disabled } : n)),
-      }));
+      toggleDisableNodes([nodeId]);
+    },
+    [toggleDisableNodes]
+  );
+
+  const alignNodes = useCallback(
+    (nodeIds: string[], mode: WorkflowAlignMode) => {
+      const idSet = new Set(nodeIds);
+      if (idSet.size < 2) return;
+      const labels: Record<WorkflowAlignMode, string> = {
+        left: 'Aligner à gauche',
+        top: 'Aligner en haut',
+        center_y: 'Centrer verticalement',
+        distribute_x: 'Répartir horizontalement',
+      };
+      commitChange(labels[mode], (curr) => {
+        const targets = curr.nodes.filter((n) => idSet.has(n.id));
+        if (targets.length < 2) return curr;
+        const posMap = new Map<string, { x: number; y: number }>();
+        if (mode === 'left') {
+          const minX = Math.round(Math.min(...targets.map((n) => n.x)) / 20) * 20;
+          targets.forEach((n) => posMap.set(n.id, { x: Math.max(20, minX), y: n.y }));
+        } else if (mode === 'top') {
+          const minY = Math.round(Math.min(...targets.map((n) => n.y)) / 20) * 20;
+          targets.forEach((n) => posMap.set(n.id, { x: n.x, y: Math.max(20, minY) }));
+        } else if (mode === 'center_y') {
+          const avgY =
+            targets.reduce((sum, n) => sum + n.y, 0) / targets.length;
+          const targetY = Math.max(20, Math.round(avgY / 20) * 20);
+          targets.forEach((n) => posMap.set(n.id, { x: n.x, y: targetY }));
+        } else if (mode === 'distribute_x' && targets.length >= 3) {
+          const sorted = [...targets].sort((a, b) => a.x - b.x);
+          const minX = sorted[0].x;
+          const maxX = sorted[sorted.length - 1].x;
+          const minSpan = (sorted.length - 1) * 320;
+          const span = Math.max(maxX - minX, minSpan);
+          const step = span / (sorted.length - 1);
+          sorted.forEach((n, idx) => {
+            posMap.set(n.id, {
+              x: Math.max(20, Math.round((minX + idx * step) / 20) * 20),
+              y: n.y,
+            });
+          });
+        }
+        return {
+          ...curr,
+          nodes: curr.nodes.map((n) => {
+            const p = posMap.get(n.id);
+            return p ? { ...n, x: p.x, y: p.y } : n;
+          }),
+          updatedAt: new Date().toISOString(),
+        };
+      });
     },
     [commitChange]
   );
@@ -333,8 +543,13 @@ export function useWorkflowEditor({
     workflow,
     selectedNode,
     selectedNodeId,
+    selectedNodeIds,
     selectedEdgeId,
     setSelectedNodeId,
+    setSelectedNodeIds,
+    toggleSelectNode,
+    selectAllNodes,
+    clearSelection,
     setSelectedEdgeId,
     canUndo: historyRef.current.canUndo,
     canRedo: historyRef.current.canRedo,
@@ -348,10 +563,15 @@ export function useWorkflowEditor({
     addPaletteNode,
     quickAddAfterNode,
     moveNode,
+    moveNodes,
     connectEdge,
     deleteEdge,
     deleteNode,
+    deleteNodes,
+    duplicateNodes,
     toggleDisableNode,
+    toggleDisableNodes,
+    alignNodes,
     updateNode,
     updateConfig,
     renameWorkflow,
