@@ -59,6 +59,16 @@ export const HELP_HOTSPOTS: HelpHotspotItem[] = [
     placement: 'bottom',
   },
   {
+    id: 'preflight',
+    title: 'Vérifier avant lancement',
+    zone: 'Barre supérieure',
+    summary:
+      'Contrôle les connexions, ports, cycles et paramètres obligatoires. En mode AutoCAD réel, repère aussi les commandes à risque et demande une confirmation avant leur lancement.',
+    gesture: 'Vérifier → corriger ou confirmer les avertissements',
+    cadTip: 'Une erreur structurelle bloque le lancement. Pour une action destructrice, placez une Validation Manuelle sur tous les chemins amont.',
+    placement: 'bottom',
+  },
+  {
     id: 'run-btn',
     title: 'Exécuter / Simuler le pipeline',
     zone: 'Contrôle d’exécution',

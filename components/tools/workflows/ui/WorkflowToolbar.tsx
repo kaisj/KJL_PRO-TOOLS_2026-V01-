@@ -16,6 +16,7 @@ import {
   Redo2,
   Save,
   Search,
+  ShieldCheck,
   Square,
   Star,
   Trash2,
@@ -54,6 +55,7 @@ interface WorkflowToolbarProps {
   onImportJson: (ev: React.ChangeEvent<HTMLInputElement>) => void;
   onExportJson: () => void;
   onSetDryRun: (dryRun: boolean) => void;
+  onValidateWorkflow: () => void;
   onRunPipeline: () => void;
   onStopPipeline: () => void;
   onToggleInspectHelp: () => void;
@@ -89,6 +91,7 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
   onImportJson,
   onExportJson,
   onSetDryRun,
+  onValidateWorkflow,
   onRunPipeline,
   onStopPipeline,
   onToggleInspectHelp,
@@ -433,6 +436,18 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
             AutoCAD Réel
           </button>
         </div>
+
+        <button
+          type="button"
+          onClick={onValidateWorkflow}
+          disabled={isRunning}
+          title="Vérifier la structure, les paramètres et les actions à risque avant le lancement"
+          data-wf-help="preflight"
+          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-sky-500 hover:bg-sky-50 disabled:pointer-events-none disabled:opacity-50 dark:border-slate-800 dark:text-slate-200 dark:hover:bg-slate-800"
+        >
+          <ShieldCheck size={14} className="text-sky-500" />
+          Vérifier
+        </button>
 
         {/* Primary Execute / Stop CTA */}
         <div data-wf-help="run-btn">

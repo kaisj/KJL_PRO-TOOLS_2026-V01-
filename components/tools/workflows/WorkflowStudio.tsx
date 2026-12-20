@@ -14,9 +14,11 @@ import { WorkflowLogsDrawer } from './ui/WorkflowLogsDrawer';
 import { WorkflowNodePalette } from './ui/WorkflowNodePalette';
 import { WorkflowPromptBar } from './ui/WorkflowPromptBar';
 import { WorkflowSaveAsModal } from './ui/WorkflowSaveAsModal';
+import { WorkflowPreflightDialog } from './ui/WorkflowPreflightDialog';
 import { WorkflowToolbar } from './ui/WorkflowToolbar';
 import { HELP_TOUR_STEPS } from './workflowHelpData';
 import { WORKFLOW_TEMPLATES } from './workflowTemplates';
+import { validateWorkflow, type WorkflowPreflightReport } from './workflowValidation';
 import type { WorkflowDefinition } from './workflowTypes';
 
 interface WorkflowStudioProps {
@@ -38,6 +40,10 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
   const [tourActive, setTourActive] = useState(false);
   const [tourStep, setTourStep] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [preflightState, setPreflightState] = useState<{
+    report: WorkflowPreflightReport;
+    pendingRun: boolean;
+  } | null>(null);
   const toggleFullscreen = useCallback(() => setIsFullscreen((prev) => !prev), []);
 
   const editor = useWorkflowEditor({
@@ -144,6 +150,60 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
     [execution, editor.workflow.nodes.length]
   );
 
+  const buildPreflightReport = useCallback(
+    () => validateWorkflow(editor.workflow, { includeLiveRiskWarnings: !execution.dryRun }),
+    [editor.workflow, execution.dryRun]
+  );
+
+  const handleInspectWorkflow = useCallback(() => {
+    setPreflightState({ report: buildPreflightReport(), pendingRun: false });
+  }, [buildPreflightReport]);
+
+  const handleRunWorkflow = useCallback(() => {
+    if (!execution.dryRun && !isConnected) {
+      addToast('AutoCAD est déconnecté. Connectez le bridge avant toute exécution réelle.', 'warning');
+      return;
+    }
+    const report = buildPreflightReport();
+    if (!report.canRun || report.warningCount > 0 || (!execution.dryRun && report.riskyNodeCount > 0)) {
+      setPreflightState({ report, pendingRun: true });
+      return;
+    }
+    void execution.runPipeline(editor.workflow);
+  }, [
+    execution.dryRun,
+    execution.runPipeline,
+    isConnected,
+    buildPreflightReport,
+    editor.workflow,
+    addToast,
+  ]);
+
+  const handleConfirmPreflightRun = useCallback(() => {
+    if (!preflightState?.pendingRun) return;
+    if (!execution.dryRun && !isConnected) {
+      setPreflightState(null);
+      addToast('AutoCAD est déconnecté. Connectez le bridge avant toute exécution réelle.', 'warning');
+      return;
+    }
+    const latestReport = buildPreflightReport();
+    if (!latestReport.canRun) {
+      setPreflightState({ report: latestReport, pendingRun: true });
+      addToast('Le lancement reste bloqué : corrigez les erreurs signalées.', 'error');
+      return;
+    }
+    setPreflightState(null);
+    void execution.runPipeline(editor.workflow);
+  }, [
+    preflightState,
+    execution.dryRun,
+    execution.runPipeline,
+    isConnected,
+    buildPreflightReport,
+    editor.workflow,
+    addToast,
+  ]);
+
   const handlePrepareTourStep = useCallback(
     (stepIdx: number) => {
       const step = HELP_TOUR_STEPS[stepIdx];
@@ -210,7 +270,8 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
         onImportJson={library.importJson}
         onExportJson={library.exportJson}
         onSetDryRun={execution.setDryRun}
-        onRunPipeline={() => void execution.runPipeline(editor.workflow)}
+        onValidateWorkflow={handleInspectWorkflow}
+        onRunPipeline={handleRunWorkflow}
         onStopPipeline={execution.stopPipeline}
         onToggleInspectHelp={() => {
           setTourActive(false);
@@ -409,6 +470,20 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
         onClose={() => setTourActive(false)}
         onPrepareStep={handlePrepareTourStep}
       />
+
+      {preflightState && (
+        <WorkflowPreflightDialog
+          report={preflightState.report}
+          isDryRun={execution.dryRun}
+          pendingRun={preflightState.pendingRun}
+          onClose={() => setPreflightState(null)}
+          onRun={handleConfirmPreflightRun}
+          onSelectNode={(nodeId) => {
+            editor.setSelectedNodeId(nodeId);
+            setPreflightState(null);
+          }}
+        />
+      )}
 
       {library.saveAsModal && (
         <WorkflowSaveAsModal

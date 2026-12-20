@@ -47,7 +47,17 @@ Le nœud **Commande AutoCAD** a été amélioré :
 ### 4) Export coordonnées amélioré
 L’export Excel/CSV peut produire un tableau orienté **coordonnées** (X/Y/Z) quand le contexte le demande (ex. « export coordonnées »), avec enrichissement best-effort des positions de blocs.
 
-### 5) Correctif UX
+### 5) Vérification avant exécution (inspirée du Studio 2027)
+Le bouton **Vérifier** contrôle le graphe avant son lancement et présente un rapport lisible :
+- liens cassés, ports incompatibles, identifiants manquants/dupliqués et cycles (bloquants)
+- commandes/scripts vides et paramètres indispensables oubliés
+- actions risquées en mode réel, avec avertissement si aucun nœud **Validation Manuelle** ne protège tous les chemins amont
+- confirmation globale avant un lancement réel qui contient des actions à risque ; les nœuds de validation manuelle gardent leur pause individuelle
+- l’exécution réelle est bloquée si AutoCAD est déconnecté ; la Simulation reste disponible
+
+Les erreurs structurelles bloquent l’exécution. Les avertissements peuvent être confirmés explicitement ; cliquer sur le nom d’une étape dans le rapport la sélectionne dans le canevas.
+
+### 6) Correctif UX
 - Le scroll dans la liste **« Chaîner une étape »** ne zoome plus le canevas quand le pointeur est au-dessus du menu.
 
 ---
@@ -62,6 +72,7 @@ L'espace de travail est organisé en 6 zones :
    - **Modèles & Pipelines** (modèles prêts, pipelines sauvegardés, recherche, favoris, insertion `+`)
    - **Sauvegarder / Sauvegarder sous… / Importer / Exporter** (`.kjlflow.json`)
    - Mode **Simulation** / **AutoCAD Réel**
+   - **Vérifier** le graphe et les risques avant lancement
    - **Simuler / Exécuter / Arrêter**
 
 2. **Commande workflow (Texte → Graphe)** *(nouveau)*
