@@ -16,11 +16,11 @@ import { WorkflowNodePalette } from './ui/WorkflowNodePalette';
 import { WorkflowPromptBar } from './ui/WorkflowPromptBar';
 import { WorkflowSaveAsModal } from './ui/WorkflowSaveAsModal';
 import { WorkflowPreflightDialog } from './ui/WorkflowPreflightDialog';
-import { WorkflowDxfEntityExplorer, type WorkflowDxfEntityConfig } from './ui/WorkflowDxfEntityExplorer';
+import { WorkflowDxfEntityExplorer, type DxfExplorerApplyPayload } from './ui/WorkflowDxfEntityExplorer';
 import { WorkflowToolbar } from './ui/WorkflowToolbar';
 import { HELP_TOUR_STEPS } from './workflowHelpData';
-import { createWorkflowNode, WORKFLOW_TEMPLATES } from './workflowTemplates';
-import type { WorkflowDxfEntityDefinition } from './workflowDxfEntities';
+import { WORKFLOW_TEMPLATES } from './workflowTemplates';
+import { WORKFLOW_DXF_ENTITIES } from './workflowDxfEntities';
 import { validateWorkflow, type WorkflowPreflightReport } from './workflowValidation';
 import type { WorkflowDefinition } from './workflowTypes';
 
@@ -48,6 +48,7 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
     pendingRun: boolean;
   } | null>(null);
   const [isDxfExplorerOpen, setIsDxfExplorerOpen] = useState(false);
+  const [dxfExplorerInitialEntity, setDxfExplorerInitialEntity] = useState<string | undefined>();
   const toggleFullscreen = useCallback(() => setIsFullscreen((prev) => !prev), []);
 
   const editor = useWorkflowEditor({
@@ -208,56 +209,95 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
     addToast,
   ]);
 
+  const openDxfExplorer = useCallback((initialEntity?: string) => {
+    const activeType = initialEntity || String(
+      editor.selectedNode?.config?.entityType ||
+      editor.selectedNode?.config?.filters?.entityTypes?.[0] ||
+      ''
+    );
+    const match = WORKFLOW_DXF_ENTITIES.find(
+      (entity) => entity.value === activeType || entity.queryType === activeType
+    );
+    setDxfExplorerInitialEntity(match?.value || activeType || undefined);
+    setIsDxfExplorerOpen(true);
+  }, [editor.selectedNode]);
+
+  const bridgeQueryTypeForDxf = useCallback(
+    (entityType: string) =>
+      WORKFLOW_DXF_ENTITIES.find((entity) => entity.value === entityType)?.queryType || entityType,
+    []
+  );
+
   const handleInspectDxfEntity = useCallback(async (queryType: string) => {
     if (!isConnected) throw new Error('AutoCAD est déconnecté.');
     return CADService.queryBatchObjects({ entityType: queryType, maxResults: 200 });
   }, [isConnected]);
 
-  const handleApplyDxfEntity = useCallback((
-    entity: WorkflowDxfEntityDefinition,
-    config: WorkflowDxfEntityConfig
-  ) => {
-    const selectedNode = editor.selectedNode;
-    if (selectedNode?.type === 'source_query_entities') {
-      editor.updateConfig(selectedNode.id, {
-        entityType: entity.queryType,
-        layer: config.layer,
-        blockName: config.blockName,
-        maxResults: config.maxResults,
+  const handleApplyDxfToActiveNode = useCallback((payload: DxfExplorerApplyPayload) => {
+    const target = editor.selectedNode;
+    if (!target) return;
+    const queryType = bridgeQueryTypeForDxf(payload.entityType);
+    if (target.type === 'source_query_entities') {
+      editor.updateConfig(target.id, {
+        entityType: queryType,
+        layer: payload.layer,
+        ...(payload.entityType === 'BLOCK' ? { blockName: payload.pattern } : {}),
+        maxResults: payload.maxResults,
       });
-      addToast(`« ${selectedNode.label} » configuré sur ${entity.label}.`, 'success');
-    } else if (selectedNode?.type === 'source_select_cad') {
-      const filters = selectedNode.config?.filters || {};
-      editor.updateConfig(selectedNode.id, {
+    } else if (target.type === 'source_select_cad') {
+      const filters = target.config?.filters || {};
+      editor.updateConfig(target.id, {
         filters: {
           ...filters,
-          entityTypes: [entity.queryType],
-          layers: config.layer ? [config.layer] : [],
-          maxResults: config.maxResults,
+          entityTypes: payload.entityType === 'ALL' ? ['ALL'] : [queryType],
+          layers: payload.layer ? [payload.layer] : [],
+          maxResults: payload.maxResults,
         },
       });
-      addToast(`Filtre DXF ${entity.label} appliqué à « ${selectedNode.label} ».`, 'success');
-    } else {
-      const offset = (editor.workflow.nodes.length % 6) * 40;
-      const sourceNode = createWorkflowNode('source_query_entities', 160 + offset, 140 + offset, {
-        label: `Lire ${entity.label}`,
-        config: {
-          entityType: entity.queryType,
-          layer: config.layer,
-          blockName: config.blockName,
-          maxResults: config.maxResults,
-        },
+    } else if (target.type === 'logic_filter') {
+      editor.updateConfig(target.id, {
+        entityType: queryType,
+        ...(payload.layer ? { layerPattern: payload.layer } : {}),
+        ...(payload.entityType === 'BLOCK' && payload.pattern
+          ? { blockPattern: payload.pattern }
+          : {}),
       });
-      editor.commitChange(`Ajouter source DXF « ${entity.label} »`, (current) => ({
-        ...current,
-        nodes: [...current.nodes, sourceNode],
-        updatedAt: new Date().toISOString(),
-      }));
-      editor.setSelectedNodeId(sourceNode.id);
-      addToast(`Source « ${entity.label} » ajoutée au canevas. Reliez-la au pipeline pour l’utiliser.`, 'success');
     }
-    setIsDxfExplorerOpen(false);
-  }, [editor.selectedNode, editor.workflow.nodes.length, editor.updateConfig, editor.commitChange, editor.setSelectedNodeId, addToast]);
+    addToast(`Configuration DXF « ${payload.label} » appliquée à « ${target.label} ».`, 'success');
+  }, [editor.selectedNode, editor.updateConfig, bridgeQueryTypeForDxf, addToast]);
+
+  const handleCreateNodeFromDxf = useCallback((
+    type: 'source_query_entities' | 'source_select_cad',
+    payload: DxfExplorerApplyPayload
+  ) => {
+    const queryType = bridgeQueryTypeForDxf(payload.entityType);
+    const configPatch = type === 'source_query_entities'
+      ? {
+          entityType: queryType,
+          layer: payload.layer,
+          blockName: payload.entityType === 'BLOCK' ? payload.pattern : '',
+          maxResults: payload.maxResults,
+        }
+      : {
+          source: 'all',
+          filters: {
+            entityTypes: payload.entityType === 'ALL' ? ['ALL'] : [queryType],
+            layers: payload.layer ? [payload.layer] : [],
+            maxResults: payload.maxResults,
+          },
+        };
+    editor.addPaletteNode(type, {
+      label: `${type === 'source_query_entities' ? 'Lire' : 'Sélectionner'} : ${payload.label}`,
+      configPatch,
+    });
+    addToast(`Nœud créé pour « ${payload.label} ».`, 'success');
+  }, [editor.addPaletteNode, bridgeQueryTypeForDxf, addToast]);
+
+  const handleTestDxfPrompt = useCallback((prompt: string) => {
+    if (promptOrchestrator.promptBarCollapsed) promptOrchestrator.toggleCollapsed();
+    promptOrchestrator.setPromptText(prompt);
+    addToast('Exemple chargé dans la barre NLP.', 'info');
+  }, [promptOrchestrator, addToast]);
 
   const handlePrepareTourStep = useCallback(
     (stepIdx: number) => {
@@ -326,7 +366,7 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
         onExportJson={library.exportJson}
         onSetDryRun={execution.setDryRun}
         onValidateWorkflow={handleInspectWorkflow}
-        onOpenDxfExplorer={() => setIsDxfExplorerOpen(true)}
+        onOpenDxfExplorer={() => openDxfExplorer()}
         onRunPipeline={handleRunWorkflow}
         onStopPipeline={execution.stopPipeline}
         onToggleInspectHelp={() => {
@@ -541,35 +581,20 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
         />
       )}
 
-      {isDxfExplorerOpen && (
-        <WorkflowDxfEntityExplorer
-          isOpen
-          isConnected={isConnected}
-          activeFile={activeFile}
-          selectedNodeLabel={
-            editor.selectedNode?.type === 'source_query_entities' || editor.selectedNode?.type === 'source_select_cad'
-              ? editor.selectedNode.label
-              : undefined
-          }
-          initialConfig={
-            editor.selectedNode?.type === 'source_query_entities'
-              ? {
-                  layer: String(editor.selectedNode.config?.layer || ''),
-                  blockName: String(editor.selectedNode.config?.blockName || ''),
-                  maxResults: Number(editor.selectedNode.config?.maxResults || 500),
-                }
-              : editor.selectedNode?.type === 'source_select_cad'
-                ? {
-                    layer: String(editor.selectedNode.config?.filters?.layers?.[0] || ''),
-                    maxResults: Number(editor.selectedNode.config?.filters?.maxResults || 500),
-                  }
-                : undefined
-          }
-          onClose={() => setIsDxfExplorerOpen(false)}
-          onApply={handleApplyDxfEntity}
-          onInspect={handleInspectDxfEntity}
-        />
-      )}
+      <WorkflowDxfEntityExplorer
+        open={isDxfExplorerOpen}
+        initialEntity={dxfExplorerInitialEntity}
+        activeNode={editor.selectedNode}
+        drawingLayers={library.drawingLayers}
+        drawingBlocks={library.drawingBlocks}
+        isRefreshingContext={library.isRefreshingContext}
+        onRefreshLayers={() => void library.refreshLayersFromCad()}
+        onRefreshBlocks={() => void library.refreshBlocksFromCad()}
+        onApplyToActiveNode={handleApplyDxfToActiveNode}
+        onCreateNode={handleCreateNodeFromDxf}
+        onTestPrompt={handleTestDxfPrompt}
+        onClose={() => setIsDxfExplorerOpen(false)}
+      />
 
       {library.saveAsModal && (
         <WorkflowSaveAsModal

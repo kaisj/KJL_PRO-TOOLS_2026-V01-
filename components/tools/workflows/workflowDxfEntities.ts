@@ -1,85 +1,122 @@
-export type WorkflowDxfEntityFamily =
-  | 'Courbes & tracés'
-  | 'Surfaces & solides'
-  | 'Annotations'
-  | 'Blocs & attributs'
-  | 'Références & divers';
+import {
+  CAD_ENTITY_CATALOG,
+  CAD_ENTITY_CATEGORIES,
+  getCadEntityDetails,
+  type CadEntityMeta,
+  type DxfGroupCode,
+} from './cadEntities';
+
+export type WorkflowDxfEntityFamily = string;
 
 export interface WorkflowDxfEntityDefinition {
   id: string;
+  value: string;
   label: string;
   family: WorkflowDxfEntityFamily;
   dxfNames: string[];
+  aliases: string[];
+  /** Entity filter accepted by the current CAD bridge. */
   queryType: string;
   className: string;
   description: string;
   geometry: string;
   inspectFields: string[];
   configurationTip: string;
+  dxfGroups: DxfGroupCode[];
 }
 
 /**
- * DXF names are kept separate from the AutoCAD .NET class/filter token because
- * some DXF entities share one workflow query (e.g. TEXT/MTEXT, INSERT/BLOCK and
- * the three polyline variants).
+ * Bridge query filters are mostly AutoCAD .NET class names, with a few grouped
+ * filters (such as POLYLINE and TEXT) implemented explicitly by the bridge.
+ * The DXF26 catalog remains the source of truth for the displayed families.
  */
-export const WORKFLOW_DXF_ENTITIES: WorkflowDxfEntityDefinition[] = [
-  { id: 'point', label: 'Point', family: 'Courbes & tracés', dxfNames: ['POINT'], queryType: 'POINT', className: 'DBPoint', description: 'Repère ponctuel stocké dans le dessin.', geometry: 'Coordonnées X, Y, Z et style de point.', inspectFields: ['Position', 'Calque', 'Couleur'], configurationTip: 'Utile pour extraire des repères, points topo ou points d’implantation.' },
-  { id: 'line', label: 'Ligne', family: 'Courbes & tracés', dxfNames: ['LINE'], queryType: 'LINE', className: 'Line', description: 'Segment droit défini par deux extrémités.', geometry: 'Départ, arrivée, longueur, direction et élévation.', inspectFields: ['Point de départ', 'Point d’arrivée', 'Longueur', 'Calque'], configurationTip: 'Utilisez le filtre de calque pour isoler les axes ou réseaux.' },
-  { id: 'circle', label: 'Cercle', family: 'Courbes & tracés', dxfNames: ['CIRCLE'], queryType: 'CIRCLE', className: 'Circle', description: 'Courbe fermée définie par un centre et un rayon.', geometry: 'Centre, rayon, diamètre, circonférence et aire.', inspectFields: ['Centre', 'Rayon', 'Diamètre', 'Calque'], configurationTip: 'Filtrez les cercles par calque, puis chaînez vers une sortie de rapport.' },
-  { id: 'arc', label: 'Arc', family: 'Courbes & tracés', dxfNames: ['ARC'], queryType: 'ARC', className: 'Arc', description: 'Arc circulaire orienté entre un angle de départ et de fin.', geometry: 'Centre, rayon, angles, longueur et extrémités.', inspectFields: ['Centre', 'Rayon', 'Départ / fin', 'Longueur'], configurationTip: 'La requête inclut les arcs natifs; les segments courbes de polylignes restent dans POLYLINE.' },
-  { id: 'ellipse', label: 'Ellipse', family: 'Courbes & tracés', dxfNames: ['ELLIPSE'], queryType: 'ELLIPSE', className: 'Ellipse', description: 'Courbe elliptique complète ou partielle.', geometry: 'Centre, grand axe, rapport des axes et paramètres angulaires.', inspectFields: ['Centre', 'Axes', 'Fermeture', 'Calque'], configurationTip: 'Utilisez le type exact ELLIPSE pour éviter de mélanger arcs et cercles.' },
-  { id: 'lwpolyline', label: 'Polyligne légère (2D)', family: 'Courbes & tracés', dxfNames: ['LWPOLYLINE'], queryType: 'POLYLINE', className: 'Polyline', description: 'Polyligne 2D légère, avec sommets, segments droits ou arcs bulgés.', geometry: 'Sommets, segments, fermeture, longueur et aire si fermée.', inspectFields: ['Sommets', 'Fermée / ouverte', 'Longueur', 'Aire'], configurationTip: 'La requête POLYLINE regroupe les variantes légères, 2D et 3D prises en charge par le bridge.' },
-  { id: 'polyline2d', label: 'Polyligne classique (2D)', family: 'Courbes & tracés', dxfNames: ['POLYLINE'], queryType: 'POLYLINE', className: 'Polyline2d', description: 'Polyligne 2D historique, parfois lissée ou avec segments courbes.', geometry: 'Sommets, bulges, fermeture, longueur et élévation.', inspectFields: ['Sommets', 'Type 2D', 'Fermeture', 'Longueur'], configurationTip: 'Partage le filtre POLYLINE avec LWPOLYLINE et Polyline3d.' },
-  { id: 'polyline3d', label: 'Polyligne 3D', family: 'Courbes & tracés', dxfNames: ['POLYLINE'], queryType: 'POLYLINE', className: 'Polyline3d', description: 'Suite de sommets XYZ formant un tracé spatial.', geometry: 'Sommets XYZ, longueur 3D et fermeture.', inspectFields: ['Sommets XYZ', 'Longueur 3D', 'Fermeture', 'Calque'], configurationTip: 'Le filtre POLYLINE rassemble les variantes 2D et 3D; les différencier via la classe affichée lors de l’inspection.' },
-  { id: 'spline', label: 'Spline', family: 'Courbes & tracés', dxfNames: ['SPLINE'], queryType: 'SPLINE', className: 'Spline', description: 'Courbe NURBS définie par degrés, nœuds et points de contrôle/ajustement.', geometry: 'Degré, points de contrôle, fermeture et longueur.', inspectFields: ['Degré', 'Points de contrôle', 'Longueur', 'Fermeture'], configurationTip: 'Pour les courbes spline, la requête porte sur les objets SPLINE natifs.' },
-  { id: 'ray', label: 'Rayon (demi-droite)', family: 'Courbes & tracés', dxfNames: ['RAY'], queryType: 'RAY', className: 'Ray', description: 'Ligne infinie dans une direction à partir d’un point.', geometry: 'Point de base et vecteur directeur.', inspectFields: ['Origine', 'Direction', 'Calque'], configurationTip: 'À utiliser pour inventorier des lignes de construction.' },
-  { id: 'xline', label: 'Droite de construction', family: 'Courbes & tracés', dxfNames: ['XLINE'], queryType: 'XLINE', className: 'Xline', description: 'Droite infinie définie par un point et une direction.', geometry: 'Point de base et vecteur directeur.', inspectFields: ['Origine', 'Direction', 'Calque'], configurationTip: 'Distincte de LINE et RAY; elle ne possède pas de longueur finie.' },
-  { id: 'hatch', label: 'Hachure', family: 'Surfaces & solides', dxfNames: ['HATCH'], queryType: 'HATCH', className: 'Hatch', description: 'Remplissage de motifs défini par des boucles et une échelle.', geometry: 'Motif, échelle, angle, boucles et aire.', inspectFields: ['Motif', 'Échelle', 'Aire', 'Calque'], configurationTip: 'La sélection HATCH inclut les hachures associatives et non associatives.' },
-  { id: 'face3d', label: 'Face 3D', family: 'Surfaces & solides', dxfNames: ['3DFACE'], queryType: 'FACE', className: 'Face', description: 'Face plane triangulaire ou quadrilatérale.', geometry: 'Trois ou quatre sommets XYZ.', inspectFields: ['Sommets', 'Normale', 'Calque'], configurationTip: 'Le token de requête FACE correspond à la classe AutoCAD Face.' },
-  { id: 'solid', label: 'Solide 2D', family: 'Surfaces & solides', dxfNames: ['SOLID'], queryType: 'SOLID', className: 'Solid', description: 'Surface pleine 2D bornée par trois ou quatre points.', geometry: 'Sommets, orientation et aire.', inspectFields: ['Sommets', 'Aire', 'Calque'], configurationTip: 'À distinguer de 3DSOLID, qui représente un volume ACIS.' },
-  { id: 'trace', label: 'Trace', family: 'Surfaces & solides', dxfNames: ['TRACE'], queryType: 'TRACE', className: 'Trace', description: 'Surface pleine historique à quatre côtés.', geometry: 'Sommets coplanaires et aire.', inspectFields: ['Sommets', 'Aire', 'Calque'], configurationTip: 'Type historique; certains dessins convertissent les traces lors de l’enregistrement.' },
-  { id: 'region', label: 'Région', family: 'Surfaces & solides', dxfNames: ['REGION'], queryType: 'REGION', className: 'Region', description: 'Région plane issue de contours fermés.', geometry: 'Contour, aire, périmètre et plan.', inspectFields: ['Aire', 'Périmètre', 'Calque'], configurationTip: 'Le bridge filtre les régions par leur classe AutoCAD Region.' },
-  { id: 'solid3d', label: 'Solide 3D', family: 'Surfaces & solides', dxfNames: ['3DSOLID'], queryType: 'SOLID3D', className: 'Solid3d', description: 'Volume 3D ACIS (B-Rep).', geometry: 'Volume, faces, arêtes et boîte englobante.', inspectFields: ['Boîte englobante', 'Volume*', 'Calque'], configurationTip: 'Les propriétés ACIS détaillées peuvent dépendre de la version AutoCAD et du type de solide.' },
-  { id: 'mesh', label: 'Maillage', family: 'Surfaces & solides', dxfNames: ['MESH', 'POLYFACE MESH'], queryType: 'SUBDMESH', className: 'SubDMesh', description: 'Maillage de subdivision ou maillage de faces.', geometry: 'Sommets, faces, arêtes et niveau de subdivision.', inspectFields: ['Sommets', 'Faces', 'Boîte englobante'], configurationTip: 'Le filtre cible les SubDMesh; les anciens maillages Polyface peuvent avoir une classe distincte.' },
-  { id: 'text', label: 'Texte simple', family: 'Annotations', dxfNames: ['TEXT'], queryType: 'TEXT', className: 'DBText', description: 'Ligne de texte à hauteur et rotation définies.', geometry: 'Contenu, insertion, hauteur, rotation et style.', inspectFields: ['Contenu*', 'Point d’insertion', 'Hauteur*', 'Rotation*'], configurationTip: 'Le filtre TEXT regroupe DBText et MText.' },
-  { id: 'mtext', label: 'Texte multiligne', family: 'Annotations', dxfNames: ['MTEXT'], queryType: 'TEXT', className: 'MText', description: 'Texte multiligne avec formatage et largeur de boîte.', geometry: 'Contenu riche, boîte, hauteur, largeur et rotation.', inspectFields: ['Contenu*', 'Boîte', 'Hauteur*', 'Style*'], configurationTip: 'Le filtre TEXT regroupe DBText et MText; le type réel reste visible sur les résultats.' },
-  { id: 'dimension', label: 'Cotation', family: 'Annotations', dxfNames: ['DIMENSION'], queryType: 'DIMENSION', className: 'Dimension', description: 'Cotation linéaire, angulaire, radiale, diamétrale ou ordonnée.', geometry: 'Mesure, points d’attache, style et texte affiché.', inspectFields: ['Mesure*', 'Type*', 'Style*', 'Calque'], configurationTip: 'Une seule requête DIMENSION couvre les familles de cotations AutoCAD.' },
-  { id: 'leader', label: 'Repère (Leader)', family: 'Annotations', dxfNames: ['LEADER'], queryType: 'LEADER', className: 'Leader', description: 'Ligne de repère historique avec flèche et annotation associée.', geometry: 'Sommets, flèche et annotation liée.', inspectFields: ['Sommets', 'Style*', 'Calque'], configurationTip: 'À distinguer de MLEADER, qui combine ligne et contenu.' },
-  { id: 'mleader', label: 'Repère multiple', family: 'Annotations', dxfNames: ['MLEADER'], queryType: 'MLEADER', className: 'MLeader', description: 'Repère moderne avec contenu texte ou bloc et plusieurs branches.', geometry: 'Lignes, pointes, contenu, style et attachements.', inspectFields: ['Contenu*', 'Branches*', 'Style*', 'Calque'], configurationTip: 'Sélectionne les objets MLeader natifs.' },
-  { id: 'tolerance', label: 'Tolérance géométrique', family: 'Annotations', dxfNames: ['TOLERANCE'], queryType: 'FCF', className: 'Fcf', description: 'Cadre de contrôle de tolérance géométrique.', geometry: 'Symboles, valeurs de tolérance et référence(s).', inspectFields: ['Cadre*', 'Insertion', 'Style*'], configurationTip: 'Le token FCF cible la classe AutoCAD Fcf.' },
-  { id: 'table', label: 'Tableau', family: 'Annotations', dxfNames: ['TABLE'], queryType: 'TABLE', className: 'Table', description: 'Tableau AutoCAD composé de lignes, colonnes, cellules et styles.', geometry: 'Insertion, dimensions, cellules et style.', inspectFields: ['Lignes*', 'Colonnes*', 'Style*', 'Calque'], configurationTip: 'La requête TABLE permet de retrouver les tableaux natifs du dessin.' },
-  { id: 'mline', label: 'Multiligne', family: 'Courbes & tracés', dxfNames: ['MLINE'], queryType: 'MLINE', className: 'Mline', description: 'Objet multiligne composé de plusieurs éléments parallèles.', geometry: 'Sommets, justification, échelle et style multiligne.', inspectFields: ['Sommets', 'Échelle*', 'Style*'], configurationTip: 'Le filtre MLINE cible les objets multiligne natifs.' },
-  { id: 'insert', label: 'Insertion de bloc', family: 'Blocs & attributs', dxfNames: ['INSERT'], queryType: 'BLOCK', className: 'BlockReference', description: 'Référence à une définition de bloc dans le dessin.', geometry: 'Nom de bloc, insertion XYZ, échelle, rotation et attributs.', inspectFields: ['Nom du bloc', 'Insertion XYZ', 'Échelle*', 'Rotation*'], configurationTip: 'Le filtre BLOCK regroupe les références de bloc; utilisez ensuite le filtre de nom avec jokers.' },
-  { id: 'attrib', label: 'Attribut de bloc', family: 'Blocs & attributs', dxfNames: ['ATTRIB'], queryType: 'ATTRIBUTEREFERENCE', className: 'AttributeReference', description: 'Valeur d’attribut portée par une référence de bloc.', geometry: 'Tag, valeur, point, hauteur et rotation.', inspectFields: ['Tag*', 'Valeur*', 'Bloc parent*', 'Insertion'], configurationTip: 'Le filtre classe ATTRIBUTEREFERENCE est disponible via le type AutoCAD exact.' },
-  { id: 'attdef', label: 'Définition d’attribut', family: 'Blocs & attributs', dxfNames: ['ATTDEF'], queryType: 'ATTRIBUTEDEFINITION', className: 'AttributeDefinition', description: 'Définition d’un attribut dans la définition d’un bloc.', geometry: 'Tag, invite, valeur par défaut et propriétés de texte.', inspectFields: ['Tag*', 'Invite*', 'Valeur par défaut*'], configurationTip: 'Les définitions sont dans les définitions de blocs; la requête standard inspecte les entités d’espace objet.' },
-  { id: 'viewport', label: 'Fenêtre de présentation', family: 'Références & divers', dxfNames: ['VIEWPORT'], queryType: 'VIEWPORT', className: 'Viewport', description: 'Fenêtre de visualisation d’une présentation papier.', geometry: 'Centre, largeur/hauteur, échelle et vue cible.', inspectFields: ['Centre', 'Dimensions*', 'Échelle*', 'Présentation*'], configurationTip: 'Les fenêtres des présentations ne sont pas toutes présentes dans l’espace objet interrogé.' },
-  { id: 'wipeout', label: 'Masque (Wipeout)', family: 'Références & divers', dxfNames: ['WIPEOUT'], queryType: 'WIPEOUT', className: 'Wipeout', description: 'Masque d’arrière-plan défini par un contour.', geometry: 'Contour, insertion et visibilité du cadre.', inspectFields: ['Contour*', 'Insertion', 'Calque'], configurationTip: 'Le filtre WIPEOUT utilise la classe exacte exposée par AutoCAD.' },
-  { id: 'image', label: 'Image raster', family: 'Références & divers', dxfNames: ['IMAGE'], queryType: 'RASTERIMAGE', className: 'RasterImage', description: 'Référence à une image externe positionnée dans le dessin.', geometry: 'Origine, axes, emprise et chemin de l’image.', inspectFields: ['Origine', 'Emprise*', 'Fichier source*'], configurationTip: 'Une référence raster est une entité RasterImage; son fichier n’est pas incorporé au workflow.' },
-  { id: 'ole', label: 'Objet OLE', family: 'Références & divers', dxfNames: ['OLE2FRAME'], queryType: 'OLE2FRAME', className: 'Ole2Frame', description: 'Objet incorporé ou lié depuis une application externe.', geometry: 'Emprise, état OLE et point d’insertion.', inspectFields: ['Emprise*', 'Insertion', 'Calque'], configurationTip: 'Le contenu OLE n’est pas modifiable depuis les paramètres de source du workflow.' },
-  { id: 'shape', label: 'Forme SHAPE', family: 'Références & divers', dxfNames: ['SHAPE'], queryType: 'SHAPE', className: 'Shape', description: 'Symbole issu d’un fichier de formes SHX.', geometry: 'Insertion, nom de forme, taille et rotation.', inspectFields: ['Insertion', 'Taille*', 'Rotation*', 'Style*'], configurationTip: 'Le symbole dépend du fichier SHX chargé dans le dessin.' },
-  { id: 'proxy', label: 'Entité proxy', family: 'Références & divers', dxfNames: ['ACAD_PROXY_ENTITY'], queryType: 'PROXYENTITY', className: 'ProxyEntity', description: 'Objet personnalisé dont l’application métier n’est pas disponible.', geometry: 'Boîte englobante et données proxy exposées par le producteur.', inspectFields: ['Application source*', 'Boîte englobante*', 'Données proxy*'], configurationTip: 'Les propriétés spécifiques nécessitent l’application ayant créé la proxy entity.' },
-  { id: 'pdfunderlay', label: 'Sous-couche PDF', family: 'Références & divers', dxfNames: ['PDFUNDERLAY'], queryType: 'PDFUNDERLAY', className: 'PdfUnderlay', description: 'Référence à une page PDF sous-jacente.', geometry: 'Emprise, orientation, échelle et page référencée.', inspectFields: ['Emprise*', 'Page*', 'Fichier source*'], configurationTip: 'La sous-couche reste liée à un fichier externe.' },
-  { id: 'dwfunderlay', label: 'Sous-couche DWF', family: 'Références & divers', dxfNames: ['DWFUNDERLAY'], queryType: 'DWFUNDERLAY', className: 'DwfUnderlay', description: 'Référence à une page ou feuille DWF sous-jacente.', geometry: 'Emprise, orientation, échelle et feuille référencée.', inspectFields: ['Emprise*', 'Feuille*', 'Fichier source*'], configurationTip: 'La sous-couche reste liée à un fichier externe.' },
-  { id: 'dgnunderlay', label: 'Sous-couche DGN', family: 'Références & divers', dxfNames: ['DGNUNDERLAY'], queryType: 'DGNUNDERLAY', className: 'DgnUnderlay', description: 'Référence à un modèle DGN sous-jacent.', geometry: 'Emprise, orientation, échelle et modèle référencé.', inspectFields: ['Emprise*', 'Modèle*', 'Fichier source*'], configurationTip: 'La sous-couche reste liée à un fichier externe.' },
-  { id: 'body', label: 'Corps ACIS', family: 'Surfaces & solides', dxfNames: ['BODY'], queryType: 'BODY', className: 'Body', description: 'Corps de géométrie ACIS non typé plus précisément comme solide ou région.', geometry: 'Boîte englobante, faces et arêtes ACIS.', inspectFields: ['Boîte englobante*', 'Faces*', 'Arêtes*'], configurationTip: 'Les données ACIS détaillées dépendent du type et de la version du producteur.' },
-  { id: 'helix', label: 'Hélice', family: 'Courbes & tracés', dxfNames: ['HELIX'], queryType: 'HELIX', className: 'Helix', description: 'Courbe hélicoïdale paramétrique autour d’un axe.', geometry: 'Axe, rayon de base/haut, hauteur, tours et sens.', inspectFields: ['Axe*', 'Rayons*', 'Hauteur*', 'Tours*'], configurationTip: 'L’hélice est interrogée comme entité native distincte d’une spline.' },
-  { id: 'section', label: 'Objet de coupe', family: 'Surfaces & solides', dxfNames: ['SECTION'], queryType: 'SECTION', className: 'Section', description: 'Objet définissant une coupe ou un plan de section dans un modèle 3D.', geometry: 'Plan de coupe, ligne de section et paramètres d’affichage.', inspectFields: ['Plan*', 'Ligne de coupe*', 'Calque'], configurationTip: 'Les résultats peuvent dépendre de la version AutoCAD et du type de section.' },
-  { id: 'light', label: 'Lumière', family: 'Références & divers', dxfNames: ['LIGHT'], queryType: 'LIGHT', className: 'Light', description: 'Source lumineuse de rendu (point, spot, distant ou réseau).', geometry: 'Position, direction, intensité, couleur et type de lumière.', inspectFields: ['Position*', 'Direction*', 'Type*', 'Intensité*'], configurationTip: 'Les propriétés de rendu ne sont pas toutes exposées par la source de requête standard.' },
-  { id: 'pointcloud', label: 'Nuage de points', family: 'Références & divers', dxfNames: ['POINTCLOUD', 'POINTCLOUDEX'], queryType: 'POINTCLOUDEX', className: 'PointCloudEx', description: 'Référence à un nuage de points externe ou indexé.', geometry: 'Emprise, origine, échelle et source du nuage.', inspectFields: ['Emprise*', 'Fichier source*', 'Insertion'], configurationTip: 'Le nuage peut référencer un fichier externe volumineux; le workflow ne copie pas ses points.' },
-];
+const BRIDGE_QUERY_TYPE: Record<string, string> = {
+  ALL: 'ALL',
+  POLYLINE: 'POLYLINE',
+  LINE: 'Line',
+  CIRCLE: 'Circle',
+  ARC: 'Arc',
+  ELLIPSE: 'Ellipse',
+  SPLINE: 'SPLINE',
+  BLOCK: 'BLOCK',
+  ATTDEF: 'AttributeDefinition',
+  TEXT: 'TEXT',
+  MTEXT: 'MText',
+  DIMENSION: 'DIMENSION',
+  MLEADER: 'MLEADER',
+  LEADER: 'Leader',
+  TABLE: 'Table',
+  POINT: 'POINT',
+  XLINE: 'Xline',
+  HATCH: 'HATCH',
+  WIPEOUT: 'Wipeout',
+  SOLID: 'Solid',
+  REGION: 'Region',
+  '3DSOLID': 'Solid3d',
+  SURFACE: 'Surface',
+  '3DFACE': 'Face',
+  VIEWPORT: 'Viewport',
+  IMAGE: 'RasterImage',
+};
 
-export const WORKFLOW_DXF_ENTITY_FAMILIES: WorkflowDxfEntityFamily[] = [
-  'Courbes & tracés',
-  'Surfaces & solides',
-  'Annotations',
-  'Blocs & attributs',
-  'Références & divers',
-];
+const BRIDGE_CLASS_NAME: Record<string, string> = {
+  ALL: 'Entity',
+  POLYLINE: 'Polyline / Polyline2d / Polyline3d',
+  LINE: 'Line',
+  CIRCLE: 'Circle',
+  ARC: 'Arc',
+  ELLIPSE: 'Ellipse',
+  SPLINE: 'Spline',
+  BLOCK: 'BlockReference',
+  ATTDEF: 'AttributeDefinition',
+  TEXT: 'DBText',
+  MTEXT: 'MText',
+  DIMENSION: 'Dimension',
+  MLEADER: 'MLeader',
+  LEADER: 'Leader',
+  TABLE: 'Table',
+  POINT: 'DBPoint',
+  XLINE: 'Xline',
+  HATCH: 'Hatch',
+  WIPEOUT: 'Wipeout',
+  SOLID: 'Solid',
+  REGION: 'Region',
+  '3DSOLID': 'Solid3d',
+  SURFACE: 'Surface / PlaneSurface / NURBS Surface',
+  '3DFACE': 'Face / Mesh',
+  VIEWPORT: 'Viewport',
+  IMAGE: 'RasterImage',
+};
+
+function toWorkflowDefinition(meta: CadEntityMeta): WorkflowDxfEntityDefinition {
+  const details = getCadEntityDetails(meta.value);
+  return {
+    id: meta.value.toLowerCase(),
+    value: meta.value,
+    label: meta.label,
+    family: meta.category,
+    dxfNames: meta.dxf,
+    aliases: meta.aliases,
+    queryType: BRIDGE_QUERY_TYPE[meta.value] || meta.value,
+    className: BRIDGE_CLASS_NAME[meta.value] || meta.dxf[0],
+    description: details.description,
+    geometry: details.properties.join(' · '),
+    inspectFields: details.properties,
+    configurationTip: details.promptExample,
+    dxfGroups: details.dxfGroups,
+  };
+}
+
+/** Exactly the 26 catalog records from the DXF26 source, including ALL. */
+export const WORKFLOW_DXF_ENTITIES: WorkflowDxfEntityDefinition[] =
+  CAD_ENTITY_CATALOG.map(toWorkflowDefinition);
+
+export const WORKFLOW_DXF_ENTITY_FAMILIES: WorkflowDxfEntityFamily[] =
+  CAD_ENTITY_CATEGORIES.filter(({ category }) => category !== 'Tous').map(({ category }) => category);
 
 const DXF_FILTER_LABEL_OVERRIDES: Record<string, string> = {
-  ATTRIBUTEREFERENCE: 'Attributs de bloc',
-  ATTRIBUTEDEFINITION: 'Définitions d’attribut',
+  ALL: 'Tous les objets',
+  AttributeDefinition: 'Définitions d’attribut',
   BLOCK: 'Blocs / Insertion',
   DIMENSION: 'Cotations',
   POLYLINE: 'Polylignes 2D / 3D',
@@ -90,7 +127,9 @@ export const DXF_ENTITY_FILTER_OPTIONS = Array.from(
   new Set(WORKFLOW_DXF_ENTITIES.map((entity) => entity.queryType)),
   (value) => ({
     value,
-    label: DXF_FILTER_LABEL_OVERRIDES[value] ||
-      WORKFLOW_DXF_ENTITIES.find((entity) => entity.queryType === value)?.label || value,
+    label:
+      DXF_FILTER_LABEL_OVERRIDES[value] ||
+      WORKFLOW_DXF_ENTITIES.find((entity) => entity.queryType === value)?.label ||
+      value,
   })
 ).sort((a, b) => a.label.localeCompare(b.label, 'fr'));

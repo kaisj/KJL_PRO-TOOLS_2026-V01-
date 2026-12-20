@@ -34,10 +34,7 @@ export const VALID_AUTOCAD_LINEWEIGHTS: Array<{ value: string; label: string }> 
   { value: 'LineWeight100', label: '1.00 mm' },
 ];
 
-export const ENTITY_TYPE_FILTERS: Array<{ value: string; label: string }> = [
-  { value: 'ALL', label: 'Tous les objets' },
-  ...DXF_ENTITY_FILTER_OPTIONS,
-];
+export const ENTITY_TYPE_FILTERS: Array<{ value: string; label: string }> = DXF_ENTITY_FILTER_OPTIONS;
 
 const OS_SHELL_KEYWORDS = new Set([
   'DEL',
