@@ -294,12 +294,50 @@ function installDepsAndLaunchFlask() {
   });
 }
 
+const FLASK_RESTART_DEBOUNCE_MS = 500;
+const FLASK_RESTART_COOLDOWN_MS = 2000;
+const FLASK_RESTART_SPAWN_DELAY_MS = 400;
+const MAX_WATCH_REASON_LENGTH = 160;
+
 let isShuttingDown = false;
 let flaskRestartTimer = null;
+let flaskRestartInProgress = false;
+let flaskRestartPendingReason = null;
+let lastFlaskRestartAt = 0;
+let backendWatcher = null;
+let watchedBackendDir = '';
+let watchedBackendRealDir = '';
+
+function sanitizeWatchReason(value) {
+  const cleaned = String(value ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_WATCH_REASON_LENGTH);
+  return cleaned || 'fichier inconnu';
+}
+
+function scheduleFlaskRestart(reason) {
+  if (isShuttingDown) return;
+  flaskRestartPendingReason = sanitizeWatchReason(reason);
+  if (flaskRestartInProgress) return;
+  const elapsed = Date.now() - lastFlaskRestartAt;
+  const waitMs = Math.max(FLASK_RESTART_DEBOUNCE_MS, FLASK_RESTART_COOLDOWN_MS - elapsed);
+  if (flaskRestartTimer) clearTimeout(flaskRestartTimer);
+  flaskRestartTimer = setTimeout(() => {
+    flaskRestartTimer = null;
+    const pendingReason = flaskRestartPendingReason || reason;
+    flaskRestartPendingReason = null;
+    restartFlask(pendingReason);
+  }, waitMs);
+}
 
 function restartFlask(reason) {
   if (isShuttingDown) return;
-  console.log(`[Flask] Changement détecté (${reason}). Redémarrage du serveur Python...`);
+  flaskRestartInProgress = true;
+  lastFlaskRestartAt = Date.now();
+  const safeReason = sanitizeWatchReason(reason);
+  console.log(`[Flask] Changement détecté (${safeReason}). Redémarrage du serveur Python...`);
   try {
     if (flaskProcess && !flaskProcess.killed) {
       flaskProcess.kill('SIGTERM');
@@ -309,7 +347,59 @@ function restartFlask(reason) {
     if (!isShuttingDown) {
       launchFlask();
     }
-  }, 400);
+    flaskRestartInProgress = false;
+    if (!isShuttingDown && flaskRestartPendingReason) {
+      scheduleFlaskRestart(flaskRestartPendingReason);
+    }
+  }, FLASK_RESTART_SPAWN_DELAY_MS);
+}
+
+function resolveSafeBackendPythonPath(filename) {
+  if (typeof filename !== 'string' || !filename || filename.length > 1024) return null;
+  if (/[\u0000-\u001f\u007f]/.test(filename)) return null;
+
+  const relative = filename.replace(/\\/g, '/');
+  if (relative.startsWith('/') || /^[A-Za-z]:/.test(relative)) return null;
+
+  const segments = relative.split('/');
+  if (segments.length === 0 || segments.length > 64) return null;
+  if (segments.some((segment) => !segment || segment === '.' || segment === '..' || segment.startsWith('.') || segment.includes(':'))) {
+    return null;
+  }
+  if (segments.includes('__pycache__')) return null;
+  if (!relative.endsWith('.py')) return null;
+
+  const target = path.resolve(watchedBackendDir, ...segments);
+  const relToRoot = path.relative(watchedBackendDir, target);
+  if (!relToRoot || relToRoot.startsWith('..') || path.isAbsolute(relToRoot)) return null;
+
+  let existingPath = target;
+  let stat = null;
+  try {
+    stat = fs.lstatSync(target);
+  } catch {
+    existingPath = path.dirname(target);
+  }
+  if (stat) {
+    if (stat.isSymbolicLink() || !stat.isFile()) return null;
+  } else {
+    try {
+      const parentStat = fs.lstatSync(existingPath);
+      if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) return null;
+    } catch {
+      return null;
+    }
+  }
+
+  try {
+    const realPath = fs.realpathSync(existingPath);
+    const relReal = path.relative(watchedBackendRealDir, realPath);
+    if (relReal.startsWith('..') || path.isAbsolute(relReal)) return null;
+  } catch {
+    return null;
+  }
+
+  return segments.join('/');
 }
 
 function watchPythonBackend() {
@@ -319,10 +409,32 @@ function watchPythonBackend() {
     if (!fs.existsSync(fullPath)) continue;
     fs.watchFile(fullPath, { interval: 1000 }, (curr, prev) => {
       if (curr.mtimeMs !== prev.mtimeMs) {
-        clearTimeout(flaskRestartTimer);
-        flaskRestartTimer = setTimeout(() => restartFlask(file), 500);
+        scheduleFlaskRestart(file);
       }
     });
+  }
+
+  watchedBackendDir = path.resolve('./backend');
+  if (!fs.existsSync(watchedBackendDir)) return;
+  try {
+    watchedBackendRealDir = fs.realpathSync(watchedBackendDir);
+  } catch {
+    return;
+  }
+  try {
+    const watcher = fs.watch(watchedBackendDir, { recursive: true }, (_eventType, filename) => {
+      const safeRelative = resolveSafeBackendPythonPath(filename);
+      if (!safeRelative) return;
+      scheduleFlaskRestart(`backend/${safeRelative}`);
+    });
+    backendWatcher = watcher;
+    watcher.on('error', (err) => {
+      console.warn(`[Flask] Surveillance de backend/ interrompue : ${sanitizeWatchReason(err?.message || err)}`);
+      try { watcher.close(); } catch {}
+      if (backendWatcher === watcher) backendWatcher = null;
+    });
+  } catch (err) {
+    console.warn(`[Flask] Surveillance récursive de backend/ indisponible : ${sanitizeWatchReason(err?.message || err)}`);
   }
 }
 
@@ -369,9 +481,20 @@ if (hasPythonDeps()) {
 const cleanup = () => {
   isShuttingDown = true;
   console.log('Cleaning up dev processes...');
+  if (flaskRestartTimer) {
+    clearTimeout(flaskRestartTimer);
+    flaskRestartTimer = null;
+  }
+  flaskRestartPendingReason = null;
   for (const file of ['main_interface.py', 'cad_plugin_client.py', 'preview_cache.py']) {
     try { fs.unwatchFile(path.resolve(file)); } catch {}
   }
+  try {
+    if (backendWatcher) {
+      backendWatcher.close();
+      backendWatcher = null;
+    }
+  } catch {}
   try {
     if (flaskProcess) flaskProcess.kill('SIGINT');
   } catch {}
