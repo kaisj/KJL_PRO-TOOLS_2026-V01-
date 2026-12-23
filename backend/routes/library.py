@@ -13,6 +13,7 @@ from flask import jsonify, request, send_file
 
 from backend.routes import library_bp
 from backend.helpers import (
+    LIBRARY_IMPORT_EXTENSIONS,
     api_error,
     asset_storage_key,
     build_asset_id,
@@ -420,6 +421,42 @@ def api_export_library_assets():
     return jsonify({"success": len(exported) > 0, "exported": exported, "errors": errors})
 
 
+def _tag_lookup() -> dict[str, list]:
+    raw = load_json_file(".kjl_tags.json", {})
+    lookup: dict[str, list] = {}
+    if isinstance(raw, dict):
+        for key, value in raw.items():
+            if not isinstance(value, list):
+                continue
+            key_str = str(key)
+            if not key_str or key_str.lower().startswith("folder:"):
+                continue
+            try:
+                lookup[os.path.normcase(os.path.abspath(key_str))] = [
+                    str(tag) for tag in value if str(tag).strip()
+                ]
+            except Exception:
+                continue
+    return lookup
+
+
+def _tags_for_path(lookup: dict[str, list], full_path: str) -> list:
+    try:
+        return lookup.get(os.path.normcase(os.path.abspath(full_path)), [])
+    except Exception:
+        return []
+
+
+def _next_trash_filename(trash_dir: str, trash_index: dict, filename: str) -> str:
+    stamp = int(time.time())
+    candidate = f"{stamp}_{filename}"
+    counter = 1
+    while candidate in trash_index or os.path.exists(os.path.join(trash_dir, candidate)):
+        candidate = f"{stamp}_{counter}_{filename}"
+        counter += 1
+    return candidate
+
+
 @library_bp.route("/api/get_trash_items", methods=["GET", "POST"])
 def api_get_trash_items():
     trash_index = load_json_file(".kjl_trash/trash_index.json", {})
@@ -440,6 +477,7 @@ def api_get_trash_items():
                 "trash_path": full_trash_path,
                 "deleted_at": info["deleted_at"],
                 "size": info["size"],
+                "sizeFormatted": format_size(int(info.get("size") or 0)),
                 "extension": info["extension"],
             })
         else:
@@ -524,7 +562,7 @@ def api_smart_trash():
             continue
 
         filename = os.path.basename(fp)
-        trash_filename = f"{int(time.time())}_{filename}"
+        trash_filename = _next_trash_filename(trash_dir, trash_index, filename)
         trash_path = os.path.join(trash_dir, trash_filename)
 
         try:
@@ -820,6 +858,7 @@ def api_get_library_assets():
         return jsonify({"success": True, "assets": [], "library": entry})
 
     root = entry["path"]
+    tag_lookup = _tag_lookup()
     assets = []
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if not is_hidden_entry(d)]
@@ -835,10 +874,14 @@ def api_get_library_assets():
             except OSError:
                 continue
             rel_path = os.path.relpath(full_path, root).replace("\\", "/")
+            rel_dir = os.path.dirname(rel_path).replace("\\", "/")
+            if rel_dir == ".":
+                rel_dir = ""
             assets.append({
                 "id": build_asset_id(full_path),
                 "path": full_path,
                 "relativePath": rel_path,
+                "relativeDir": rel_dir,
                 "name": os.path.splitext(filename)[0],
                 "filename": filename,
                 "extension": ext.lstrip("."),
@@ -847,6 +890,7 @@ def api_get_library_assets():
                 "modified": datetime.fromtimestamp(st.st_mtime).isoformat(),
                 "libraryId": entry["id"],
                 "libraryName": entry["name"],
+                "tags": _tags_for_path(tag_lookup, full_path),
             })
     assets.sort(key=lambda r: str(r.get("relativePath") or "").lower())
     return jsonify({"success": True, "assets": assets, "library": entry})
@@ -952,62 +996,118 @@ def api_get_styles():
 
 @library_bp.route("/api/get_local_library_content", methods=["GET", "POST"])
 def api_get_local_library_content():
-    """Returns content of the local library."""
+    """Returns content of a folder (active library by default, or an explicit safe path)."""
     req_data = request.json or {}
     lib_id = str(req_data.get("libraryId") or "").strip()
+    requested_path = str(req_data.get("path") or "").strip()
+    raw_recursive = req_data.get("recursive", True)
+    if isinstance(raw_recursive, str):
+        recursive = raw_recursive.strip().lower() not in {"0", "false", "no", "off", ""}
+    else:
+        recursive = bool(raw_recursive)
+
     entry = get_active_library_entry(lib_id)
-    if not entry or not entry.get("exists"):
+    if requested_path:
+        abs_root = os.path.abspath(os.path.expanduser(requested_path))
+        if not is_safe_browse_path(abs_root):
+            return api_error("Dossier système protégé : accès refusé.", 403)
+        if not os.path.isdir(abs_root):
+            return api_error(f"Dossier introuvable : {abs_root}", 404)
+        root = abs_root
+        entry = {**(entry or {}), "path": root, "exists": True}
+    elif entry and entry.get("exists"):
+        root = entry["path"]
+    else:
         return jsonify({"success": True, "content": [], "library": entry})
 
-    root = entry["path"]
+    tag_lookup = _tag_lookup()
     content = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if not is_hidden_entry(d)]
-        for filename in filenames:
-            if is_hidden_entry(filename):
-                continue
-            ext = os.path.splitext(filename)[1].lower()
-            if ext not in LIBRARY_IMPORT_EXTENSIONS:
-                continue
-            full_path = os.path.join(dirpath, filename)
-            try:
-                st = os.stat(full_path)
-            except OSError:
-                continue
-            rel_path = os.path.relpath(full_path, root).replace("\\", "/")
-            content.append({
-                "id": build_asset_id(full_path),
-                "path": full_path,
-                "relativePath": rel_path,
-                "name": os.path.splitext(filename)[0],
-                "filename": filename,
-                "extension": ext.lstrip("."),
-                "size": int(st.st_size),
-                "sizeFormatted": format_size(int(st.st_size)),
-                "modified": datetime.fromtimestamp(st.st_mtime).isoformat(),
-            })
+
+    def append_file(dirpath: str, filename: str) -> None:
+        if is_hidden_entry(filename):
+            return
+        ext = os.path.splitext(filename)[1].lower()
+        if ext not in LIBRARY_IMPORT_EXTENSIONS:
+            return
+        full_path = os.path.join(dirpath, filename)
+        try:
+            st = os.stat(full_path)
+        except OSError:
+            return
+        rel_path = os.path.relpath(full_path, root).replace("\\", "/")
+        rel_dir = os.path.dirname(rel_path).replace("\\", "/")
+        if rel_dir == ".":
+            rel_dir = ""
+        content.append({
+            "id": build_asset_id(full_path),
+            "path": full_path,
+            "relativePath": rel_path,
+            "relativeDir": rel_dir,
+            "name": os.path.splitext(filename)[0],
+            "filename": filename,
+            "extension": ext.lstrip("."),
+            "size": int(st.st_size),
+            "sizeFormatted": format_size(int(st.st_size)),
+            "modified": datetime.fromtimestamp(st.st_mtime).isoformat(),
+            "tags": _tags_for_path(tag_lookup, full_path),
+        })
+
+    if recursive:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if not is_hidden_entry(d)]
+            for filename in filenames:
+                append_file(dirpath, filename)
+    else:
+        try:
+            names = sorted(os.listdir(root), key=str.lower)
+        except OSError as err:
+            return api_error(f"Lecture du dossier impossible : {err}", 403)
+        for filename in names:
+            full_path = os.path.join(root, filename)
+            if os.path.isfile(full_path):
+                append_file(root, filename)
+
     content.sort(key=lambda r: str(r.get("relativePath") or "").lower())
     return jsonify({"success": True, "content": content, "library": entry})
 
 
 @library_bp.route("/api/get_all_duplicates", methods=["GET", "POST"])
 def api_get_all_duplicates():
-    """Returns all duplicate assets in the library."""
+    """Returns duplicate asset groups grouped by binary hash (sha256 or md5)."""
+    req_data = request.json or {}
+    root_path = str(req_data.get("rootPath") or "").strip()
+    algorithm = "md5" if str(req_data.get("algorithm") or "").strip().lower() == "md5" else "sha256"
+    hasher = library_store.file_md5 if algorithm == "md5" else library_store.file_sha256
+
     records = library_asset_records(all_libraries=True)
-    by_name = {}
+    if root_path:
+        abs_root = os.path.abspath(root_path)
+        records = [r for r in records if is_within_root(r.get("fullPath") or r.get("path") or "", abs_root)]
+
+    by_size: dict[int, list] = {}
     for record in records:
-        name = record["name"].upper()
-        by_name.setdefault(name, []).append(record)
+        by_size.setdefault(int(record.get("size") or 0), []).append(record)
 
     duplicates = []
-    for name, items in by_name.items():
-        if len(items) > 1:
-            duplicates.append({
-                "name": name,
-                "items": items,
-                "count": len(items),
-            })
-    return jsonify({"success": True, "duplicates": duplicates})
+    for same_size_items in by_size.values():
+        if len(same_size_items) < 2:
+            continue
+        by_hash: dict[str, list] = {}
+        for record in same_size_items:
+            digest = hasher(record.get("fullPath") or record.get("path") or "")
+            if digest:
+                by_hash.setdefault(digest.upper(), []).append(record)
+        for digest, items in by_hash.items():
+            if len(items) > 1:
+                duplicates.append({
+                    "hash": digest,
+                    "algorithm": algorithm,
+                    "name": items[0].get("name") or "",
+                    "items": items,
+                    "count": len(items),
+                })
+    duplicates.sort(key=lambda g: (-g["count"], str(g["name"]).lower()))
+    return jsonify({"success": True, "algorithm": algorithm, "duplicates": duplicates})
 
 
 @library_bp.route("/api/batch_add_tags", methods=["GET", "POST"])
@@ -1079,7 +1179,7 @@ def api_move_to_trash():
             continue
 
         filename = os.path.basename(fp)
-        trash_filename = f"{int(time.time())}_{filename}"
+        trash_filename = _next_trash_filename(trash_dir, trash_index, filename)
         trash_path = os.path.join(trash_dir, trash_filename)
 
         try:

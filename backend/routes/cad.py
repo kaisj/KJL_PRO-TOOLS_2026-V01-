@@ -2845,8 +2845,8 @@ def api_get_asset_geometry():
 @cad_bp.route("/api/pick_cad_file", methods=["GET", "POST"])
 def api_pick_cad_file():
     """Opens a native file picker for CAD files."""
-    req_data = request.json or {}
-    initial_dir = str(req_data.get("initialDir") or "")
+    req_data = request.get_json(silent=True) or {}
+    initial_dir = str(req_data.get("initialDir") or req_data.get("initialPath") or "")
     title = str(req_data.get("title") or "Choisir un fichier CAD")
 
     if sys.platform == "win32":
@@ -2903,8 +2903,8 @@ def api_pick_cad_file():
 @cad_bp.route("/api/pick_local_folder", methods=["GET", "POST"])
 def api_pick_local_folder():
     """Opens a native folder picker."""
-    req_data = request.json or {}
-    initial_dir = str(req_data.get("initialDir") or "")
+    req_data = request.get_json(silent=True) or {}
+    initial_dir = str(req_data.get("initialDir") or req_data.get("initialPath") or "")
     title = str(req_data.get("title") or "Choisir un dossier")
     path = _pick_folder_native(initial_dir=initial_dir, title=title)
     if not path:
@@ -2912,15 +2912,63 @@ def api_pick_local_folder():
     return jsonify({"success": True, "cancelled": False, "path": os.path.abspath(path)})
 
 
+def _browse_quick_places() -> list[dict[str, str]]:
+    home = os.path.expanduser("~")
+    candidates = [
+        ("Bureau", os.path.join(home, "Desktop")),
+        ("Documents", os.path.join(home, "Documents")),
+        ("Téléchargements", os.path.join(home, "Downloads")),
+    ]
+    places = [
+        {"name": name, "path": folder}
+        for name, folder in candidates
+        if os.path.isdir(folder) and is_safe_browse_path(folder)
+    ]
+    if not places and os.path.isdir(home) and is_safe_browse_path(home):
+        places.append({"name": "Dossier personnel", "path": home})
+    return places
+
+
+def _browse_drives() -> list[dict[str, str]]:
+    if sys.platform == "win32":
+        drives = []
+        for code in range(ord("A"), ord("Z") + 1):
+            letter = chr(code)
+            root = f"{letter}:\\"
+            if os.path.exists(root):
+                drives.append({"name": f"{letter}:", "path": root})
+        return drives
+    return [{"name": "/", "path": "/"}] if is_safe_browse_path("/") else []
+
+
 @cad_bp.route("/api/browse_fs", methods=["GET", "POST"])
 def api_browse_fs():
     """Browses the filesystem."""
-    req_data = request.json or {}
-    path = str(req_data.get("path") or "").strip()
+    req_data = request.get_json(silent=True) or {}
+    path = str(req_data.get("path") or request.args.get("path") or "").strip()
+    include_files = bool(
+        req_data.get("includeFiles")
+        or req_data.get("include_files")
+        or request.args.get("includeFiles")
+    )
+    quick_places = _browse_quick_places()
+    drives = _browse_drives()
+
     if not path:
-        path = os.path.expanduser("~")
+        return jsonify({
+            "success": True,
+            "path": "",
+            "currentPath": "",
+            "parentPath": "",
+            "quickPlaces": quick_places,
+            "drives": drives,
+            "directories": [],
+            "files": [],
+            "entries": [],
+        })
+
     try:
-        path = os.path.abspath(path)
+        path = os.path.abspath(os.path.expanduser(path))
     except Exception:
         return api_error("Chemin invalide.", 400)
     if not is_safe_browse_path(path):
@@ -2929,8 +2977,10 @@ def api_browse_fs():
         return api_error("Dossier introuvable.", 404)
 
     entries = []
+    directories = []
+    files = []
     try:
-        for name in sorted(os.listdir(path)):
+        for name in sorted(os.listdir(path), key=str.lower):
             if is_hidden_entry(name):
                 continue
             full = os.path.join(path, name)
@@ -2938,17 +2988,37 @@ def api_browse_fs():
                 st = os.stat(full)
             except OSError:
                 continue
+            is_dir = os.path.isdir(full)
+            modified = datetime.fromtimestamp(st.st_mtime).isoformat()
             entries.append({
                 "name": name,
                 "path": full,
-                "isDir": os.path.isdir(full),
+                "isDir": is_dir,
                 "size": int(st.st_size) if os.path.isfile(full) else 0,
-                "modified": datetime.fromtimestamp(st.st_mtime).isoformat(),
+                "modified": modified,
             })
+            if is_dir:
+                directories.append({"name": name, "path": full})
+            elif include_files and os.path.splitext(name)[1].lower() in {".dwg", ".dxf"}:
+                files.append({"name": name, "path": full})
     except Exception as err:
         return api_error(f"Lecture du dossier impossible : {err}")
 
-    return jsonify({"success": True, "path": path, "entries": entries})
+    parent_path = os.path.dirname(path)
+    if parent_path == path:
+        parent_path = ""
+
+    return jsonify({
+        "success": True,
+        "path": path,
+        "currentPath": path,
+        "parentPath": parent_path,
+        "quickPlaces": quick_places,
+        "drives": drives,
+        "directories": directories,
+        "files": files,
+        "entries": entries,
+    })
 
 
 @cad_bp.route("/api/browse_local_folder", methods=["GET", "POST"])

@@ -7,6 +7,7 @@ import os
 import platform
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime
 from typing import Any
@@ -422,33 +423,105 @@ def save_user_library_prefs(prefs: dict[str, Any]) -> bool:
     return save_json_file(".kjl_library_prefs.json", prefs)
 
 
+def _bring_own_dialogs_to_front(stop_event: threading.Event, title_hint: str = "") -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        import win32con
+        import win32gui
+        import win32process
+    except Exception:
+        return
+
+    pid = os.getpid()
+    title_hint = (title_hint or "").lower()
+
+    while not stop_event.is_set():
+        handles: list[int] = []
+
+        def _collect(hwnd: int, _extra: Any) -> bool:
+            try:
+                if not win32gui.IsWindowVisible(hwnd):
+                    return True
+                _, win_pid = win32process.GetWindowThreadProcessId(hwnd)
+                if win_pid != pid:
+                    return True
+                window_title = win32gui.GetWindowText(hwnd) or ""
+                is_standard_dialog = win32gui.GetClassName(hwnd) == "#32770"
+                if is_standard_dialog or (title_hint and title_hint in window_title.lower()):
+                    handles.append(hwnd)
+            except Exception:
+                pass
+            return True
+
+        try:
+            win32gui.EnumWindows(_collect, None)
+        except Exception:
+            handles = []
+
+        for hwnd in handles:
+            try:
+                iconic = bool(win32gui.IsIconic(hwnd))
+                foreground = win32gui.GetForegroundWindow()
+                if iconic:
+                    win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+                elif foreground != hwnd:
+                    win32gui.ShowWindow(hwnd, win32con.SW_SHOWNORMAL)
+                if iconic or foreground != hwnd:
+                    flags = win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_SHOWWINDOW
+                    win32gui.SetWindowPos(hwnd, win32con.HWND_TOPMOST, 0, 0, 0, 0, flags)
+                    win32gui.SetWindowPos(hwnd, win32con.HWND_NOTOPMOST, 0, 0, 0, 0, flags)
+                    win32gui.SetForegroundWindow(hwnd)
+                    win32gui.BringWindowToTop(hwnd)
+            except Exception:
+                pass
+
+        stop_event.wait(0.12)
+
+
+def _pick_folder_windows(initial_dir: str, title: str) -> str | None:
+    try:
+        import win32com.client
+        shell = win32com.client.Dispatch("Shell.Application")
+        folder = shell.BrowseForFolder(0, title, 0x40 | 0x1, initial_dir or "")
+        if folder:
+            return folder.Self.Path
+        return None
+    except Exception:
+        pass
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        root.update_idletasks()
+        path = filedialog.askdirectory(
+            title=title,
+            initialdir=initial_dir or None,
+            mustexist=True,
+        )
+        root.destroy()
+        return path if path else None
+    except Exception:
+        return None
+
+
 def _pick_folder_native(initial_dir: str = "", title: str = "Choisir un dossier") -> str | None:
     """Opens a native OS folder picker dialog and returns the selected path or None."""
     system = platform.system()
     if system == "Windows":
+        stop_event = threading.Event()
+        watcher = threading.Thread(
+            target=_bring_own_dialogs_to_front,
+            args=(stop_event, title),
+            daemon=True,
+        )
+        watcher.start()
         try:
-            import win32com.client
-            shell = win32com.client.Dispatch("Shell.Application")
-            folder = shell.BrowseForFolder(0, title, 0x40 | 0x1, initial_dir or "")
-            if folder:
-                return folder.Self.Path
-        except Exception:
-            pass
-        try:
-            import tkinter as tk
-            from tkinter import filedialog
-            root = tk.Tk()
-            root.withdraw()
-            root.attributes("-topmost", True)
-            path = filedialog.askdirectory(
-                title=title,
-                initialdir=initial_dir or None,
-                mustexist=True,
-            )
-            root.destroy()
-            return path if path else None
-        except Exception:
-            return None
+            return _pick_folder_windows(initial_dir, title)
+        finally:
+            stop_event.set()
     elif system == "Darwin":
         try:
             script = f'defaults write NSGlobalDomain NSNavLastRootDirectory "{initial_dir}" 2>/dev/null; osascript -e \'tell application "System Events" to activate\' -e \'POSIX path of (choose folder with prompt "{title}")\''

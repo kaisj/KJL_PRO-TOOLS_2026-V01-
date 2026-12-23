@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Search, Grid, List as ListIcon, Star, Folder,
   ChevronRight, HardDrive, Box, AlertTriangle,
@@ -72,7 +72,16 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
 
   // Navigation & Tabs
   const [activeTab, setActiveTab] = useState<'library' | 'local' | 'history' | 'duplicates' | 'trash'>('library');
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoadingState] = useState(false);
+  const loadingCountRef = useRef(0);
+  const beginLoading = () => {
+    loadingCountRef.current += 1;
+    setLoadingState(true);
+  };
+  const endLoading = () => {
+    loadingCountRef.current = Math.max(0, loadingCountRef.current - 1);
+    if (loadingCountRef.current === 0) setLoadingState(false);
+  };
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('table');
 
@@ -169,58 +178,69 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       setAssets([]);
       return;
     }
-    setLoading(true);
+    beginLoading();
     try {
       const data = await CADService.getLibraryAssets(lib?.id);
-      setAssets(Array.isArray(data) ? data : []);
+      const list = Array.isArray(data)
+        ? data
+        : Array.isArray(data?.assets)
+          ? data.assets
+          : [];
+      setAssets(list);
     } catch (e) {
       console.warn(e);
       addToast("Erreur lors de l'indexation des fichiers CAO de la bibliothèque.", 'error');
     } finally {
-      setLoading(false);
+      endLoading();
     }
   };
 
   // 2. Fetch Local Explorer Contents
   const fetchLocalLibraryContents = async (overridePath?: string) => {
     const targetPath = overridePath ?? (localPath || activeLibrary?.path || '');
-    setLoading(true);
+    beginLoading();
     setLocalError(null);
     try {
       const data = await CADService.getLocalLibraryContent(targetPath, recursive);
-      setLocalItems(Array.isArray(data) ? data : []);
+      const list = Array.isArray(data)
+        ? data
+        : Array.isArray(data?.content)
+          ? data.content
+          : [];
+      setLocalItems(list);
     } catch (e: any) {
       console.warn(e);
       const msg = e?.message || `Échec de lecture du dossier "${targetPath}".`;
       setLocalItems([]);
       setLocalError(msg);
     } finally {
-      setLoading(false);
+      endLoading();
     }
   };
 
   // 3. Fetch Audit Items
   const fetchAuditData = async () => {
-    setLoading(true);
+    beginLoading();
     try {
       const data = await CADService.runVersionAudit();
       setAuditItems(Array.isArray(data) ? data : []);
     } catch (e) {
       console.warn(e);
     } finally {
-      setLoading(false);
+      endLoading();
     }
   };
 
   // 4. Fetch Duplicates
   const fetchDuplicates = async (overridePath?: string) => {
     const targetPath = overridePath ?? (activeLibrary?.path || localPath || '');
-    setLoading(true);
+    beginLoading();
     setDuplicatesError(null);
     try {
-      const groups = await CADService.getAllDuplicates(targetPath, duplicateAlgo);
-      setDuplicateGroups(groups || []);
-      if (groups && groups.length > 0) {
+      const data = await CADService.getAllDuplicates(targetPath, duplicateAlgo);
+      const groups: DuplicateGroup[] = Array.isArray(data) ? data : [];
+      setDuplicateGroups(groups);
+      if (groups.length > 0) {
         setSelectedDuplicateHash(groups[0].hash);
       } else {
         setSelectedDuplicateHash(null);
@@ -231,20 +251,20 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       setSelectedDuplicateHash(null);
       setDuplicatesError(e?.message || "Erreur lors de l'analyse des doublons.");
     } finally {
-      setLoading(false);
+      endLoading();
     }
   };
 
   // 5. Fetch Smart Trash
   const fetchTrashItems = async () => {
-    setLoading(true);
+    beginLoading();
     try {
       const items = await CADService.getTrashItems();
       setTrashItems(Array.isArray(items) ? items : []);
     } catch (e) {
       console.warn(e);
     } finally {
-      setLoading(false);
+      endLoading();
     }
   };
 
@@ -428,12 +448,16 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
 
   // Process Inserting block to AutoCAD
   const handleInsertCADAsset = async (asset: Asset) => {
-    setLoading(true);
+    beginLoading();
     try {
       const res = await CADService.insertCADBlock(asset.path);
       if (res.success) {
         addToast(`[Contrôle AutoCAD] Fichier inséré comme bloc '${res.blockName}' !`, 'success');
-        await CADService.logInsertion(res.blockName);
+        try {
+          await CADService.logInsertion(res.path || asset.path, res.blockName || asset.name);
+        } catch (logErr) {
+          console.warn('Historique insertion non enregistré.', logErr);
+        }
       } else {
         addToast("Impossible d'insérer le bloc dans AutoCAD.", 'error');
       }
@@ -441,13 +465,13 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       console.warn(e);
       addToast(`Insertion AutoCAD impossible : ${e instanceof Error ? e.message : String(e)}`, 'error');
     } finally {
-      setLoading(false);
+      endLoading();
     }
   };
 
   // Process opening with default OS Application
   const handleOpenFileNatively = async (asset: Asset) => {
-    setLoading(true);
+    beginLoading();
     try {
       const res = await CADService.openFileDefault(asset.path);
       if (res.success) {
@@ -459,13 +483,13 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       console.warn(e);
       addToast(`Ouverture impossible : ${e?.message || String(e)}`, 'error');
     } finally {
-      setLoading(false);
+      endLoading();
     }
   };
 
   // Process block update inside drawing sessions
   const handleUpdateDrawingBlock = async (name: string) => {
-    setLoading(true);
+    beginLoading();
     try {
       const res = await CADService.updateAsset(name);
       if (res.success) {
@@ -478,7 +502,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       console.warn(e);
       addToast(`Mise à jour impossible : ${e?.message || String(e)}`, 'error');
     } finally {
-      setLoading(false);
+      endLoading();
     }
   };
 
@@ -524,7 +548,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       confirmLabel: 'Mettre à la corbeille',
       danger: true,
       onConfirm: async () => {
-        setLoading(true);
+        beginLoading();
         try {
           const res = await CADService.moveToTrash([asset.path]);
           if (res.success) {
@@ -535,7 +559,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
             addToast(res.errors?.[0] || 'Erreur lors de la suppression.', 'error');
           }
         } finally {
-          setLoading(false);
+          endLoading();
         }
       },
     });
@@ -548,13 +572,19 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       confirmLabel: 'Vider définitivement',
       danger: true,
       onConfirm: async () => {
-        setLoading(true);
+        beginLoading();
         try {
-          await CADService.emptyTrash();
+          const res = await CADService.emptyTrash();
+          if (res && res.success === false) {
+            addToast('Vidage définitivement impossible : erreur du serveur local.', 'error');
+            return;
+          }
           addToast('La corbeille a été vidée définitivement.', 'success');
           syncAllData();
+        } catch (e: any) {
+          addToast(`Vidage impossible : ${e?.message || String(e)}`, 'error');
         } finally {
-          setLoading(false);
+          endLoading();
         }
       },
     });
@@ -562,7 +592,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
 
   const handleRestoreSelectedTrash = async () => {
     if (selectedTrashIds.length === 0) return;
-    setLoading(true);
+    beginLoading();
     try {
       const res = await CADService.restoreFromTrash(selectedTrashIds);
       if (res.success) {
@@ -574,7 +604,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
     } catch (e: any) {
       addToast(`Restauration impossible : ${e?.message || String(e)}`, 'error');
     } finally {
-      setLoading(false);
+      endLoading();
     }
   };
 
@@ -588,7 +618,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
     const cleanTags = batchTagsInput.split(',').map((t) => t.trim()).filter(Boolean);
     if (cleanTags.length === 0) return;
 
-    setLoading(true);
+    beginLoading();
     try {
       const paths = getSelectedFilesPaths();
       const res = await CADService.batchAddTags(paths, cleanTags);
@@ -603,13 +633,13 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
     } catch (e: any) {
       addToast(`Erreur tags : ${e?.message || String(e)}`, 'error');
     } finally {
-      setLoading(false);
+      endLoading();
     }
   };
 
   const handleBatchAddToCollection = async () => {
     if (!batchCollAssign || selectedLocalIds.length === 0) return;
-    setLoading(true);
+    beginLoading();
     try {
       const paths = getSelectedFilesPaths();
       const colls = await CADService.addToVirtualCollection(batchCollAssign, paths);
@@ -621,7 +651,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
     } catch (e: any) {
       addToast(`Erreur collection : ${e?.message || String(e)}`, 'error');
     } finally {
-      setLoading(false);
+      endLoading();
     }
   };
 
@@ -633,7 +663,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       confirmLabel: 'Déplacer',
       danger: true,
       onConfirm: async () => {
-        setLoading(true);
+        beginLoading();
         try {
           const paths = getSelectedFilesPaths();
           const res = await CADService.moveToTrash(paths);
@@ -646,7 +676,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
             addToast(res.errors?.[0] || 'Erreur lors du déplacement global.', 'error');
           }
         } finally {
-          setLoading(false);
+          endLoading();
         }
       },
     });
@@ -1782,7 +1812,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
                                   <td className="p-3 text-right" onClick={(e) => e.stopPropagation()}>
                                     <button
                                       onClick={async () => {
-                                        setLoading(true);
+                                        beginLoading();
                                         try {
                                           const res = await CADService.restoreFromTrash([item.id]);
                                           if (res.success) {
@@ -1791,8 +1821,10 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
                                             addToast(res.errors?.[0] || 'Erreur de restauration.', 'error');
                                           }
                                           syncAllData();
+                                        } catch (e: any) {
+                                          addToast(`Restauration impossible : ${e?.message || String(e)}`, 'error');
                                         } finally {
-                                          setLoading(false);
+                                          endLoading();
                                         }
                                       }}
                                       className="py-1 px-2.5 rounded bg-amber-500 hover:bg-amber-600 text-slate-900 font-black text-[8px] uppercase tracking-wider transition-all"
@@ -2015,24 +2047,22 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
                     <h4 className="text-sm font-black text-slate-900 dark:text-white uppercase leading-tight select-all">{current.name}</h4>
                   </div>
 
-                  {current.tags && (
-                    <div className="space-y-1">
-                      <span className="text-[8px] font-black uppercase tracking-widest text-slate-400">Section Tags</span>
-                      <div className="flex flex-wrap gap-1.5">
-                        {current.tags.map((t, i) => (
-                          <span key={i} className="text-[9px] font-bold bg-slate-100 dark:bg-slate-850 border border-slate-200/50 dark:border-slate-800/50 text-slate-600 dark:text-slate-300 px-2 py-0.5 rounded-full uppercase tracking-tighter">
-                            #{t}
-                          </span>
-                        ))}
-                        <button
-                          onClick={() => { setTagModalAsset(current); setNewSingleTag(''); }}
-                          className="text-[9px] font-black hover:text-emerald-500 border border-dashed rounded-full px-2 py-0.5 text-slate-400 transition"
-                        >
-                          + TAG
-                        </button>
-                      </div>
+                  <div className="space-y-1">
+                    <span className="text-[8px] font-black uppercase tracking-widest text-slate-400">Section Tags</span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(current.tags || []).map((t, i) => (
+                        <span key={i} className="text-[9px] font-bold bg-slate-100 dark:bg-slate-850 border border-slate-200/50 dark:border-slate-800/50 text-slate-600 dark:text-slate-300 px-2 py-0.5 rounded-full uppercase tracking-tighter">
+                          #{t}
+                        </span>
+                      ))}
+                      <button
+                        onClick={() => { setTagModalAsset(current); setNewSingleTag(''); }}
+                        className="text-[9px] font-black hover:text-emerald-500 border border-dashed rounded-full px-2 py-0.5 text-slate-400 transition"
+                      >
+                        + TAG
+                      </button>
                     </div>
-                  )}
+                  </div>
 
                   <div className="space-y-2 text-[10px] font-bold">
                     <div className="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-100 dark:border-slate-850 rounded-xl flex justify-between items-center">
@@ -2174,7 +2204,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
                 <div className="p-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 flex-wrap">
                   <span className="text-[9px] font-black uppercase tracking-widest text-slate-500">Explorateur PC intégré</span>
                   <div className="flex items-center gap-1.5 flex-wrap">
-                    {fsBrowser?.drives.map((d) => (
+                    {(fsBrowser?.drives || []).map((d) => (
                       <button
                         key={d.path}
                         type="button"
@@ -2184,7 +2214,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
                         {d.name}
                       </button>
                     ))}
-                    {fsBrowser?.quickPlaces.map((qp) => (
+                    {(fsBrowser?.quickPlaces || []).map((qp) => (
                       <button
                         key={qp.path}
                         type="button"
@@ -2237,7 +2267,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
                       Aucun sous-dossier visible ici
                     </div>
                   ) : (
-                    fsBrowser?.directories.map((dir) => (
+                    (fsBrowser?.directories || []).map((dir) => (
                       <button
                         key={dir.path}
                         type="button"
