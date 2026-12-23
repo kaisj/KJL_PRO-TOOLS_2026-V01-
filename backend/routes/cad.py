@@ -6,7 +6,6 @@ import json
 import math
 import os
 import platform
-import subprocess
 import sys
 from datetime import datetime
 from io import BytesIO
@@ -15,62 +14,61 @@ from typing import Any
 from flask import jsonify, request, send_file
 
 from backend.routes import cad_bp
+# Compatibility re-exports for the routes split into domain modules.
+from backend.routes.cad_browsing import (
+    _browse_drives,
+    _browse_quick_places,
+    api_browse_files,
+    api_browse_fs,
+    api_browse_local_folder,
+    api_pick_cad_file,
+    api_pick_file,
+    api_pick_folder,
+    api_pick_local_folder,
+    api_pick_save_path,
+)
+from backend.routes.cad_diagnostics import (
+    api_clear_cad_logs,
+    api_get_cad_logs,
+    api_run_connection_test,
+)
+from backend.routes.cad_documents import (
+    api_activate_document,
+    api_download_document,
+    api_get_block_insertion_points,
+    api_get_drawing_stats,
+    api_get_open_documents,
+    api_read_document,
+)
+from backend.routes.cad_labels import (
+    api_create_block_labels,
+    api_delete_block_label_set,
+    api_fetch_mleader_styles,
+    api_get_block_label_set,
+    api_start_coordinate_labeling,
+    api_update_block_labels_live,
+    api_update_label_live,
+)
+from backend.routes.cad_layers import (
+    _layer_export_path,
+    api_apply_layers,
+    api_export_layers_csv,
+    api_fetch_layers,
+    api_get_linetypes,
+    api_import_layers,
+)
 from backend.helpers import (
-    LIBRARY_IMPORT_EXTENSIONS,
     api_error,
-    is_hidden_entry,
     is_safe_browse_path,
     library_asset_records,
     load_json_file,
     resolve_document_path,
     save_json_file,
     get_file_sha256,
-    _pick_folder_native,
 )
 from backend.services import cad_proxy
-from backend.state import BASE_DIR, STATE_LOCK, WATCHDOG_STATE, cad_logger, preview_cache
+from backend.state import BASE_DIR, STATE_LOCK, WATCHDOG_STATE, preview_cache
 from cad_plugin_client import CADPluginError
-
-
-# =========================================================================
-# CAD LOGGING & DIAGNOSTIC ENDPOINTS
-# =========================================================================
-
-@cad_bp.route("/api/get_cad_logs", methods=["POST"])
-def api_get_cad_logs():
-    req_data = request.json or {} if request.is_json else {}
-    limit = int(request.args.get("limit", req_data.get("limit", 150)))
-    level_filter = request.args.get("level", req_data.get("level", None))
-    logs = cad_logger.get_recent_logs(limit=limit, level_filter=level_filter)
-    return jsonify({"success": True, "logs": logs, "total": len(logs)})
-
-
-@cad_bp.route("/api/clear_cad_logs", methods=["POST"])
-def api_clear_cad_logs():
-    cad_logger.clear()
-    return jsonify({"success": True, "message": "CAD logs cleared successfully."})
-
-
-@cad_bp.route("/api/run_connection_test", methods=["POST"])
-def api_run_connection_test():
-    try:
-        from connection_test import run_all_diagnostics
-    except ImportError:
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("connection_test", os.path.join(BASE_DIR, "connection-test.py"))
-        connection_test = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(connection_test)
-        run_all_diagnostics = connection_test.run_all_diagnostics
-
-    diag = run_all_diagnostics()
-    return jsonify({
-        "success": diag.failed == 0,
-        "passed": diag.passed,
-        "failed": diag.failed,
-        "warnings": diag.warnings,
-        "skipped": diag.skipped,
-        "steps": diag.steps,
-    })
 
 
 # =========================================================================
@@ -575,251 +573,6 @@ def api_run_drawing_cleanup():
     )
     preview_cache.invalidate_session_verification()
     return jsonify(res)
-
-
-# =========================================================================
-# LAYER OPERATIONS
-# =========================================================================
-
-@cad_bp.route("/api/fetch_layers", methods=["POST"])
-def api_fetch_layers():
-    layers = cad_proxy("cad/fetch_layers", {}, error_prefix="Lecture des calques impossible")
-    with STATE_LOCK:
-        WATCHDOG_STATE["last_fetched_layers"] = list(layers)
-    return jsonify(layers)
-
-
-@cad_bp.route("/api/get_linetypes", methods=["POST"])
-def api_get_linetypes():
-    return jsonify(cad_proxy("cad/get_linetypes", {}, error_prefix="Lecture des types de ligne impossible"))
-
-
-@cad_bp.route("/api/apply_layers", methods=["POST"])
-def api_apply_layers():
-    req_data = request.json or {}
-    return jsonify(cad_proxy("cad/apply_layers", req_data, error_prefix="Application des calques impossible"))
-
-
-def _layer_export_path():
-    export_dir = os.path.join(BASE_DIR, "library_source", "exports")
-    os.makedirs(export_dir, exist_ok=True)
-    return os.path.join(export_dir, f"layers_{datetime.now():%Y%m%d_%H%M%S}.csv")
-
-
-@cad_bp.route("/api/export_layers_csv", methods=["POST"])
-def api_export_layers_csv():
-    req_data = request.json or {}
-    rows = req_data.get("layers") or []
-    if not rows:
-        with STATE_LOCK:
-            rows = list(WATCHDOG_STATE.get("last_fetched_layers") or [])
-    if not rows:
-        return api_error("Aucun calque à exporter.", 404)
-    path = _layer_export_path()
-    try:
-        with open(path, 'w', encoding='utf-8-sig', newline='') as handle:
-            writer = csv.writer(handle, delimiter=';')
-            writer.writerow(["Nom", "Couleur", "Type de ligne", "Gelé", "Verrouillé", "Visible"])
-            for layer in rows:
-                writer.writerow([
-                    layer.get("name", ""), layer.get("color", ""), layer.get("linetype", ""),
-                    layer.get("isFrozen", False), layer.get("isLocked", False), layer.get("visible", True),
-                ])
-    except Exception as err:
-        return api_error(f"Export des calques impossible : {err}")
-    return jsonify({"success": True, "path": path})
-
-
-@cad_bp.route("/api/import_layers", methods=["POST"])
-def api_import_layers():
-    return api_error("L'import de calques depuis un fichier n'est pas implémenté dans ce bridge.", 501)
-
-
-# =========================================================================
-# DOCUMENT & DRAWING OPERATIONS
-# =========================================================================
-
-@cad_bp.route("/api/read_document", methods=["POST"])
-def api_read_document():
-    req_data = request.json or {}
-    try:
-        filepath = resolve_document_path(req_data.get("filepath", ""))
-    except Exception as err:
-        return api_error(str(err), 404)
-    return jsonify(cad_proxy("cad/read_document", {"filepath": filepath}, error_prefix="Lecture du document impossible"))
-
-
-@cad_bp.route("/api/download_document", methods=["POST"])
-def api_download_document():
-    req_data = request.json or {}
-    try:
-        filepath = resolve_document_path(req_data.get("filepath", ""))
-    except Exception as err:
-        return api_error(str(err), 404)
-    return send_file(filepath, as_attachment=True)
-
-
-@cad_bp.route("/api/browse_files", methods=["POST"])
-def api_browse_files():
-    req_data = request.json or {}
-    path = str(req_data.get("path") or "").strip()
-    if not path:
-        path = os.path.expanduser("~")
-    try:
-        path = os.path.abspath(path)
-    except Exception:
-        return api_error("Chemin invalide.", 400)
-    if not is_safe_browse_path(path):
-        return api_error("Accès refusé à ce dossier système.", 403)
-    if not os.path.isdir(path):
-        return api_error("Dossier introuvable.", 404)
-
-    entries = []
-    try:
-        for name in sorted(os.listdir(path)):
-            if is_hidden_entry(name):
-                continue
-            full = os.path.join(path, name)
-            try:
-                st = os.stat(full)
-            except OSError:
-                continue
-            entries.append({
-                "name": name,
-                "path": full,
-                "isDir": os.path.isdir(full),
-                "size": int(st.st_size) if os.path.isfile(full) else 0,
-                "modified": datetime.fromtimestamp(st.st_mtime).isoformat(),
-            })
-    except Exception as err:
-        return api_error(f"Lecture du dossier impossible : {err}")
-
-    return jsonify({"success": True, "path": path, "entries": entries})
-
-
-@cad_bp.route("/api/pick_file", methods=["POST"])
-def api_pick_file():
-    req_data = request.json or {}
-    initial_dir = str(req_data.get("initialDir") or "")
-    title = str(req_data.get("title") or "Choisir un fichier")
-    file_types = req_data.get("fileTypes") or ["dwg", "dxf", "json", "csv", "txt", "pdf"]
-
-    if sys.platform == "win32":
-        try:
-            import win32com.client
-            shell = win32com.client.Dispatch("Shell.Application")
-            file_types_str = ";".join(f"*.{ft}" for ft in file_types)
-            folder = shell.BrowseForFolder(0, title, 0x40 | 0x1, initial_dir or "")
-            if folder:
-                return jsonify({"success": True, "cancelled": False, "path": folder.Self.Path})
-        except Exception:
-            pass
-        try:
-            import tkinter as tk
-            from tkinter import filedialog
-            root = tk.Tk()
-            root.withdraw()
-            root.attributes("-topmost", True)
-            path = filedialog.askopenfilename(
-                title=title,
-                initialdir=initial_dir or None,
-                filetypes=[("Fichiers supportés", " ".join(f"*.{ft}" for ft in file_types)), ("Tous les fichiers", "*.*")],
-            )
-            root.destroy()
-            if path:
-                return jsonify({"success": True, "cancelled": False, "path": path})
-        except Exception:
-            pass
-        return jsonify({"success": True, "cancelled": True, "path": None})
-    elif sys.platform == "darwin":
-        try:
-            script = f'osascript -e \'POSIX path of (choose file with prompt "{title}")\''
-            result = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=120)
-            if result.returncode == 0 and result.stdout.strip():
-                return jsonify({"success": True, "cancelled": False, "path": result.stdout.strip().rstrip("/")})
-        except Exception:
-            pass
-        return jsonify({"success": True, "cancelled": True, "path": None})
-    else:
-        try:
-            result = subprocess.run(["zenity", "--file-selection", f"--title={title}", f"--filename={initial_dir}"], capture_output=True, text=True, timeout=120)
-            if result.returncode == 0 and result.stdout.strip():
-                return jsonify({"success": True, "cancelled": False, "path": result.stdout.strip()})
-        except Exception:
-            pass
-        return jsonify({"success": True, "cancelled": True, "path": None})
-
-
-@cad_bp.route("/api/pick_folder", methods=["POST"])
-def api_pick_folder():
-    req_data = request.json or {}
-    initial_dir = str(req_data.get("initialDir") or "")
-    title = str(req_data.get("title") or "Choisir un dossier")
-    path = _pick_folder_native(initial_dir=initial_dir, title=title)
-    if not path:
-        return jsonify({"success": True, "cancelled": True, "path": None})
-    return jsonify({"success": True, "cancelled": False, "path": os.path.abspath(path)})
-
-
-@cad_bp.route("/api/pick_save_path", methods=["POST"])
-def api_pick_save_path():
-    req_data = request.json or {}
-    default_name = str(req_data.get("defaultName") or "export.xlsx")
-    initial_dir = str(req_data.get("initialDir") or "")
-    title = str(req_data.get("title") or "Enregistrer sous...")
-
-    if sys.platform == "win32":
-        try:
-            import win32con
-            import win32gui
-            flags = (
-                win32con.OFN_EXPLORER
-                | win32con.OFN_OVERWRITEPROMPT
-                | win32con.OFN_PATHMUSTEXIST
-                | win32con.OFN_HIDEREADONLY
-                | win32con.OFN_NOCHANGEDIR
-            )
-            try:
-                chosen, _custom_filter, _flags = win32gui.GetSaveFileNameW(
-                    InitialDir=initial_dir,
-                    Flags=flags,
-                    File=default_name,
-                    DefExt="xlsx",
-                    Title=title,
-                    Filter="Classeur Excel (*.xlsx)\0*.xlsx\0",
-                    FilterIndex=1,
-                )
-            except Exception as err:
-                args = getattr(err, "args", ())
-                if len(args) >= 2 and args[0] == 0 and args[1] == "GetSaveFileNameW":
-                    return jsonify({"success": True, "cancelled": True, "path": None})
-                raise
-        except Exception as err:
-            return api_error(f"Boîte d'enregistrement indisponible : {err}")
-
-        if not chosen:
-            return jsonify({"success": True, "cancelled": True, "path": None})
-        chosen = str(chosen)
-        if not chosen.lower().endswith(".xlsx"):
-            chosen += ".xlsx"
-        return jsonify({"success": True, "cancelled": False, "path": os.path.abspath(chosen)})
-    elif sys.platform == "darwin":
-        try:
-            script = f'osascript -e \'POSIX path of (choose file name with prompt "{title}" default name "{default_name}")\''
-            result = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=120)
-            if result.returncode == 0 and result.stdout.strip():
-                return jsonify({"success": True, "cancelled": False, "path": result.stdout.strip().rstrip("/")})
-        except Exception:
-            pass
-        return jsonify({"success": True, "cancelled": True, "path": None})
-    else:
-        try:
-            result = subprocess.run(["zenity", "--file-selection", "--save", f"--title={title}", f"--filename={initial_dir}/{default_name}"], capture_output=True, text=True, timeout=120)
-            if result.returncode == 0 and result.stdout.strip():
-                return jsonify({"success": True, "cancelled": False, "path": result.stdout.strip()})
-        except Exception:
-            pass
-        return jsonify({"success": True, "cancelled": True, "path": None})
 
 
 # =========================================================================
@@ -1580,102 +1333,6 @@ def api_export_counter_excel():
         return jsonify({"success": True, "path": display_path, "rows": len(resolved_rows)})
     except Exception as e:
         return api_error(f"Export du comptage impossible : {e}")
-
-
-# =========================================================================
-# LABEL & ANNOTATION OPERATIONS
-# =========================================================================
-
-@cad_bp.route("/api/fetch_mleader_styles", methods=["POST"])
-def api_fetch_mleader_styles():
-    return jsonify(cad_proxy("cad/fetch_mleader_styles", {}, error_prefix="Lecture des styles MLeader impossible"))
-
-
-@cad_bp.route("/api/start_coordinate_labeling", methods=["POST"])
-def api_start_coordinate_labeling():
-    req_data = request.json or {}
-    return jsonify(cad_proxy("cad/start_coordinate_labeling", req_data, error_prefix="Étiquetage des coordonnées impossible"))
-
-
-@cad_bp.route("/api/update_label_live", methods=["POST"])
-def api_update_label_live():
-    req_data = request.json or {}
-    return jsonify(cad_proxy("cad/update_label_live", req_data, error_prefix="Mise à jour de l'étiquette impossible"))
-
-
-@cad_bp.route("/api/get_block_label_set", methods=["POST"])
-def api_get_block_label_set():
-    req_data = request.json or {}
-    return jsonify(cad_proxy("cad/get_block_label_set", req_data, error_prefix="Lecture des libellés de blocs impossible"))
-
-
-@cad_bp.route("/api/create_block_labels", methods=["POST"])
-def api_create_block_labels():
-    req_data = request.json or {}
-    return jsonify(cad_proxy("cad/create_block_labels", req_data, timeout=120.0, error_prefix="Création des libellés impossible"))
-
-
-@cad_bp.route("/api/update_block_labels_live", methods=["POST"])
-def api_update_block_labels_live():
-    req_data = request.json or {}
-    return jsonify(cad_proxy("cad/update_block_labels_live", req_data, timeout=120.0, error_prefix="Mise à jour des libellés impossible"))
-
-
-@cad_bp.route("/api/delete_block_label_set", methods=["POST"])
-def api_delete_block_label_set():
-    req_data = request.json or {}
-    return jsonify(cad_proxy("cad/delete_block_label_set", req_data, timeout=120.0, error_prefix="Suppression des libellés impossible"))
-
-
-# =========================================================================
-# DOCUMENT MANAGEMENT
-# =========================================================================
-
-@cad_bp.route("/api/get_block_insertion_points", methods=["POST"])
-def api_get_block_insertion_points():
-    req_data = request.get_json(silent=True) or {}
-    return jsonify(cad_proxy("cad/get_block_insertion_points", req_data, error_prefix="Lecture des points d'insertion impossible"))
-
-
-@cad_bp.route("/api/get_open_documents", methods=["POST"])
-def api_get_open_documents():
-    with STATE_LOCK:
-        return jsonify(list(WATCHDOG_STATE.get("open_documents") or []))
-
-
-@cad_bp.route("/api/activate_document", methods=["POST"])
-def api_activate_document():
-    req_data = request.json or {}
-    target = str(req_data.get("file", "")).strip()
-    if not target:
-        return api_error("Nom de dessin manquant.", 400)
-
-    target_port = req_data.get("port")
-    if target_port is not None:
-        try:
-            from cad_plugin_client import set_active_plugin_url
-            set_active_plugin_url(int(target_port))
-        except Exception:
-            pass
-
-    res = cad_proxy("cad/activate_document", {"file": target}, error_prefix="Activation du dessin impossible")
-    try:
-        from cad_plugin_client import discover_running_cad_instances, fetch_plugin_state
-        from backend.state import _sync_watchdog_from_snapshot
-        instances = discover_running_cad_instances(timeout=0.35)
-        snap = fetch_plugin_state(timeout=2.0)
-        if not snap.get("active_document") and res.get("active_document"):
-            snap["active_document"] = res.get("active_document")
-            snap["document_path"] = res.get("document_path")
-        _sync_watchdog_from_snapshot(snap, instances=instances)
-    except Exception:
-        pass
-    return jsonify(res)
-
-
-@cad_bp.route("/api/get_drawing_stats", methods=["POST"])
-def api_get_drawing_stats():
-    return jsonify(cad_proxy("cad/get_drawing_stats", {}, error_prefix="Statistiques du dessin impossibles"))
 
 
 # =========================================================================
@@ -2838,228 +2495,3 @@ def api_get_asset_geometry():
         {"fullPath": full_path, "source": rel_source},
         error_prefix="Lecture géométrie AutoCAD impossible",
     ))
-
-
-# =========================================================================
-# FILE PICKERS & BROWSING
-# =========================================================================
-
-@cad_bp.route("/api/pick_cad_file", methods=["POST"])
-def api_pick_cad_file():
-    """Opens a native file picker for CAD files."""
-    req_data = request.get_json(silent=True) or {}
-    initial_dir = str(req_data.get("initialDir") or req_data.get("initialPath") or "")
-    title = str(req_data.get("title") or "Choisir un fichier CAD")
-
-    if sys.platform == "win32":
-        try:
-            import win32con
-            import win32gui
-            flags = (
-                win32con.OFN_EXPLORER
-                | win32con.OFN_FILEMUSTEXIST
-                | win32con.OFN_PATHMUSTEXIST
-                | win32con.OFN_NOCHANGEDIR
-            )
-            try:
-                chosen, _custom_filter, _flags = win32gui.GetOpenFileNameW(
-                    InitialDir=initial_dir,
-                    Flags=flags,
-                    DefExt="dwg",
-                    Title=title,
-                    Filter="Fichiers CAD (*.dwg;*.dxf)\0*.dwg;*.dxf\0",
-                    FilterIndex=1,
-                )
-            except Exception as err:
-                args = getattr(err, "args", ())
-                if len(args) >= 2 and args[0] == 0 and args[1] == "GetOpenFileNameW":
-                    return jsonify({"success": True, "cancelled": True, "path": None})
-                raise
-        except Exception as err:
-            return api_error(f"Boîte de sélection indisponible : {err}")
-
-        if not chosen:
-            return jsonify({"success": True, "cancelled": True, "path": None})
-        return jsonify({"success": True, "cancelled": False, "path": os.path.abspath(str(chosen))})
-    else:
-        # Fallback to tkinter for non-Windows
-        try:
-            import tkinter as tk
-            from tkinter import filedialog
-            root = tk.Tk()
-            root.withdraw()
-            root.attributes("-topmost", True)
-            path = filedialog.askopenfilename(
-                title=title,
-                initialdir=initial_dir or None,
-                filetypes=[("Fichiers CAD", "*.dwg *.dxf"), ("Tous les fichiers", "*.*")],
-            )
-            root.destroy()
-            if path:
-                return jsonify({"success": True, "cancelled": False, "path": path})
-        except Exception:
-            pass
-        return jsonify({"success": True, "cancelled": True, "path": None})
-
-
-@cad_bp.route("/api/pick_local_folder", methods=["POST"])
-def api_pick_local_folder():
-    """Opens a native folder picker."""
-    req_data = request.get_json(silent=True) or {}
-    initial_dir = str(req_data.get("initialDir") or req_data.get("initialPath") or "")
-    title = str(req_data.get("title") or "Choisir un dossier")
-    path = _pick_folder_native(initial_dir=initial_dir, title=title)
-    if not path:
-        return jsonify({"success": True, "cancelled": True, "path": None})
-    return jsonify({"success": True, "cancelled": False, "path": os.path.abspath(path)})
-
-
-def _browse_quick_places() -> list[dict[str, str]]:
-    home = os.path.expanduser("~")
-    candidates = [
-        ("Bureau", os.path.join(home, "Desktop")),
-        ("Documents", os.path.join(home, "Documents")),
-        ("Téléchargements", os.path.join(home, "Downloads")),
-    ]
-    places = [
-        {"name": name, "path": folder}
-        for name, folder in candidates
-        if os.path.isdir(folder) and is_safe_browse_path(folder)
-    ]
-    if not places and os.path.isdir(home) and is_safe_browse_path(home):
-        places.append({"name": "Dossier personnel", "path": home})
-    return places
-
-
-def _browse_drives() -> list[dict[str, str]]:
-    if sys.platform == "win32":
-        drives = []
-        for code in range(ord("A"), ord("Z") + 1):
-            letter = chr(code)
-            root = f"{letter}:\\"
-            if os.path.exists(root):
-                drives.append({"name": f"{letter}:", "path": root})
-        return drives
-    return [{"name": "/", "path": "/"}] if is_safe_browse_path("/") else []
-
-
-@cad_bp.route("/api/browse_fs", methods=["POST"])
-def api_browse_fs():
-    """Browses the filesystem."""
-    req_data = request.get_json(silent=True) or {}
-    path = str(req_data.get("path") or request.args.get("path") or "").strip()
-    include_files = bool(
-        req_data.get("includeFiles")
-        or req_data.get("include_files")
-        or request.args.get("includeFiles")
-    )
-    quick_places = _browse_quick_places()
-    drives = _browse_drives()
-
-    if not path:
-        return jsonify({
-            "success": True,
-            "path": "",
-            "currentPath": "",
-            "parentPath": "",
-            "quickPlaces": quick_places,
-            "drives": drives,
-            "directories": [],
-            "files": [],
-            "entries": [],
-        })
-
-    try:
-        path = os.path.abspath(os.path.expanduser(path))
-    except Exception:
-        return api_error("Chemin invalide.", 400)
-    if not is_safe_browse_path(path):
-        return api_error("Accès refusé à ce dossier système.", 403)
-    if not os.path.isdir(path):
-        return api_error("Dossier introuvable.", 404)
-
-    entries = []
-    directories = []
-    files = []
-    try:
-        for name in sorted(os.listdir(path), key=str.lower):
-            if is_hidden_entry(name):
-                continue
-            full = os.path.join(path, name)
-            try:
-                st = os.stat(full)
-            except OSError:
-                continue
-            is_dir = os.path.isdir(full)
-            modified = datetime.fromtimestamp(st.st_mtime).isoformat()
-            entries.append({
-                "name": name,
-                "path": full,
-                "isDir": is_dir,
-                "size": int(st.st_size) if os.path.isfile(full) else 0,
-                "modified": modified,
-            })
-            if is_dir:
-                directories.append({"name": name, "path": full})
-            elif include_files and os.path.splitext(name)[1].lower() in {".dwg", ".dxf"}:
-                files.append({"name": name, "path": full})
-    except Exception as err:
-        return api_error(f"Lecture du dossier impossible : {err}")
-
-    parent_path = os.path.dirname(path)
-    if parent_path == path:
-        parent_path = ""
-
-    return jsonify({
-        "success": True,
-        "path": path,
-        "currentPath": path,
-        "parentPath": parent_path,
-        "quickPlaces": quick_places,
-        "drives": drives,
-        "directories": directories,
-        "files": files,
-        "entries": entries,
-    })
-
-
-@cad_bp.route("/api/browse_local_folder", methods=["POST"])
-def api_browse_local_folder():
-    """Browses a local folder for library content."""
-    req_data = request.json or {}
-    path = str(req_data.get("path") or "").strip()
-    if not path:
-        path = os.path.expanduser("~")
-    try:
-        path = os.path.abspath(path)
-    except Exception:
-        return api_error("Chemin invalide.", 400)
-    if not is_safe_browse_path(path):
-        return api_error("Accès refusé à ce dossier système.", 403)
-    if not os.path.isdir(path):
-        return api_error("Dossier introuvable.", 404)
-
-    entries = []
-    try:
-        for name in sorted(os.listdir(path)):
-            if is_hidden_entry(name):
-                continue
-            full = os.path.join(path, name)
-            try:
-                st = os.stat(full)
-            except OSError:
-                continue
-            ext = os.path.splitext(name)[1].lower()
-            is_cad = ext in LIBRARY_IMPORT_EXTENSIONS
-            entries.append({
-                "name": name,
-                "path": full,
-                "isDir": os.path.isdir(full),
-                "isCadFile": is_cad and os.path.isfile(full),
-                "size": int(st.st_size) if os.path.isfile(full) else 0,
-                "modified": datetime.fromtimestamp(st.st_mtime).isoformat(),
-            })
-    except Exception as err:
-        return api_error(f"Lecture du dossier impossible : {err}")
-
-    return jsonify({"success": True, "path": path, "entries": entries})
