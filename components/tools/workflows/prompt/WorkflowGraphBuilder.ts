@@ -391,6 +391,9 @@ export class WorkflowGraphBuilder {
       case 'cad_table': {
         const n = createWorkflowNode('output_cad_table', 40, 80);
         n.config = { ...n.config, ...intent.params };
+        if (String(intent.params.contentMode || '') === 'coordinates') {
+          n.label = 'Tableau des coordonnées';
+        }
         return { node: n };
       }
       case 'takeoff': {

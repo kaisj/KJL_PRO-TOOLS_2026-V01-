@@ -549,6 +549,18 @@ export class SlotExtractor {
     const params: Record<string, any> = {};
     if (layerTarget) params.layer = layerTarget;
 
+    const wantsCoordinates =
+      /\btableau\b\s+(?:de\s+|des\s+|avec\s+|contenant\s+)?(?:les\s+)?coordonn\w*/.test(norm) ||
+      /\bcoordonn\w*\s+(?:des?|pour\s+les?)\s+(?:blocs?|entites?|objets?|points?)\b/.test(norm) ||
+      /\b(?:tableau|colonnes?)\b[^.;,]{0,30}\b(?:x\s*\/\s*y\s*\/\s*z|xyz)\b/.test(norm);
+    if (wantsCoordinates) {
+      params.contentMode = 'coordinates';
+      params.title = 'TABLEAU DES COORDONNÉES';
+      params.headerName = 'N°';
+      params.headerCount = 'X';
+      params.headerType = 'Y / Z';
+    }
+
     const xyNamed = raw.match(
       /\bx\s*(?:=|:)\s*(-?\d+(?:[.,]\d+)?)\s*[,;/ ]+\s*y\s*(?:=|:)\s*(-?\d+(?:[.,]\d+)?)(?:\s*[,;/ ]+\s*z\s*(?:=|:)\s*(-?\d+(?:[.,]\d+)?))?/i
     );

@@ -87,6 +87,12 @@ export class CadBlocksClient {
       headerName?: string;
       headerCount?: string;
       headerType?: string;
+      columns?: Array<{
+        key: string;
+        header?: string;
+        widthFactor?: number;
+        align?: 'left' | 'center' | 'right';
+      }>;
       includePreview?: boolean;
       headerPreview?: string;
       layer?: string;

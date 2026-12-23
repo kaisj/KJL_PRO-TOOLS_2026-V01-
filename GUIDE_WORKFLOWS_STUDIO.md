@@ -64,6 +64,19 @@ Nouveau modèle prêt à l'emploi **Métré Blocs avec Aperçu (Tableau CAD + Ex
 - **Ctrl + C** : copie le ou les nœuds sélectionnés (ainsi que les liens entre eux).
 - **Ctrl + V** : colle la copie à côté (+40 px par collage successif). Comme toujours, `Ctrl + Z` annule.
 
+### 10) Tâches combinées dans la commande texte (NOUVEAU)
+La commande texte enchaîne plusieurs tâches dans une seule phrase (séparées par virgule, `et`, `puis`, ou même collées avec un verbe conjugué du type « colorie-les… »). Le tableau AutoCAD sait aussi générer un **tableau de coordonnées** avec des colonnes séparées **N° / X / Y / Z** (chaque coordonnée dans sa propre colonne, format 3 décimales) quand la phrase le demande.
+
+Exemple :
+`chercher les blocs *pt*, colorise en vert et insère tableau de coordonnées dans autocad`
+
+Workflow généré :
+1. **Chercher bloc « *pt* »** (joker sur les blocs)
+2. **Coloriser Blocs** (couleur vert = ACI 3, appliquée aux blocs réellement trouvés en amont)
+3. **Tableau des coordonnées** (titre `TABLEAU DES COORDONNÉES`, colonnes `N°`, `X`, `Y`, `Z`, insertion par clic dans AutoCAD)
+
+Formulations reconnues : `colorise` / `colorie` / `coloriser` / `mettre en vert`, `insère` / `insérer` / `ajoute un tableau de coordonnées`, `sans cliquer` (insertion au centre de la vue) ou `aux coordonnées X,Y` (placement précis).
+
 ---
 
 ## 1. Vue d'ensemble de l'interface
@@ -129,6 +142,7 @@ L'espace de travail est organisé en 6 zones :
 - `sélectionné, blocks "Pt", export coordonnées vers excel`
 - `requête entités polylignes, calepiner polyligne pas 5 bloc "PT"`
 - `requête blocs "PT*", renuméroter attributs préfixe "P-", coloriser vert`
+- `chercher les blocs *pt*, colorise en vert et insère tableau de coordonnées dans autocad`
 - `nettoyage dwg, purger blocs, zoom`
 
 ### Ce que le parser comprend en local
@@ -136,7 +150,7 @@ L'espace de travail est organisé en 6 zones :
 - **Filtres & Logique** : `blocks "Pt"`, `calque ...`, `filtrer`, `condition` (`si > 5`), `pour chaque calque/bloc`, `validation/pause`
 - **Actions** : `modifier propriétés`, `créer/standardiser calque`, `coloriser`, `surbrillance`, `effacer surbrillances`, `calepiner polyligne`, `renuméroter attributs`, `effacer/supprimer`, `copier`, `déplacer`, `miroir`, `purge`, `nettoyage`, `remplacer bloc`, `métré / mleaders`, `script lisp`
 - **Commandes/alias** : `EF`, `E`, `CP`, `M`, `D`, `DP`, `MI`, `RO`, `EC`, `X`, `J`, `PE`, `CO`, `L`, `PL`, `LA`, `REA`, `QSAVE`, `_.COMMANDE`
-- **Sorties** : `export excel/csv`, `coordonnées`, `zoom`, `tableau autocad`, `bilan`
+- **Sorties** : `export excel/csv`, `coordonnées`, `zoom`, `tableau autocad`, `tableau de coordonnées` (colonnes N° / X / Y / Z séparées), `bilan`
 
 ### Comportements intelligents
 - Ajout automatique d'une **source** si la commande commence par une action/filtre/export sans source explicite (avec avertissement)

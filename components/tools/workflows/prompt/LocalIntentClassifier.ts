@@ -551,8 +551,24 @@ export class LocalIntentClassifier {
       });
     }
 
+    const colorizeNeedles = [
+      'coloriser',
+      'colorer',
+      'teinter',
+      'colorier',
+      'colorize',
+      'colorizer',
+      'coloriz',
+      'colorise',
+      'colorie',
+    ];
+    const mettreEnCouleur =
+      /\b(?:mettre|mets|mettez|passer|passez)\b[^.;,]{0,30}\b(?:en|de)\s+(?:couleur\s+)?(?:rouge|vert|verte|jaune|bleu|bleue|cyan|magenta|blanc|blanche|noir|noire|gris|grise|orange|violet|violette|rose|marron|brun|or|argent)\b/.test(
+        s
+      );
     if (
-      (hasAny(['coloriser', 'colorer', 'teinter', 'colorier', 'colorize', 'colorizer', 'coloriz']) ||
+      (hasAny(colorizeNeedles) ||
+        mettreEnCouleur ||
         (!/\b_?(?:color|chprop)\b/i.test(raw) &&
           fuzzyHasWord(['coloriser', 'colorier', 'colorer', 'colorizer']))) &&
       (mentionsBlocks || !layerTarget || Boolean(colorParam))
@@ -566,7 +582,7 @@ export class LocalIntentClassifier {
           blockNamesText: quoted.join(', ') || patterns.join(', ') || blockTarget || '',
         },
         undefined,
-        !hasAny(['coloriser', 'colorer', 'teinter', 'colorier', 'colorize', 'colorizer', 'coloriz'])
+        !hasAny(colorizeNeedles) && !mettreEnCouleur
       );
     }
 
@@ -791,7 +807,24 @@ export class LocalIntentClassifier {
       add('export', 76, 'Export Excel/CSV', exportParams, undefined, true);
     }
 
-    if (hasAny(['tableau autocad', 'table autocad', 'cad table', 'inserer tableau', 'creer tableau', 'tableau metre', 'tableau de metre'])) {
+    const wantsCadTable =
+      hasAny([
+        'tableau autocad',
+        'table autocad',
+        'cad table',
+        'inserer tableau',
+        'insere tableau',
+        'creer tableau',
+        'cree tableau',
+        'tableau metre',
+        'tableau de metre',
+        'tableau de coordonnee',
+        'tableau des coordonnee',
+        'tableau coordonnee',
+      ]) ||
+      /\btableau\b.{0,80}\b(?:autocad|cad|dwg)\b/.test(s) ||
+      /\b(?:inser\w*|creer|creez|cree|ajout\w*|plac\w*)\b\s+(?:un\s+|le\s+|la\s+|mon\s+)?tableau\b/.test(s);
+    if (wantsCadTable) {
       add(
         'cad_table',
         90,
@@ -928,6 +961,40 @@ export class LocalIntentClassifier {
         };
         return [srcMatch, best];
       }
+    }
+
+    // Case B: A source and an action share the same clause without a separator
+    // e.g. "trouve les blocs *pt* colorie-les en vert"
+    const followUpKinds: PromptIntentKind[] = [
+      'colorize_blocks',
+      'highlight_blocks',
+      'export',
+      'batch_modify',
+      'edit_attributes',
+      'transform',
+      'distribute_polyline',
+    ];
+    const sourceCandidate = candidates.find((c) => c.kind.startsWith('source_') && c.score >= 90);
+    const actionCandidate = candidates.find(
+      (c) =>
+        c.kind !== sourceCandidate?.kind &&
+        followUpKinds.includes(c.kind) &&
+        c.score >= 90 &&
+        !c.fuzzy
+    );
+    if (sourceCandidate && actionCandidate) {
+      const isBlockColorAction =
+        actionCandidate.kind === 'colorize_blocks' || actionCandidate.kind === 'highlight_blocks';
+      const patternTarget = String(actionCandidate.params.blockNamesText || '');
+      // With an upstream search, wildcard names must defer to the actual block names found.
+      const sanitizedAction =
+        isBlockColorAction && /[*?]/.test(patternTarget)
+          ? {
+              ...actionCandidate,
+              params: { ...actionCandidate.params, blockNamesText: '' },
+            }
+          : actionCandidate;
+      return [sourceCandidate, sanitizedAction];
     }
 
     // Standard single-intent pick with refinement heuristic when prev exists

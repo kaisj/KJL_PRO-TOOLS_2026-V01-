@@ -777,6 +777,7 @@ const DEFAULT_DESCRIPTORS: WorkflowNodeDescriptor[] = [
       headerName: 'Élément / Calque',
       headerCount: 'Valeur / Qté',
       headerType: 'Détail / Type',
+      contentMode: 'auto',
       includePreview: false,
       headerPreview: 'Aperçu',
       placementMode: 'interactive',
@@ -795,7 +796,7 @@ const DEFAULT_DESCRIPTORS: WorkflowNodeDescriptor[] = [
       recommendedNext: [],
     },
     aiConfigHint:
-      'insérer un tableau natif AutoCAD. Config: title (string), headerName (string), headerCount (string), headerType (string), includePreview (boolean, colonne Aperçu avec miniature du bloc), headerPreview (string), placementMode ("interactive"|"coordinates"|"view_center"), insertX (number), insertY (number), insertZ (number), layer (string), textHeight (number), zoomAfterInsert (boolean)',
+      'insérer un tableau natif AutoCAD. Config: title (string), headerName (string), headerCount (string), headerType (string), contentMode ("auto"|"coordinates" : colonnes N° / X / Y / Z séparées, 3 décimales), includePreview (boolean, colonne Aperçu avec miniature du bloc), headerPreview (string), placementMode ("interactive"|"coordinates"|"view_center"), insertX (number), insertY (number), insertZ (number), layer (string), textHeight (number), zoomAfterInsert (boolean), columns (optionnel: [{key, header, widthFactor, align}])',
     promptIntent: {
       value: 'cad_table',
       label: 'Sortie: Tableau AutoCAD',

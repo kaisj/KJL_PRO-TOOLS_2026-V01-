@@ -1771,6 +1771,25 @@ public sealed class CadDocumentOps
         if (placementMode == "coordinates" && !hasExplicitCoords)
             throw new ApiException(400, "Coordonnées d'insertion (X, Y) invalides ou manquantes.");
 
+        var customColumns = new List<(string Key, string Header, double WidthFactor, string Align)>();
+        if (settings.ValueKind == JsonValueKind.Object
+            && settings.TryGetProperty("columns", out var customColsEl)
+            && customColsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var colEl in customColsEl.EnumerateArray())
+            {
+                if (colEl.ValueKind != JsonValueKind.Object) continue;
+                string key = CadHelpers.GetString(colEl, "key").Trim();
+                if (string.IsNullOrEmpty(key)) continue;
+                string header = CadHelpers.GetString(colEl, "header", key).Trim();
+                if (string.IsNullOrEmpty(header)) header = key;
+                double widthFactor = CadHelpers.Clamp(CadHelpers.GetDouble(colEl, "widthFactor", 10.0), 2.0, 100.0);
+                string align = CadHelpers.GetString(colEl, "align", "left").Trim().ToLowerInvariant();
+                customColumns.Add((key, header, widthFactor, align));
+            }
+        }
+        bool useCustomColumns = customColumns.Count > 0;
+
         var rows = dataEl.EnumerateArray().ToList();
 
         Func<Document, object> buildTable = doc =>
@@ -1845,7 +1864,8 @@ public sealed class CadDocumentOps
                 table.SetDatabaseDefaults(db);
                 table.LayerId = layerId;
                 int baseCol = includePreview ? 1 : 0;
-                int colCount = includePreview ? 4 : 3;
+                int dataColCount = useCustomColumns ? customColumns.Count : 3;
+                int colCount = baseCol + dataColCount;
                 int nameCol = baseCol;
                 int countCol = baseCol + 1;
                 int typeCol = baseCol + 2;
@@ -1864,9 +1884,17 @@ public sealed class CadDocumentOps
                             table.Rows[i + 2].Height = previewRowHeight;
                     }
                 }
-                table.Columns[nameCol].Width = textHeight * 18.0;
-                table.Columns[countCol].Width = textHeight * 8.0;
-                table.Columns[typeCol].Width = textHeight * 10.0;
+                if (useCustomColumns)
+                {
+                    for (int c = 0; c < customColumns.Count; c++)
+                        table.Columns[baseCol + c].Width = textHeight * customColumns[c].WidthFactor;
+                }
+                else
+                {
+                    table.Columns[nameCol].Width = textHeight * 18.0;
+                    table.Columns[countCol].Width = textHeight * 8.0;
+                    table.Columns[typeCol].Width = textHeight * 10.0;
+                }
                 table.Position = insertion;
 
                 var titleRange = CellRange.Create(table, 0, 0, 0, colCount - 1);
@@ -1881,9 +1909,20 @@ public sealed class CadDocumentOps
                 }
                 catch { }
 
-                string[] headers = includePreview
-                    ? new[] { hPreview, hName, hCount, hType }
-                    : new[] { hName, hCount, hType };
+                string[] headers;
+                if (useCustomColumns)
+                {
+                    headers = new string[colCount];
+                    if (includePreview) headers[0] = hPreview;
+                    for (int c = 0; c < customColumns.Count; c++)
+                        headers[baseCol + c] = customColumns[c].Header;
+                }
+                else
+                {
+                    headers = includePreview
+                        ? new[] { hPreview, hName, hCount, hType }
+                        : new[] { hName, hCount, hType };
+                }
                 for (int c = 0; c < colCount; c++)
                 {
                     table.Cells[1, c].TextString = headers[c];
@@ -1942,14 +1981,33 @@ public sealed class CadDocumentOps
                             catch { }
                         }
                     }
-                    table.Cells[r, nameCol].TextString = CadHelpers.GetString(rows[i], "name");
-                    table.Cells[r, nameCol].Alignment = CellAlignment.MiddleLeft;
-                    table.Cells[r, countCol].TextString = CadHelpers.GetString(rows[i], "count", "0");
-                    table.Cells[r, countCol].Alignment = CellAlignment.MiddleRight;
-                    table.Cells[r, typeCol].TextString = CadHelpers.GetString(rows[i], "type", "Static");
-                    table.Cells[r, typeCol].Alignment = CellAlignment.MiddleCenter;
-                    for (int c = baseCol; c < colCount; c++)
-                        table.Cells[r, c].TextHeight = textHeight * 0.9;
+                    if (useCustomColumns)
+                    {
+                        for (int c = 0; c < customColumns.Count; c++)
+                        {
+                            var col = customColumns[c];
+                            var cell = table.Cells[r, baseCol + c];
+                            cell.TextString = CadHelpers.GetString(rows[i], col.Key, "");
+                            cell.Alignment = col.Align switch
+                            {
+                                "right" => CellAlignment.MiddleRight,
+                                "center" => CellAlignment.MiddleCenter,
+                                _ => CellAlignment.MiddleLeft,
+                            };
+                            cell.TextHeight = textHeight * 0.9;
+                        }
+                    }
+                    else
+                    {
+                        table.Cells[r, nameCol].TextString = CadHelpers.GetString(rows[i], "name");
+                        table.Cells[r, nameCol].Alignment = CellAlignment.MiddleLeft;
+                        table.Cells[r, countCol].TextString = CadHelpers.GetString(rows[i], "count", "0");
+                        table.Cells[r, countCol].Alignment = CellAlignment.MiddleRight;
+                        table.Cells[r, typeCol].TextString = CadHelpers.GetString(rows[i], "type", "Static");
+                        table.Cells[r, typeCol].Alignment = CellAlignment.MiddleCenter;
+                        for (int c = baseCol; c < colCount; c++)
+                            table.Cells[r, c].TextHeight = textHeight * 0.9;
+                    }
                 }
 
                 table.GenerateLayout();

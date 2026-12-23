@@ -14,6 +14,21 @@ export class CadTableStrategy implements INodeStrategy {
 
   constructor(private readonly cadGateway: ICadGateway = CADService) {}
 
+  private isCoordinateTableConfig(cfg: Record<string, any>): boolean {
+    const mode = String(cfg.contentMode || '').trim().toLowerCase();
+    if (mode === 'coordinates') return true;
+    if (mode && mode !== 'auto') return false;
+    const hint = `${cfg.title || ''} ${cfg.headerType || ''} ${cfg.headerCount || ''}`;
+    return /coordonn|\bx\s*\/\s*y\s*\/\s*z\b/i.test(hint);
+  }
+
+  private formatTableCoord(value: unknown): string | null {
+    if (value === undefined || value === null || value === '') return null;
+    const num = typeof value === 'number' ? value : Number(String(value).replace(',', '.'));
+    if (!Number.isFinite(num)) return null;
+    return num.toFixed(3);
+  }
+
   private prepareTable(
     cfg: Record<string, any>,
     input: WorkflowPayload,
@@ -28,17 +43,34 @@ export class CadTableStrategy implements INodeStrategy {
             ? input.layers
             : input.entities;
 
+    const coordinateMode = this.isCoordinateTableConfig(cfg);
     const normalizedRows = rawRows.slice(0, 500).map((r: any, idx: number) => {
       const blockNameCandidate = r?.name ?? r?.blockName;
       const rawType = String(r?.type ?? r?.layer ?? r?.color ?? 'Entité');
       const displayType =
         rawType === 'Static' ? 'Simple' : rawType === 'Dynamic' ? 'Dynamique' : rawType;
+      const name = String(
+        blockNameCandidate ??
+          (r?.handle ? `${r?.entityType || 'Entité'} (${r.handle})` : r?.layer) ??
+          `Ligne ${idx + 1}`
+      );
+      if (coordinateMode) {
+        const pt = PayloadUtils.extractPointCoords(r);
+        const xs = this.formatTableCoord(pt.x);
+        const ys = this.formatTableCoord(pt.y);
+        const zs = this.formatTableCoord(pt.z ?? 0);
+        const hasXY = xs !== null && ys !== null;
+        return {
+          index: String(idx + 1),
+          name,
+          ...(blockNameCandidate ? { previewName: String(blockNameCandidate) } : {}),
+          x: xs ?? '—',
+          y: ys ?? '—',
+          z: hasXY ? (zs ?? '0.000') : '—',
+        };
+      }
       return {
-        name: String(
-          blockNameCandidate ??
-            (r?.handle ? `${r?.entityType || 'Entité'} (${r.handle})` : r?.layer) ??
-            `Ligne ${idx + 1}`
-        ),
+        name,
         ...(blockNameCandidate ? { previewName: String(blockNameCandidate) } : {}),
         count: String(r?.count ?? r?.total ?? r?.entityType ?? r?.totalLength ?? '1'),
         type: displayType,
@@ -51,7 +83,7 @@ export class CadTableStrategy implements INodeStrategy {
       activeFile
     );
 
-    return { normalizedRows, title };
+    return { normalizedRows, title, coordinateMode };
   }
 
   private resolvePlacement(cfg: Record<string, any>) {
@@ -83,7 +115,7 @@ export class CadTableStrategy implements INodeStrategy {
     callbacks: RunWorkflowCallbacks
   ): Promise<NodeExecutionResult> {
     const cfg = node.config || {};
-    const { normalizedRows, title } = this.prepareTable(
+    const { normalizedRows, title, coordinateMode } = this.prepareTable(
       cfg,
       input,
       callbacks.activeFile
@@ -98,7 +130,7 @@ export class CadTableStrategy implements INodeStrategy {
     return {
       output: input,
       branchTaken: 'out',
-      message: `[Simulation] Insérerait un Tableau AutoCAD « ${title} » (${normalizedRows.length} ligne(s), calque ${layer}${cfg.includePreview ? ', avec colonne Aperçu' : ''}) ${posLabel}.`,
+      message: `[Simulation] Insérerait un Tableau AutoCAD « ${title} » (${normalizedRows.length} ligne(s), calque ${layer}${coordinateMode ? ', colonnes X/Y/Z séparées' : ''}${cfg.includePreview ? ', avec colonne Aperçu' : ''}) ${posLabel}.`,
       processedCount: normalizedRows.length,
     };
   }
@@ -109,7 +141,11 @@ export class CadTableStrategy implements INodeStrategy {
     callbacks: RunWorkflowCallbacks
   ): Promise<NodeExecutionResult> {
     const cfg = node.config || {};
-    const { normalizedRows, title } = this.prepareTable(cfg, input, callbacks.activeFile);
+    const { normalizedRows, title, coordinateMode } = this.prepareTable(
+      cfg,
+      input,
+      callbacks.activeFile
+    );
 
     if (normalizedRows.length === 0) {
       return {
@@ -124,6 +160,19 @@ export class CadTableStrategy implements INodeStrategy {
       this.resolvePlacement(cfg);
 
     const includePreview = Boolean(cfg.includePreview);
+    const coordinateColumns: Array<{
+      key: string;
+      header: string;
+      widthFactor: number;
+      align: 'left' | 'center' | 'right';
+    }> | undefined = coordinateMode
+      ? [
+          { key: 'index', header: 'N°', widthFactor: 8, align: 'left' },
+          { key: 'x', header: 'X', widthFactor: 14, align: 'right' },
+          { key: 'y', header: 'Y', widthFactor: 14, align: 'right' },
+          { key: 'z', header: 'Z', widthFactor: 10, align: 'right' },
+        ]
+      : undefined;
     const res = await this.cadGateway.createCADTable(normalizedRows, {
       title,
       headerName: String(cfg.headerName || 'Élément / Calque'),
@@ -137,6 +186,7 @@ export class CadTableStrategy implements INodeStrategy {
       interactivePlacement: placementMode === 'interactive',
       zoomAfterInsert,
       expectedDocument: callbacks.activeFile || undefined,
+      ...(coordinateColumns ? { columns: coordinateColumns } : {}),
       ...(insertionPoint ? { insertionPoint } : {}),
     });
 
