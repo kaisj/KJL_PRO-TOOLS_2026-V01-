@@ -481,27 +481,23 @@ def _bring_own_dialogs_to_front(stop_event: threading.Event, title_hint: str = "
 
 def _pick_folder_windows(initial_dir: str, title: str) -> str | None:
     try:
-        import win32com.client
-        shell = win32com.client.Dispatch("Shell.Application")
-        folder = shell.BrowseForFolder(0, title, 0x40 | 0x1, initial_dir or "")
-        if folder:
-            return folder.Self.Path
-        return None
-    except Exception:
-        pass
-    try:
         import tkinter as tk
         from tkinter import filedialog
         root = tk.Tk()
         root.withdraw()
         root.attributes("-topmost", True)
         root.update_idletasks()
-        path = filedialog.askdirectory(
-            title=title,
-            initialdir=initial_dir or None,
-            mustexist=True,
-        )
-        root.destroy()
+        try:
+            path = filedialog.askdirectory(
+                title=title,
+                initialdir=initial_dir or None,
+                mustexist=True,
+            )
+        finally:
+            try:
+                root.destroy()
+            except Exception:
+                pass
         return path if path else None
     except Exception:
         return None
