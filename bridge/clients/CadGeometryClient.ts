@@ -7,7 +7,21 @@ export class CadGeometryClient {
     return this.transport.requestAPI('get_styles', { type });
   }
 
-  public async selectPolyline() {
+  public async selectPolyline(): Promise<
+    | {
+        error?: string;
+        coords?: Array<{ x: number; y: number; z?: number; bulge?: number }>;
+        sampledPoints?: Array<{ x: number; y: number }>;
+        isClosed?: boolean;
+        handle?: string;
+        layer?: string;
+        signature?: string;
+        entityType?: string;
+        trueLength?: number;
+        trueArea?: number;
+      }
+    | Array<{ x: number; y: number; z?: number; bulge?: number }>
+  > {
     return this.transport.requestAPI('select_polyline', {}, 125000);
   }
 
@@ -131,7 +145,7 @@ export class CadGeometryClient {
     createdHandles?: string[];
     modifiedHandles?: string[];
     count?: number;
-    items?: Array<Record<string, any>>;
+    items?: Array<Record<string, unknown>>;
     error?: string;
   }> {
     return this.transport.requestAPI('execute_cad_command', payload, 185000);
@@ -165,7 +179,7 @@ export class CadGeometryClient {
     updatedBlocks?: number;
     updatedAttributes?: number;
     count?: number;
-    items?: Array<Record<string, any>>;
+    items?: Array<Record<string, unknown>>;
     error?: string;
   }> {
     return this.transport.requestAPI('batch_edit_attributes', payload, 120000);
@@ -274,7 +288,10 @@ export class CadGeometryClient {
     return this.transport.requestAPI('insert_entities_with_handles', { type, config });
   }
 
-  public async updateEntitiesLive(handles: string[], params: Record<string, unknown>) {
+  public async updateEntitiesLive(
+    handles: string[],
+    params: Record<string, unknown>
+  ): Promise<{ success?: boolean; updated?: string[]; failed?: string[]; error?: string }> {
     return this.transport.requestAPI('update_entities_live', { handles, params });
   }
 
@@ -321,7 +338,7 @@ export class CadGeometryClient {
     modifiedHandles?: string[];
     deletedHandles?: string[];
     notFound?: string[];
-    items?: Array<Record<string, any>>;
+    items?: Array<Record<string, unknown>>;
     error?: string;
   }> {
     return this.transport.requestAPI('transform_handles', payload, 120000);
@@ -398,7 +415,9 @@ export class CadGeometryClient {
     return this.transport.requestAPI('zoom_entity', payload, 30000);
   }
 
-  public async getCADLogs(limit: number = 100) {
+  public async getCADLogs(
+    limit: number = 100
+  ): Promise<{ success?: boolean; logs?: Array<Record<string, unknown>> }> {
     return this.transport.requestAPI('get_cad_logs', { limit });
   }
 
@@ -406,7 +425,13 @@ export class CadGeometryClient {
     return this.transport.requestAPI('clear_cad_logs', {});
   }
 
-  public async runConnectionTest() {
+  public async runConnectionTest(): Promise<{
+    success: boolean;
+    message?: string;
+    passed?: number;
+    failed?: number;
+    steps?: Array<{ name: string; status: string; message?: string }>;
+  }> {
     return this.transport.requestAPI('run_connection_test', {});
   }
 }

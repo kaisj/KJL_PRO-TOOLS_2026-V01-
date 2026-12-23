@@ -7,6 +7,7 @@ import os
 import platform
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime
 from typing import Any
@@ -30,7 +31,9 @@ LIBRARY_IMPORT_EXTENSIONS = {".dwg", ".dxf", ".jpeg", ".jpg", ".png", ".pdf", ".
 
 def is_within_root(path: str, root: str) -> bool:
     try:
-        return os.path.commonpath([os.path.abspath(path), os.path.abspath(root)]) == os.path.abspath(root)
+        target = os.path.normcase(os.path.abspath(path))
+        base = os.path.normcase(os.path.abspath(root))
+        return os.path.commonpath([target, base]) == base
     except Exception:
         return False
 
@@ -119,9 +122,13 @@ def resolve_document_path(filepath: str, allowed_extensions: set | None = None) 
             continue
         if not any(is_within_root(candidate, root) for root in allowed_roots):
             continue
+        if not validate_file_extension(candidate, allowed_extensions):
+            continue
         try:
-            validate_file_extension(candidate, allowed_extensions)
-        except ValueError:
+            real_candidate = os.path.realpath(candidate)
+            if not any(is_within_root(real_candidate, os.path.realpath(root)) for root in allowed_roots):
+                continue
+        except Exception:
             continue
         return candidate
 
@@ -207,20 +214,43 @@ def asset_storage_key(raw_path: str) -> str:
 
 
 def is_safe_browse_path(path: str) -> bool:
+    if path is None:
+        return False
     try:
-        p = os.path.abspath(path).lower()
-        if sys.platform == "win32" and len(p) >= 2 and p[1] == ":":
-            # Check if path is within any blocked Windows path
-            for blocked in BLOCKED_BROWSE_PATHS:
-                if blocked.startswith("c:\\") and p.startswith(blocked):
-                    return False
-        else:
-            parts = p.strip("/").split("/")
-            if parts and parts[0] in {"windows", "system", "usr", "etc", "bin", "sbin", "lib", "lib64", "proc", "sys", "dev"}:
-                return False
-        return True
+        raw = os.path.abspath(str(path))
     except Exception:
         return False
+    if not raw:
+        return False
+
+    if sys.platform == "win32":
+        blocked_paths = set(BLOCKED_BROWSE_PATHS)
+        system_drive = (os.environ.get("SystemDrive") or "").strip()
+        if system_drive:
+            for folder in ("Windows", "Program Files", "Program Files (x86)", "ProgramData"):
+                blocked_paths.add(os.path.join(system_drive + os.sep, folder))
+        for env_name in ("SystemRoot", "windir", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"):
+            env_val = (os.environ.get(env_name) or "").strip()
+            if env_val:
+                blocked_paths.add(env_val)
+        for blocked in blocked_paths:
+            if blocked and is_within_root(raw, blocked):
+                return False
+        _, tail = os.path.splitdrive(raw)
+        parts = [seg for seg in tail.strip("\\/").split("\\") if seg]
+        if parts and parts[0].lower() in {
+            "windows", "program files", "program files (x86)", "programdata",
+            "$recycle.bin", "system volume information",
+        }:
+            return False
+        return True
+
+    parts = [seg for seg in raw.replace("\\", "/").strip("/").split("/") if seg]
+    if parts and parts[0].lower() in {
+        "windows", "system", "usr", "etc", "bin", "sbin", "lib", "lib64", "proc", "sys", "dev",
+    }:
+        return False
+    return True
 
 
 def is_hidden_entry(name: str) -> bool:
@@ -422,33 +452,101 @@ def save_user_library_prefs(prefs: dict[str, Any]) -> bool:
     return save_json_file(".kjl_library_prefs.json", prefs)
 
 
-def _pick_folder_native(initial_dir: str = "", title: str = "Choisir un dossier") -> str | None:
-    """Opens a native OS folder picker dialog and returns the selected path or None."""
-    system = platform.system()
-    if system == "Windows":
+def _bring_own_dialogs_to_front(stop_event: threading.Event, title_hint: str = "") -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        import win32con
+        import win32gui
+        import win32process
+    except Exception:
+        return
+
+    pid = os.getpid()
+    title_hint = (title_hint or "").lower()
+
+    while not stop_event.is_set():
+        handles: list[int] = []
+
+        def _collect(hwnd: int, _extra: Any) -> bool:
+            try:
+                if not win32gui.IsWindowVisible(hwnd):
+                    return True
+                _, win_pid = win32process.GetWindowThreadProcessId(hwnd)
+                if win_pid != pid:
+                    return True
+                window_title = win32gui.GetWindowText(hwnd) or ""
+                is_standard_dialog = win32gui.GetClassName(hwnd) == "#32770"
+                if is_standard_dialog or (title_hint and title_hint in window_title.lower()):
+                    handles.append(hwnd)
+            except Exception:
+                pass
+            return True
+
         try:
-            import win32com.client
-            shell = win32com.client.Dispatch("Shell.Application")
-            folder = shell.BrowseForFolder(0, title, 0x40 | 0x1, initial_dir or "")
-            if folder:
-                return folder.Self.Path
+            win32gui.EnumWindows(_collect, None)
         except Exception:
-            pass
+            handles = []
+
+        for hwnd in handles:
+            try:
+                iconic = bool(win32gui.IsIconic(hwnd))
+                foreground = win32gui.GetForegroundWindow()
+                if iconic:
+                    win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+                elif foreground != hwnd:
+                    win32gui.ShowWindow(hwnd, win32con.SW_SHOWNORMAL)
+                if iconic or foreground != hwnd:
+                    flags = win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_SHOWWINDOW
+                    win32gui.SetWindowPos(hwnd, win32con.HWND_TOPMOST, 0, 0, 0, 0, flags)
+                    win32gui.SetWindowPos(hwnd, win32con.HWND_NOTOPMOST, 0, 0, 0, 0, flags)
+                    win32gui.SetForegroundWindow(hwnd)
+                    win32gui.BringWindowToTop(hwnd)
+            except Exception:
+                pass
+
+        stop_event.wait(0.12)
+
+
+def _pick_folder_windows(initial_dir: str, title: str) -> str | None:
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        root.update_idletasks()
         try:
-            import tkinter as tk
-            from tkinter import filedialog
-            root = tk.Tk()
-            root.withdraw()
-            root.attributes("-topmost", True)
             path = filedialog.askdirectory(
                 title=title,
                 initialdir=initial_dir or None,
                 mustexist=True,
             )
-            root.destroy()
-            return path if path else None
-        except Exception:
-            return None
+        finally:
+            try:
+                root.destroy()
+            except Exception:
+                pass
+        return path if path else None
+    except Exception:
+        return None
+
+
+def _pick_folder_native(initial_dir: str = "", title: str = "Choisir un dossier") -> str | None:
+    """Opens a native OS folder picker dialog and returns the selected path or None."""
+    system = platform.system()
+    if system == "Windows":
+        stop_event = threading.Event()
+        watcher = threading.Thread(
+            target=_bring_own_dialogs_to_front,
+            args=(stop_event, title),
+            daemon=True,
+        )
+        watcher.start()
+        try:
+            return _pick_folder_windows(initial_dir, title)
+        finally:
+            stop_event.set()
     elif system == "Darwin":
         try:
             script = f'defaults write NSGlobalDomain NSNavLastRootDirectory "{initial_dir}" 2>/dev/null; osascript -e \'tell application "System Events" to activate\' -e \'POSIX path of (choose folder with prompt "{title}")\''

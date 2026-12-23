@@ -40,17 +40,18 @@ let assetFlushTimer: ReturnType<typeof setTimeout> | null = null;
 
 const subscribers = new Set<() => void>();
 
-function normalizeEntry(raw: any): PreviewData | null {
+function normalizeEntry(raw: unknown): PreviewData | null {
   if (!raw || typeof raw !== 'object') return null;
-  const svg = typeof raw.svg === 'string' ? raw.svg : '';
+  const entry = raw as Record<string, unknown>;
+  const svg = typeof entry.svg === 'string' ? entry.svg : '';
   if (!svg) return null;
   return {
     svg,
-    originX: typeof raw.originX === 'number' ? raw.originX : 50,
-    originY: typeof raw.originY === 'number' ? raw.originY : 50,
-    entityCount: typeof raw.entityCount === 'number' ? raw.entityCount : 0,
-    truncated: Boolean(raw.truncated),
-    source: typeof raw.source === 'string' ? raw.source : undefined,
+    originX: typeof entry.originX === 'number' ? entry.originX : 50,
+    originY: typeof entry.originY === 'number' ? entry.originY : 50,
+    entityCount: typeof entry.entityCount === 'number' ? entry.entityCount : 0,
+    truncated: Boolean(entry.truncated),
+    source: typeof entry.source === 'string' ? entry.source : undefined,
   };
 }
 

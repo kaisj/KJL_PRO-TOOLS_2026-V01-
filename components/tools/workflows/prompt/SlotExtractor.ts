@@ -1,4 +1,10 @@
 import { formatCadColorLabel } from '../../../../utils/blockHighlightColors';
+import { detectCadEntityType } from '../cadEntities';
+import {
+  extractPreferredNativeTools,
+  type NativeExecutionMode,
+  type NativeSearchTool,
+} from './CadNativeChainCompiler';
 import { TextNormalizer } from './TextNormalizer';
 
 const COLOR_NAME_TO_ACI: Record<string, string> = {
@@ -79,10 +85,38 @@ const TARGET_STOP_WORDS = new Set([
   'magenta',
   'coloriser',
   'colorer',
+  'colorize',
+  'colorizer',
+  'chercher',
+  'hercher',
+  'rechercher',
+  'trouver',
+  'localiser',
+  'reperer',
+  'encadrer',
+  'entourer',
   'filtrer',
   'exporter',
   'modifier',
   'zoom',
+  'exactement',
+  'contenant',
+  'contient',
+  'via',
+  'mode',
+  'natif',
+  'native',
+  'lisp',
+  'autolisp',
+  'qselect',
+  '_qselect',
+  'find',
+  '_find',
+  '_layer',
+  '_color',
+  'chprop',
+  '_chprop',
+  'ssget',
 ]);
 
 export interface SlotExtractionContext {
@@ -103,7 +137,7 @@ export interface ExtractedSlots {
   selectSource?: 'all' | 'current_view' | 'current_selection' | 'zone' | 'manual';
   minBlockCount?: number;
   maxResults?: number;
-  transformParams: Record<string, any>;
+  transformParams: Record<string, unknown>;
   exportParams: {
     format: 'xlsx' | 'csv';
     exportProfile: 'auto' | 'coordinates' | 'quantities';
@@ -237,16 +271,8 @@ export class SlotExtractor {
   }
 
   public extractEntityType(norm: string): string | undefined {
-    if (/\b(?:polylignes?|pline|lwpolyline)\b/.test(norm)) return 'POLYLINE';
-    if (/\b(?:lignes?|line)\b/.test(norm)) return 'LINE';
-    if (/\b(?:cercles?|circle)\b/.test(norm)) return 'CIRCLE';
-    if (/\b(?:arcs?)\b/.test(norm)) return 'ARC';
-    if (/\b(?:textes?|mtext|dbtext)\b/.test(norm)) return 'TEXT';
-    if (/\b(?:hachures?|hatch)\b/.test(norm)) return 'HATCH';
-    if (/\b(?:cotations?|dimensions?|dim)\b/.test(norm)) return 'DIMENSION';
-    if (/\b(?:mleaders?|reperes?)\b/.test(norm)) return 'MLEADER';
-    if (/\b(?:blocs?|blocks?)\b/.test(norm)) return 'BLOCK';
-    return undefined;
+    const detected = detectCadEntityType(norm);
+    return detected ? detected.value : undefined;
   }
 
   public extractSelectSource(
@@ -280,10 +306,10 @@ export class SlotExtractor {
     primaryLayer?: string;
   } {
     const srcMatch = raw.match(
-      /(?:du\s+calque|de\s+calque|depuis\s+le\s+calque|dans\s+le\s+calque|dans\s+calque|from\s+layer)\s*(?:=|:)?\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_*?.-]+))/i
+      /(?:du\s+calque|de\s+calque|depuis\s+le\s+calque|dans\s+le\s+calque|dans\s+calque|from\s+layer)\b(?:\s*(?:=|:)\s*|\s+)(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_*?.-]+))/i
     );
     const destMatch = raw.match(
-      /(?:sur\s+le\s+calque|vers\s+le\s+calque|au\s+calque|sur\s+calque|vers\s+calque|to\s+layer|onto\s+layer)\s*(?:=|:)?\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_*?.-]+))/i
+      /(?:sur\s+le\s+calque|vers\s+le\s+calque|au\s+calque|sur\s+calque|vers\s+calque|to\s+layer|onto\s+layer)\b(?:\s*(?:=|:)\s*|\s+)(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_*?.-]+))/i
     );
 
     const cleanVal = (m: RegExpMatchArray | null): string | undefined => {
@@ -319,8 +345,8 @@ export class SlotExtractor {
   ): string | undefined {
     const re =
       kind === 'layer'
-        ? /(?:sur\s+le\s+calque|vers\s+le\s+calque|dans\s+le\s+calque|du\s+calque|de\s+calque|au\s+calque|sur\s+calque|vers\s+calque|calque|layer)\s*(?:=|:)?\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_*?.-]+(?:\s+ou\s+[A-Za-z0-9_*?.-]+)*))/i
-        : /(?:des\s+blocs|du\s+bloc|les\s+blocs|le\s+bloc|blocs?|blocks?)\s*(?:=|:)?\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_*?.-]+(?:\s+ou\s+[A-Za-z0-9_*?.-]+)*))/i;
+        ? /\b(?:sur\s+le\s+calque|vers\s+le\s+calque|dans\s+le\s+calque|du\s+calque|de\s+calque|au\s+calque|sur\s+calque|vers\s+calque|calques?|layers?)\b(?:\s*(?:=|:)\s*|\s+)(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_*?.-]+(?:\s+ou\s+[A-Za-z0-9_*?.-]+)*))/i
+        : /\b(?:des\s+blocs|du\s+bloc|les\s+blocs|le\s+bloc|blocs?|blocks?)\b(?:\s*(?:=|:)\s*|\s+)(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_*?.-]+(?:\s+ou\s+[A-Za-z0-9_*?.-]+)*))/i;
     const m = raw.match(re);
     if (!m) return undefined;
     const rawVal = (m[1] || m[2] || m[3] || '').trim();
@@ -397,8 +423,8 @@ export class SlotExtractor {
     };
   }
 
-  public extractTransformParams(raw: string, norm: string): Record<string, any> {
-    const params: Record<string, any> = {};
+  public extractTransformParams(raw: string, norm: string): Record<string, unknown> {
+    const params: Record<string, unknown> = {};
     const dxMatch = norm.match(/\bdx\s*[:=]?\s*(-?\d+(?:[.,]\d+)?)/);
     const dyMatch = norm.match(/\bdy\s*[:=]?\s*(-?\d+(?:[.,]\d+)?)/);
     const dzMatch = norm.match(/\bdz\s*[:=]?\s*(-?\d+(?:[.,]\d+)?)/);
@@ -434,7 +460,7 @@ export class SlotExtractor {
     quoted: string[],
     layerTarget?: string,
     blockTarget?: string
-  ): Record<string, any> {
+  ): Record<string, unknown> {
     const stepMatch = norm.match(
       /(?:tous\s+les|chaque|pas\s*(?:de)?|espacement\s*(?:de)?)\s*(\d+(?:[.,]\d+)?)\s*(?:m|cm|mm)?/
     );
@@ -458,7 +484,7 @@ export class SlotExtractor {
     raw: string,
     norm: string,
     quoted: string[]
-  ): Record<string, any> {
+  ): Record<string, unknown> {
     const startMatch = norm.match(/(?:depart|a partir de|debut|start)\s*(\d+)/);
     const stepMatch = norm.match(/\bpas\s*(?:de)?\s*(\d+)/);
     const padMatch = norm.match(/\bsur\s+(\d+)\s*chiffres?\b/);
@@ -519,9 +545,21 @@ export class SlotExtractor {
     raw: string,
     norm: string,
     layerTarget?: string
-  ): Record<string, any> {
-    const params: Record<string, any> = {};
+  ): Record<string, unknown> {
+    const params: Record<string, unknown> = {};
     if (layerTarget) params.layer = layerTarget;
+
+    const wantsCoordinates =
+      /\btableau\b\s+(?:de\s+|des\s+|avec\s+|contenant\s+)?(?:les\s+)?coordonn\w*/.test(norm) ||
+      /\bcoordonn\w*\s+(?:des?|pour\s+les?)\s+(?:blocs?|entites?|objets?|points?)\b/.test(norm) ||
+      /\b(?:tableau|colonnes?)\b[^.;,]{0,30}\b(?:x\s*\/\s*y\s*\/\s*z|xyz)\b/.test(norm);
+    if (wantsCoordinates) {
+      params.contentMode = 'coordinates';
+      params.title = 'TABLEAU DES COORDONNÉES';
+      params.headerName = 'N°';
+      params.headerCount = 'X';
+      params.headerType = 'Y / Z';
+    }
 
     const xyNamed = raw.match(
       /\bx\s*(?:=|:)\s*(-?\d+(?:[.,]\d+)?)\s*[,;/ ]+\s*y\s*(?:=|:)\s*(-?\d+(?:[.,]\d+)?)(?:\s*[,;/ ]+\s*z\s*(?:=|:)\s*(-?\d+(?:[.,]\d+)?))?/i
@@ -562,8 +600,248 @@ export class SlotExtractor {
     return params;
   }
 
-  public buildSlotBadges(kind: string, params: Record<string, any>): string[] {
+  public extractSearchParams(
+    raw: string,
+    norm: string,
+    slots: ExtractedSlots,
+    context: SlotExtractionContext = {}
+  ): {
+    query: string;
+    searchTarget:
+      | 'all'
+      | 'block'
+      | 'text'
+      | 'dimension'
+      | 'mleader'
+      | 'hatch'
+      | 'layer'
+      | 'polyline'
+      | 'line'
+      | 'circle'
+      | 'arc'
+      | 'handle'
+      | 'entity';
+    matchMode: 'contains' | 'wildcard' | 'exact';
+    entityType: string;
+    layer: string;
+    caseSensitive: boolean;
+    highlightInCad?: boolean;
+    zoomFirst?: boolean;
+    preferredNativeTools?: NativeSearchTool[];
+    nativeExecutionMode?: NativeExecutionMode;
+    nativeColor?: string;
+    nativeTargetLayer?: string;
+  } {
+    const mentionsBlock = /\b(?:blocs?|blocks?)\b/.test(norm);
+    const mentionsText = /\b(?:textes?|mtext|dbtext)\b/.test(norm);
+    const mentionsDimension = /\b(?:cotations?|cotes?|dimensions?|dim)\b/.test(norm);
+    const mentionsMleader = /\b(?:mleaders?|reperes?|multireperes?)\b/.test(norm);
+    const mentionsHatch = /\b(?:hachures?|hatch|hatches)\b/.test(norm);
+    const mentionsPolyline = /\b(?:polylignes?|pline|lwpolyline)\b/.test(norm);
+    const mentionsLine = /\b(?:lignes?|line)\b/.test(norm);
+    const mentionsCircle = /\b(?:cercles?|circle)\b/.test(norm);
+    const mentionsArc = /\b(?:arcs?)\b/.test(norm);
+    const mentionsHandle = /\b(?:handles?|identifiant)\b/.test(norm);
+    const mentionsLayer = /\b(?:calques?|layers?)\b/.test(norm);
+
+    type TargetKind =
+      | 'all'
+      | 'block'
+      | 'text'
+      | 'dimension'
+      | 'mleader'
+      | 'hatch'
+      | 'layer'
+      | 'polyline'
+      | 'line'
+      | 'circle'
+      | 'arc'
+      | 'handle'
+      | 'entity';
+
+    const detectedEntity = slots.entityTypeParam;
+    let searchTarget: TargetKind = 'all';
+    if (mentionsBlock) searchTarget = 'block';
+    else if (mentionsDimension) searchTarget = 'dimension';
+    else if (mentionsMleader && detectedEntity !== 'LEADER') searchTarget = 'mleader';
+    else if (mentionsHatch) searchTarget = 'hatch';
+    else if (mentionsText && detectedEntity !== 'MTEXT') searchTarget = 'text';
+    else if (mentionsHandle) searchTarget = 'handle';
+    else if (detectedEntity && detectedEntity !== 'ALL') {
+      const entityToTarget: Partial<Record<string, TargetKind>> = {
+        BLOCK: 'block',
+        TEXT: 'text',
+        MTEXT: 'text',
+        DIMENSION: 'dimension',
+        MLEADER: 'mleader',
+        HATCH: 'hatch',
+        POLYLINE: 'polyline',
+        LINE: 'line',
+        CIRCLE: 'circle',
+        ARC: 'arc',
+      };
+      searchTarget = entityToTarget[detectedEntity] || 'entity';
+    } else if (mentionsPolyline) searchTarget = 'polyline';
+    else if (mentionsLine) searchTarget = 'line';
+    else if (mentionsCircle) searchTarget = 'circle';
+    else if (mentionsArc) searchTarget = 'arc';
+    else if (mentionsLayer) searchTarget = 'layer';
+
+    const extractAfterKeyword = (re: RegExp): string => {
+      const m = raw.match(re);
+      const val = (m?.[1] || m?.[2] || m?.[3] || '').trim();
+      if (!val || TARGET_STOP_WORDS.has(this.normalizer.normalize(val))) return '';
+      return val;
+    };
+
+    let query = '';
+    if (searchTarget === 'block') {
+      const explicitBlock = this.extractNamedTarget(raw, 'block', context.availableBlocks);
+      query = (explicitBlock || slots.quoted[0] || slots.patterns[0] || slots.blockTarget || '').trim();
+    } else if (searchTarget === 'layer') {
+      query = (slots.sourceLayerTarget || slots.layerTarget || slots.quoted[0] || slots.patterns[0] || '').trim();
+    } else if (searchTarget === 'text') {
+      query = (
+        slots.quoted[0] ||
+        slots.patterns[0] ||
+        extractAfterKeyword(/\b(?:textes?|mtext|dbtext)\b(?:\s*(?:=|:)\s*|\s+)(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_*?.-]+))/i)
+      ).trim();
+    } else if (searchTarget === 'dimension') {
+      query = (
+        slots.quoted[0] ||
+        slots.patterns[0] ||
+        extractAfterKeyword(/\b(?:cotations?|cotes?|dimensions?|dim)\b(?:\s*(?:=|:)\s*|\s+)(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_*?.,-]+))/i)
+      ).trim();
+    } else if (searchTarget === 'hatch') {
+      query = (
+        slots.quoted[0] ||
+        slots.patterns[0] ||
+        extractAfterKeyword(/\b(?:hachures?|hatch|motif)\b(?:\s*(?:=|:)\s*|\s+)(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_*?.-]+))/i)
+      ).trim();
+    } else if (searchTarget === 'mleader') {
+      query = (
+        slots.quoted[0] ||
+        slots.patterns[0] ||
+        extractAfterKeyword(/\b(?:mleaders?|reperes?|multireperes?)\b(?:\s*(?:=|:)\s*|\s+)(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_*?.-]+))/i)
+      ).trim();
+    } else if (searchTarget === 'handle') {
+      query = (
+        slots.quoted[0] ||
+        slots.patterns[0] ||
+        extractAfterKeyword(/\b(?:handles?|identifiant)\b(?:\s*(?:=|:)\s*|\s+)(?:"([^"]+)"|'([^']+)'|([A-Fa-f0-9*?]+))/i)
+      ).trim();
+    } else if (
+      searchTarget === 'polyline' ||
+      searchTarget === 'line' ||
+      searchTarget === 'circle' ||
+      searchTarget === 'arc' ||
+      searchTarget === 'entity'
+    ) {
+      query = (slots.quoted[0] || slots.patterns[0] || '').trim();
+    } else {
+      query = (
+        slots.quoted[0] ||
+        slots.patterns[0] ||
+        extractAfterKeyword(
+          /\b(?:chercher|cherche|hercher|rechercher|recherche|trouver|trouve|localiser|localise|reperer|repere|search|find|locate)\b\s+(?:dans\s+autocad\s+|le\s+|la\s+|les\s+|des\s+|un\s+|une\s+)?(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_*?.-]+))/i
+        )
+      ).trim();
+    }
+
+    const isExact = /\b(?:exact|exactement|nom\s+exact)\b/.test(norm);
+    const hasWild = /[*?]/.test(query);
+    const matchMode: 'contains' | 'wildcard' | 'exact' = isExact
+      ? 'exact'
+      : hasWild
+        ? 'wildcard'
+        : 'contains';
+
+    const targetEntityTypeMap: Partial<Record<TargetKind, string>> = {
+      block: 'BLOCK',
+      text: 'TEXT',
+      dimension: 'DIMENSION',
+      mleader: 'MLEADER',
+      hatch: 'HATCH',
+      polyline: 'POLYLINE',
+      line: 'LINE',
+      circle: 'CIRCLE',
+      arc: 'ARC',
+    };
+    const entityType =
+      searchTarget === 'text' && slots.entityTypeParam === 'MTEXT'
+        ? 'MTEXT'
+        : targetEntityTypeMap[searchTarget] || slots.entityTypeParam || 'ALL';
+
+    const layer =
+      searchTarget === 'layer' ? '' : (slots.sourceLayerTarget || slots.layerTarget || '').trim();
+
+    const caseSensitive = /\b(?:respecter\s+la\s+casse|sensible\s+a\s+la\s+casse|case\s+sensitive)\b/.test(norm);
+    const preferredNativeTools = extractPreferredNativeTools(raw);
+    const nativeExecutionMode: NativeExecutionMode = preferredNativeTools.includes('lisp')
+      ? 'native_lisp'
+      : 'hybrid';
+
+    const hasInlineColorCmd = /\b(?:_?color|_?chprop)\b/i.test(raw);
+    const nativeColor = hasInlineColorCmd && slots.colorParam ? slots.colorParam : '';
+    const hasInlineLayerCmd = /\b_?-?layer\b/i.test(raw);
+    const nativeTargetLayer =
+      hasInlineLayerCmd && slots.destinationLayerTarget ? slots.destinationLayerTarget : '';
+
+    return {
+      query,
+      searchTarget,
+      matchMode,
+      entityType,
+      layer,
+      caseSensitive,
+      preferredNativeTools,
+      nativeExecutionMode,
+      ...(nativeColor ? { nativeColor } : {}),
+      ...(nativeTargetLayer ? { nativeTargetLayer } : {}),
+    };
+  }
+
+  public buildSlotBadges(kind: string, params: Record<string, unknown>): string[] {
     const badges: string[] = [];
+    if (kind === 'source_search') {
+      const targetLabels: Record<string, string> = {
+        all: 'Tout',
+        block: 'Blocs',
+        text: 'Textes',
+        dimension: 'Cotations',
+        mleader: 'Repères',
+        hatch: 'Hachures',
+        layer: 'Calques',
+        polyline: 'Polylignes',
+        line: 'Lignes',
+        circle: 'Cercles',
+        arc: 'Arcs',
+        handle: 'Handles',
+        entity: 'Entités',
+      };
+      const searchTarget =
+        typeof params.searchTarget === 'string' ? params.searchTarget : '';
+      if (searchTarget && targetLabels[searchTarget]) {
+        badges.push(`Cible: ${targetLabels[searchTarget]}`);
+      }
+      if (params.query) badges.push(`« ${String(params.query).trim()} »`);
+      if (params.matchMode === 'wildcard') badges.push('Joker');
+      else if (params.matchMode === 'exact') badges.push('Exact');
+      if (Array.isArray(params.preferredNativeTools) && params.preferredNativeTools.length > 0) {
+        const mapTool: Record<string, string> = {
+          qselect: '_QSELECT',
+          find: '_FIND',
+          layer: '_LAYER',
+          color: '_COLOR',
+          lisp: 'LISP',
+        };
+        for (const t of params.preferredNativeTools) {
+          if (mapTool[t]) badges.push(mapTool[t]);
+        }
+      }
+      if (params.nativeTargetLayer) badges.push(`→ Calque: ${params.nativeTargetLayer}`);
+      if (params.nativeColor) badges.push(`_COLOR: ${formatCadColorLabel(String(params.nativeColor))}`);
+    }
     if (params.source && kind === 'source_select') {
       const srcLabels: Record<string, string> = {
         all: 'Tout le dessin',
@@ -572,7 +850,8 @@ export class SlotExtractor {
         zone: 'Zone',
         manual: 'Manuel',
       };
-      if (srcLabels[params.source]) badges.push(srcLabels[params.source]);
+      const sourceKey = typeof params.source === 'string' ? params.source : '';
+      if (srcLabels[sourceKey]) badges.push(srcLabels[sourceKey]);
     }
     if (params.layer) badges.push(`Calque: ${params.layer}`);
     if (params.layerName) badges.push(`Calque: ${params.layerName}`);
@@ -586,7 +865,7 @@ export class SlotExtractor {
     }
     if (params.color) badges.push(`Couleur: ${formatCadColorLabel(String(params.color))}`);
     if (params.includeXrefs) badges.push('+XRefs');
-    if (params.minBlockCount && params.minBlockCount > 1) {
+    if (typeof params.minBlockCount === 'number' && params.minBlockCount > 1) {
       badges.push(`Min: ${params.minBlockCount}`);
     }
     if (kind === 'distribute_polyline') {
@@ -606,10 +885,12 @@ export class SlotExtractor {
       if (typeof params.dy === 'number') vec.push(`dY=${params.dy}`);
       if (typeof params.dz === 'number') vec.push(`dZ=${params.dz}`);
       if (vec.length > 0) badges.push(vec.join(', '));
-      if (params.copyCount > 1) badges.push(`×${params.copyCount}`);
+      if (typeof params.copyCount === 'number' && params.copyCount > 1) {
+        badges.push(`×${params.copyCount}`);
+      }
     }
     if (kind === 'export') {
-      badges.push((params.format || 'xlsx').toUpperCase());
+      badges.push(String(params.format || 'xlsx').toUpperCase());
       if (params.exportProfile === 'coordinates') badges.push('Coordonnées XYZ');
       else if (params.exportProfile === 'quantities') badges.push('Quantitatif');
       if (params.groupBy === 'blockName') badges.push('Par bloc');

@@ -2,6 +2,7 @@ export type WorkflowNodeCategory = 'source' | 'action' | 'logic' | 'output';
 
 export type WorkflowNodeType =
   | 'source_query_entities'
+  | 'source_search_cad'
   | 'source_select_cad'
   | 'source_scan_blocks'
   | 'source_fetch_layers'
@@ -39,7 +40,7 @@ export interface WorkflowNode {
   y: number;
   disabled?: boolean;
   onError?: 'stop' | 'continue';
-  config: Record<string, any>;
+  config: Record<string, unknown>;
 }
 
 export interface WorkflowEdge {
@@ -50,12 +51,23 @@ export interface WorkflowEdge {
   targetPort: 'in';
 }
 
+export type WorkflowVariableType = 'string' | 'number' | 'boolean';
+
+export interface WorkflowVariable {
+  id: string;
+  name: string;
+  type: WorkflowVariableType;
+  value: string;
+  description?: string;
+}
+
 export interface WorkflowDefinition {
   id: string;
   name: string;
   description: string;
   category?: string;
   routingMode?: 'bezier' | 'orthogonal';
+  variables?: WorkflowVariable[];
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
   updatedAt: string;
@@ -74,7 +86,7 @@ export type NodeRunStatus =
   | 'skipped'
   | 'error';
 
-export interface WorkflowEntitySnapshot {
+export interface WorkflowEntitySnapshot extends Record<string, unknown> {
   handle: string;
   entityType?: string;
   layer?: string;
@@ -92,12 +104,12 @@ export interface WorkflowPayload {
   handles: string[];
   entities: WorkflowEntitySnapshot[];
   blockNames: string[];
-  blocks: Array<Record<string, any>>;
-  layers: Array<Record<string, any>>;
-  cleanupReport?: Record<string, any> | null;
-  summaryRows: Array<Record<string, any>>;
+  blocks: Array<Record<string, unknown>>;
+  layers: Array<Record<string, unknown>>;
+  cleanupReport?: Record<string, unknown> | null;
+  summaryRows: Array<Record<string, unknown>>;
   count: number;
-  meta: Record<string, any>;
+  meta: Record<string, unknown>;
 }
 
 export interface WorkflowRevertRecord {
@@ -105,6 +117,69 @@ export interface WorkflowRevertRecord {
   nodeLabel: string;
   snapshots: WorkflowEntitySnapshot[];
   createdHandles?: string[];
+}
+
+export interface WorkflowRestorePoint {
+  id: string;
+  originalPath: string;
+  originalName: string;
+  backupFile?: string;
+  workflowName?: string;
+  createdAt: string;
+  sizeBytes?: number;
+}
+
+export type WorkflowBatchTargetStatus =
+  | 'pending'
+  | 'activating'
+  | 'backup'
+  | 'running'
+  | 'success'
+  | 'error'
+  | 'aborted'
+  | 'skipped';
+
+export interface WorkflowBatchTargetResult {
+  id: string;
+  name: string;
+  path: string;
+  isActive: boolean;
+  status: WorkflowBatchTargetStatus;
+  message?: string;
+  error?: string;
+  durationMs?: number;
+  done: number;
+  errors: number;
+  total: number;
+  restorePoint?: WorkflowRestorePoint | null;
+  backupWarning?: string;
+  restored?: boolean;
+  restoring?: boolean;
+}
+
+export interface WorkflowBatchState {
+  workflowName: string;
+  dryRun: boolean;
+  startedAt: number;
+  finishedAt?: number;
+  status: 'running' | 'done' | 'aborted';
+  continueOnError: boolean;
+  targets: WorkflowBatchTargetResult[];
+}
+
+export interface WorkflowBatchTargetInput {
+  name: string;
+  path?: string;
+  is_active?: boolean;
+}
+
+export interface NativeStepFeedback {
+  id: string;
+  command: string;
+  label: string;
+  status: 'pending' | 'running' | 'success' | 'error' | 'skipped';
+  durationMs?: number;
+  detail?: string;
 }
 
 export interface NodeExecutionState {
@@ -117,6 +192,8 @@ export interface NodeExecutionState {
   error?: string;
   output?: WorkflowPayload;
   branchTaken?: 'out' | 'true' | 'false';
+  activeCommand?: string;
+  nativeSteps?: NativeStepFeedback[];
 }
 
 export interface WorkflowLogEntry {
@@ -139,5 +216,5 @@ export interface WorkflowCatalogItem {
   shortDesc: string;
   hasInput: boolean;
   outputs: Array<{ id: 'out' | 'true' | 'false'; label: string }>;
-  defaultConfig: Record<string, any>;
+  defaultConfig: Record<string, unknown>;
 }

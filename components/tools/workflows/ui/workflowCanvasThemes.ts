@@ -378,34 +378,8 @@ export function resolveCanvasPalette(
 export function loadCanvasThemePrefs(): WorkflowCanvasThemePrefs {
   try {
     const raw = localStorage.getItem(CANVAS_THEME_STORAGE_KEY);
-    const legacyThemeMap: Record<string, WorkflowCanvasThemeId> = {
-      studio: 'system',
-      graphite: 'autocad_dark',
-      aurora: 'graphite',
-      paper: 'drafting_paper',
-      mint: 'nordic_mist',
-    };
-    const legacyPatternMap: Record<string, WorkflowCanvasPatternId> = {
-      dots: 'dots',
-      grid: 'grid',
-      none: 'blank',
-    };
-    if (!raw) {
-      return {
-        ...DEFAULT_CANVAS_THEME_PREFS,
-        patternId: legacyPatternMap[localStorage.getItem('kjl.wf.canvasPattern') || ''] || DEFAULT_CANVAS_THEME_PREFS.patternId,
-      };
-    }
-    let parsed: any;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      return {
-        ...DEFAULT_CANVAS_THEME_PREFS,
-        themeId: legacyThemeMap[raw] || DEFAULT_CANVAS_THEME_PREFS.themeId,
-        patternId: legacyPatternMap[localStorage.getItem('kjl.wf.canvasPattern') || ''] || DEFAULT_CANVAS_THEME_PREFS.patternId,
-      };
-    }
+    if (!raw) return DEFAULT_CANVAS_THEME_PREFS;
+    const parsed = JSON.parse(raw);
     const validTheme = CANVAS_THEME_PRESETS.some((t) => t.id === parsed?.themeId);
     const validPattern = CANVAS_PATTERN_OPTIONS.some((p) => p.id === parsed?.patternId);
     const validAccent = CANVAS_ACCENT_OPTIONS.some((a) => a.id === parsed?.accentId);

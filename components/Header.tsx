@@ -1,3 +1,4 @@
+import { getErrorMessage } from '../utils/errors';
 import React, { useState, useRef, useEffect } from 'react';
 import {
   RefreshCw,
@@ -116,9 +117,9 @@ const Header: React.FC<HeaderProps> = ({
       if (instancesRes?.success && Array.isArray(instancesRes.instances)) {
         setLiveInstances(instancesRes.instances);
       }
-    } catch (err: any) {
+    } catch (err) {
       setAcadVersions([]);
-      setAcadDetectError(err?.message || 'Pont local indisponible.');
+      setAcadDetectError(getErrorMessage(err, 'Pont local indisponible.'));
     } finally {
       setIsDetectingAcad(false);
     }

@@ -55,7 +55,13 @@ const LogDrawer: React.FC<LogDrawerProps> = ({ isOpen, onClose, logs, onClear, a
   const { addToast } = useToast();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [isRunningTest, setIsRunningTest] = useState(false);
-  const [testResult, setTestResult] = useState<any>(null);
+  const [testResult, setTestResult] = useState<{
+    success: boolean;
+    message?: string;
+    passed?: number;
+    failed?: number;
+    steps?: Array<{ name: string; status: string; message?: string }>;
+  } | null>(null);
   const [showComLogs, setShowComLogs] = useState(false);
   const [comLogs, setComLogs] = useState<LogEntry[]>([]);
   const [comLogsError, setComLogsError] = useState<string | null>(null);
@@ -69,9 +75,9 @@ const LogDrawer: React.FC<LogDrawerProps> = ({ isOpen, onClose, logs, onClear, a
   const handleFetchCOMLogs = async () => {
     setComLogsError(null);
     try {
-      const res = await CADService.getCADLogs(150) as { success?: boolean; logs?: LogEntry[] };
+      const res = await CADService.getCADLogs(150);
       if (res && Array.isArray(res.logs)) {
-        setComLogs(res.logs);
+        setComLogs(res.logs as unknown as LogEntry[]);
         setShowComLogs(true);
       }
     } catch (e) {
@@ -86,7 +92,7 @@ const LogDrawer: React.FC<LogDrawerProps> = ({ isOpen, onClose, logs, onClear, a
     setIsRunningTest(true);
     setTestResult(null);
     try {
-      const res = await CADService.runConnectionTest() as { success: boolean; message?: string; steps?: Array<{ name: string; status: string; message?: string }> };
+      const res = await CADService.runConnectionTest();
       setTestResult(res);
       handleFetchCOMLogs();
     } catch (e: unknown) {
@@ -290,7 +296,7 @@ const LogDrawer: React.FC<LogDrawerProps> = ({ isOpen, onClose, logs, onClear, a
           </div>
           {testResult.steps && (
             <div className="space-y-1 mt-1 max-h-24 overflow-y-auto custom-scrollbar">
-              {testResult.steps.map((s: { name: string; status: string; message?: string }, idx: number) => (
+              {testResult.steps.map((s, idx) => (
                 <div key={idx} className="flex items-center justify-between text-[10px]">
                   <span>{s.name}</span>
                   <span className={s.status === 'PASS' ? 'text-emerald-500 font-bold' : s.status === 'FAIL' ? 'text-red-500 font-bold' : 'text-slate-400'}>

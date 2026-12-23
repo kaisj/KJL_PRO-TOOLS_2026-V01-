@@ -111,7 +111,7 @@ export class CadContextService {
     const cacheSuffix = activeFile || 'default';
     const [layersRaw, linetypesRaw] = await Promise.all([
       this.cadGateway.fetchLayers(),
-      this.cadGateway.getLinetypes().catch(() => []),
+      this.cadGateway.getLinetypes().catch((): unknown[] => []),
     ]);
     const layers = this.normalizeLayers(layersRaw);
     if (Array.isArray(layersRaw) && layersRaw.length > 0) {

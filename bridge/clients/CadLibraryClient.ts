@@ -1,5 +1,115 @@
 import { HttpTransportClient } from '../HttpTransportClient';
-import type { BrowseFsResponse, LibraryFoldersState } from '../types';
+import type {
+  BrowseFsPlace,
+  BrowseFsResponse,
+  LibraryAsset,
+  LibraryDuplicateGroup,
+  LibraryFoldersState,
+  LibraryTrashItem,
+} from '../types';
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null;
+
+const placeList = (value: unknown): BrowseFsPlace[] =>
+  Array.isArray(value)
+    ? value
+        .filter(
+          (item): item is Record<string, unknown> =>
+            isRecord(item) &&
+            typeof item.name === 'string' &&
+            typeof item.path === 'string'
+        )
+        .map((item) => ({ name: String(item.name), path: String(item.path) }))
+    : [];
+
+const parentOf = (value: string): string => {
+  const base = value.replace(/[\\/]+$/, '');
+  if (!base) return '';
+  const idx = Math.max(base.lastIndexOf('/'), base.lastIndexOf('\\'));
+  if (idx < 0) return '';
+  if (idx === 0) return base[0] === '/' ? '/' : '';
+  const parent = base.slice(0, idx);
+  return /^[A-Za-z]:$/.test(parent) ? `${parent}\\` : parent;
+};
+
+function normalizeBrowseFsResponse(raw: Record<string, unknown>, includeFiles: boolean): BrowseFsResponse {
+  const data = isRecord(raw) ? raw : {};
+  const currentPath =
+    typeof data.currentPath === 'string'
+      ? data.currentPath
+      : typeof data.path === 'string'
+        ? data.path
+        : '';
+  const entries: unknown[] = Array.isArray(data.entries) ? data.entries : [];
+  const legacyDirectories = entries
+    .filter(
+      (entry): entry is Record<string, unknown> =>
+        isRecord(entry) && Boolean(entry.isDir) && typeof entry.path === 'string'
+    )
+    .map((entry) => ({ name: String(entry.name ?? ''), path: String(entry.path) }));
+  const legacyFiles = includeFiles
+    ? entries
+        .filter(
+          (entry): entry is Record<string, unknown> =>
+            isRecord(entry) &&
+            !entry.isDir &&
+            typeof entry.path === 'string' &&
+            /\.(dwg|dxf)$/i.test(String(entry.name ?? entry.path))
+        )
+        .map((entry) => ({ name: String(entry.name ?? ''), path: String(entry.path) }))
+    : [];
+
+  return {
+    success: data.success !== false,
+    currentPath,
+    parentPath:
+      typeof data.parentPath === 'string' ? data.parentPath : parentOf(currentPath),
+    quickPlaces: placeList(data.quickPlaces),
+    drives: placeList(data.drives),
+    directories: Array.isArray(data.directories)
+      ? placeList(data.directories)
+      : legacyDirectories,
+    files: Array.isArray(data.files) ? placeList(data.files) : legacyFiles,
+  };
+}
+
+const withDotExtension = (value: unknown): string | undefined => {
+  if (typeof value !== 'string') return undefined;
+  const clean = value.trim().toLowerCase();
+  if (!clean) return undefined;
+  return clean.startsWith('.') ? clean : `.${clean}`;
+};
+
+const relativeDirOf = (relativePath: unknown): string => {
+  if (typeof relativePath !== 'string' || !relativePath) return '';
+  const normalized = relativePath.replace(/\\/g, '/');
+  const idx = normalized.lastIndexOf('/');
+  return idx > 0 ? normalized.slice(0, idx) : '';
+};
+
+const normalizeAssetRecord = (raw: unknown): LibraryAsset => {
+  if (!isRecord(raw)) {
+    return { id: '', name: '', path: '', tags: [], attributes: {} };
+  }
+  const extra = raw as unknown as Partial<LibraryAsset>;
+  return {
+    ...extra,
+    id: String(raw.id ?? ''),
+    name: String(raw.name ?? ''),
+    path: String(raw.path ?? ''),
+    extension: withDotExtension(raw.extension),
+    size: String(raw.sizeFormatted ?? raw.sizeLabel ?? raw.size ?? ''),
+    relativeDir: String(
+      raw.relativeDir !== undefined ? raw.relativeDir : relativeDirOf(raw.relativePath)
+    ),
+    tags: Array.isArray(raw.tags) ? raw.tags.map(String) : [],
+    attributes: isRecord(raw.attributes) ? (raw.attributes as Record<string, string>) : {},
+  };
+};
+
+const normalizeAssetList = (value: unknown): LibraryAsset[] =>
+  Array.isArray(value) ? value.map(normalizeAssetRecord) : [];
 
 export class CadLibraryClient {
   constructor(private readonly transport: HttpTransportClient) {}
@@ -61,11 +171,23 @@ export class CadLibraryClient {
     path: string = '',
     includeFiles: boolean = false
   ): Promise<BrowseFsResponse> {
-    return this.transport.requestAPI('browse_fs', { path, includeFiles });
+    const raw = await this.transport.requestAPI<Record<string, unknown>>('browse_fs', {
+      path,
+      includeFiles,
+    });
+    return normalizeBrowseFsResponse(raw, includeFiles);
   }
 
-  public async getLibraryAssets(libraryId?: string) {
-    return this.transport.requestAPI('get_library_assets', libraryId ? { libraryId } : {});
+  public async getLibraryAssets(
+    libraryId?: string
+  ): Promise<LibraryAsset[] | { success: boolean; assets: LibraryAsset[]; [key: string]: unknown }> {
+    const raw = await this.transport.requestAPI<unknown>(
+      'get_library_assets',
+      libraryId ? { libraryId } : {}
+    );
+    if (Array.isArray(raw)) return normalizeAssetList(raw);
+    if (!isRecord(raw)) return { success: true, assets: [] };
+    return { ...raw, success: raw.success !== false, assets: normalizeAssetList(raw.assets) };
   }
 
   public async getFrequentAssets() {
@@ -84,12 +206,15 @@ export class CadLibraryClient {
     return this.transport.requestAPI('get_insertion_history', {});
   }
 
-  public async logInsertion(name: string) {
-    return this.transport.requestAPI('log_insertion', { name });
+  public async logInsertion(filepath: string, blockName?: string) {
+    return this.transport.requestAPI('log_insertion', {
+      filepath,
+      ...(blockName ? { blockName } : {}),
+    });
   }
 
   public async toggleFavorite(id: string) {
-    return this.transport.requestAPI('toggle_favorite', { id });
+    return this.transport.requestAPI('toggle_favorite', { filepath: id });
   }
 
   public async createCollection(name: string) {
@@ -97,7 +222,7 @@ export class CadLibraryClient {
   }
 
   public async addToCollection(collName: string, assetId: string) {
-    return this.transport.requestAPI('add_to_collection', { collName, assetId });
+    return this.transport.requestAPI('add_to_collection', { collName, filepaths: [assetId] });
   }
 
   public async analyzeDuplicates() {
@@ -136,8 +261,17 @@ export class CadLibraryClient {
     );
   }
 
-  public async getLocalLibraryContent(path: string, recursive: boolean = true) {
-    return this.transport.requestAPI('get_local_library_content', { path, recursive });
+  public async getLocalLibraryContent(
+    path: string,
+    recursive: boolean = true
+  ): Promise<LibraryAsset[] | { success: boolean; content: LibraryAsset[]; [key: string]: unknown }> {
+    const raw = await this.transport.requestAPI<unknown>('get_local_library_content', {
+      path,
+      recursive,
+    });
+    if (Array.isArray(raw)) return normalizeAssetList(raw);
+    if (!isRecord(raw)) return { success: true, content: [] };
+    return { ...raw, success: raw.success !== false, content: normalizeAssetList(raw.content) };
   }
 
   public async openFileDefault(filepath: string) {
@@ -148,8 +282,30 @@ export class CadLibraryClient {
     return this.transport.requestAPI('insert_cad_block', { filepath });
   }
 
-  public async getAllDuplicates(rootPath: string = '', algorithm: string = 'sha256') {
-    return this.transport.requestAPI('get_all_duplicates', { rootPath, algorithm });
+  public async getAllDuplicates(
+    rootPath: string = '',
+    algorithm: string = 'sha256'
+  ): Promise<LibraryDuplicateGroup[]> {
+    const raw = await this.transport.requestAPI<unknown>('get_all_duplicates', {
+      rootPath,
+      algorithm,
+    });
+    const record = isRecord(raw) ? raw : {};
+    const groups: unknown[] = Array.isArray(raw)
+      ? raw
+      : Array.isArray(record.duplicates)
+        ? record.duplicates
+        : Array.isArray(record.groups)
+          ? record.groups
+          : [];
+    return groups.map((group, index) => {
+      const g = isRecord(group) ? group : {};
+      return {
+        hash: String(g.hash || g.name || `group-${index}`),
+        name: String(g.name || ''),
+        items: normalizeAssetList(g.items),
+      };
+    });
   }
 
   public async batchAddTags(paths: string[], tags: string[]) {
@@ -164,8 +320,25 @@ export class CadLibraryClient {
     return this.transport.requestAPI('move_to_trash', { filepaths });
   }
 
-  public async getTrashItems() {
-    return this.transport.requestAPI('get_trash_items', {});
+  public async getTrashItems(): Promise<LibraryTrashItem[]> {
+    const raw = await this.transport.requestAPI<unknown>('get_trash_items', {});
+    const record = isRecord(raw) ? raw : {};
+    const items: unknown[] = Array.isArray(raw)
+      ? raw
+      : Array.isArray(record.items)
+        ? record.items
+        : [];
+    return items.map((item) => {
+      const asset = normalizeAssetRecord(item);
+      const r = isRecord(item) ? item : {};
+      return {
+        ...asset,
+        trash_path: String(r.trash_path ?? ''),
+        deleted_at: String(r.deleted_at ?? ''),
+        size: String(r.size ?? asset.size ?? ''),
+        extension: String(r.extension ?? asset.extension ?? ''),
+      };
+    });
   }
 
   public async restoreFromTrash(trashFilenames: string[]) {

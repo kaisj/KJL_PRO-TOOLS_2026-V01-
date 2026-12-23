@@ -422,7 +422,7 @@ def api_switch_cad_instance():
 
     if target is None:
         return api_error(
-            "Session AutoCAD cible introuvable sur le bridge local. VÃ©rifiez que le plugin est chargÃ© sur cette instance.",
+            "Session AutoCAD cible introuvable sur le bridge local. Vérifiez que le plugin est chargé sur cette instance.",
             404,
         )
 
@@ -486,16 +486,16 @@ def api_launch_autocad():
     installed = discover_autocad_installations()
     target = next((item for item in installed if item["id"] == version_id), None)
     if not target:
-        return api_error("Version AutoCAD sÃ©lectionnÃ©e introuvable ou non autorisÃ©e.", 404)
+        return api_error("Version AutoCAD sélectionnée introuvable ou non autorisée.", 404)
 
     exe_path = target["exePath"]
     norm_exe = os.path.normcase(os.path.abspath(exe_path))
 
     base_name = os.path.basename(exe_path).lower()
     if base_name not in ("acad.exe", "acadlt.exe"):
-        return api_error("Chemin exÃ©cutable AutoCAD non autorisÃ©.", 403)
+        return api_error("Chemin exécutable AutoCAD non autorisé.", 403)
     if not os.path.isfile(exe_path):
-        return api_error("ExÃ©cutable AutoCAD introuvable.", 404)
+        return api_error("Exécutable AutoCAD introuvable.", 404)
 
     instances = discover_running_cad_instances(timeout=0.4)
     matched_bridge = next(
@@ -529,7 +529,7 @@ def api_launch_autocad():
         })
 
     if _focus_running_autocad_exe(norm_exe):
-        cad_logger.info("LAUNCHER", f"AutoCAD dÃ©jÃ  ouvert mis au premier plan (bridge non dÃ©tectÃ©) : {target['name']}")
+        cad_logger.info("LAUNCHER", f"AutoCAD déjà ouvert mis au premier plan (bridge non détecté) : {target['name']}")
         return jsonify({
             "success": True,
             "action": "focused",
@@ -554,6 +554,6 @@ def api_launch_autocad():
         })
     except Exception as err:
         cad_logger.error("LAUNCHER", f"Impossible de lancer {target['name']} : {err}")
-        return api_error(f"Impossible de dÃ©marrer {target['name']} : {err}", 500)
+        return api_error(f"Impossible de démarrer {target['name']} : {err}", 500)
 
 

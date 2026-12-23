@@ -1,4 +1,5 @@
 import { CADService } from '../../../../bridge';
+import { resolveConfigVariables } from '../editor/WorkflowVariables';
 import type { ICadGateway } from '../ports/ICadGateway';
 import type { ISpreadsheetExporter } from '../ports/ISpreadsheetExporter';
 import type {
@@ -107,6 +108,9 @@ export class WorkflowExecutionEngine {
       simulationContext: raw.simulationContext,
       signal: raw.signal ?? new AbortController().signal,
       eventBus: bus,
+      breakpoints: raw.breakpoints || [],
+      startFromNodeId: raw.startFromNodeId,
+      simStepDelayMs: Math.max(0, Math.min(2000, Number(raw.simStepDelayMs) || 0)),
       onNodeState: (nodeId, state) => {
         raw.onNodeState?.(nodeId, state);
         bus?.emit('node:state', { nodeId, state });
@@ -120,6 +124,7 @@ export class WorkflowExecutionEngine {
         bus?.emit('log:entry', entry);
       },
       onPauseRequest: raw.onPauseRequest ?? (async () => false),
+      onBreakpointRequest: raw.onBreakpointRequest,
       onRevertRecord: (record) => {
         raw.onRevertRecord?.(record);
         bus?.emit('revert:recorded', record);
@@ -197,9 +202,29 @@ export class WorkflowExecutionEngine {
     });
 
     const order = this.computeTopologicalOrder(workflow, outgoing, incoming);
+    const workflowVars = workflow.variables || [];
+
+    // If startFromNodeId is specified, restrict execution to that node and its downstream subgraph
+    let allowedSet: Set<string> | null = null;
+    if (callbacks.startFromNodeId && nodeMap.has(callbacks.startFromNodeId)) {
+      allowedSet = new Set<string>([callbacks.startFromNodeId]);
+      const queue = [callbacks.startFromNodeId];
+      while (queue.length > 0) {
+        const curr = queue.shift()!;
+        for (const e of outgoing.get(curr) || []) {
+          if (!allowedSet.has(e.target)) {
+            allowedSet.add(e.target);
+            queue.push(e.target);
+          }
+        }
+      }
+    }
+
     const outputs = new Map<string, WorkflowPayload>();
     const edgeState = new Map<string, 'success' | 'skipped' | 'error'>();
     const loopHandledNodes = new Set<string>();
+    const breakpointSet = new Set<string>(callbacks.breakpoints);
+    let stepMode = false;
     let hasFatalError = false;
     let aborted = false;
     let logSeq = 0;
@@ -207,6 +232,15 @@ export class WorkflowExecutionEngine {
 
     for (const nodeId of order) {
       if (loopHandledNodes.has(nodeId)) continue;
+
+      if (allowedSet && !allowedSet.has(nodeId)) {
+        callbacks.onNodeState(nodeId, {
+          nodeId,
+          status: 'skipped',
+          message: 'Ignoré (hors sous-graphe ciblé)',
+        });
+        continue;
+      }
 
       if (callbacks.signal.aborted || hasFatalError) {
         aborted = callbacks.signal.aborted;
@@ -218,12 +252,14 @@ export class WorkflowExecutionEngine {
         continue;
       }
 
-      const node = nodeMap.get(nodeId)!;
+      const rawNode = nodeMap.get(nodeId)!;
       const inEdges = incoming.get(nodeId) || [];
+      const activeSourceEdges = inEdges.filter((e) =>
+        allowedSet && !allowedSet.has(e.source) ? false : edgeState.get(e.id) === 'success'
+      );
 
-      if (inEdges.length > 0) {
-        const activeInEdges = inEdges.filter((e) => edgeState.get(e.id) === 'success');
-        if (activeInEdges.length === 0) {
+      if (inEdges.length > 0 && nodeId !== callbacks.startFromNodeId) {
+        if (activeSourceEdges.length === 0) {
           callbacks.onNodeState(nodeId, {
             nodeId,
             status: 'skipped',
@@ -236,6 +272,8 @@ export class WorkflowExecutionEngine {
           continue;
         }
       }
+
+      const node = rawNode;
 
       if (node.disabled) {
         const passthrough = PayloadUtils.merge(
@@ -259,10 +297,39 @@ export class WorkflowExecutionEngine {
       }
 
       const inputPayload = PayloadUtils.merge(
-        inEdges
-          .filter((e) => edgeState.get(e.id) === 'success')
-          .map((e) => outputs.get(e.source) || PayloadUtils.empty())
+        activeSourceEdges.map((e) => outputs.get(e.source) || PayloadUtils.empty())
       );
+
+      // Pause on breakpoint or step-by-step mode before executing the node
+      const shouldDebugPause =
+        Boolean(callbacks.onBreakpointRequest) &&
+        (stepMode || breakpointSet.has(nodeId));
+      if (shouldDebugPause && callbacks.onBreakpointRequest) {
+        const reason = stepMode && !breakpointSet.has(nodeId) ? 'step' : 'breakpoint';
+        callbacks.onNodeState(nodeId, {
+          nodeId,
+          status: 'waiting_confirm',
+          message: reason === 'breakpoint' ? 'Pause sur point d’arrêt' : 'Pause pas à pas',
+        });
+        const action = await callbacks.onBreakpointRequest(node, inputPayload, reason);
+        if (action === 'stop' || callbacks.signal.aborted) {
+          aborted = true;
+          callbacks.onNodeState(nodeId, {
+            nodeId,
+            status: 'skipped',
+            message: 'Arrêté au point d’arrêt',
+          });
+          continue;
+        }
+        stepMode = action === 'step';
+      }
+
+      // Resolve ${var} / {{var}} references cleanly without mutating saved workflow config
+      const resolvedVars = resolveConfigVariables(node.config || {}, workflowVars);
+      const effectiveNode: WorkflowNode =
+        resolvedVars.config !== node.config
+          ? { ...node, config: resolvedVars.config }
+          : node;
 
       const startedAt = performance.now();
       callbacks.onNodeState(nodeId, {
@@ -271,15 +338,29 @@ export class WorkflowExecutionEngine {
         startedAt,
       });
 
-      for (const e of inEdges) {
-        if (edgeState.get(e.id) === 'success') {
-          callbacks.onEdgeState(e.id, 'active');
+      for (const e of activeSourceEdges) {
+        callbacks.onEdgeState(e.id, 'active');
+      }
+
+      if (callbacks.dryRun && callbacks.simStepDelayMs > 0) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, callbacks.simStepDelayMs);
+          const onAbort = () => {
+            clearTimeout(timer);
+            resolve();
+          };
+          callbacks.signal.addEventListener('abort', onAbort, { once: true });
+        });
+        if (callbacks.signal.aborted) {
+          aborted = true;
+          callbacks.onNodeState(nodeId, { nodeId, status: 'skipped', message: 'Arrêté' });
+          continue;
         }
       }
 
       if (node.type === 'logic_foreach') {
         const loopResult = await this.loopOrchestrator.execute({
-          node,
+          node: effectiveNode,
           nodeId,
           inputPayload,
           startedAt,
@@ -300,14 +381,12 @@ export class WorkflowExecutionEngine {
       }
 
       try {
-        const res = await this.executeSingleNode(node, inputPayload, callbacks);
+        const res = await this.executeSingleNode(effectiveNode, inputPayload, callbacks);
         const durationMs = Math.round(performance.now() - startedAt);
         outputs.set(nodeId, res.output);
 
-        for (const e of inEdges) {
-          if (edgeState.get(e.id) === 'success') {
-            callbacks.onEdgeState(e.id, 'success');
-          }
+        for (const e of activeSourceEdges) {
+          callbacks.onEdgeState(e.id, 'success');
         }
 
         callbacks.onNodeState(nodeId, {
@@ -319,6 +398,7 @@ export class WorkflowExecutionEngine {
           message: res.message,
           output: res.output,
           branchTaken: res.branchTaken,
+          ...(res.nativeSteps ? { nativeSteps: res.nativeSteps } : {}),
         });
 
         callbacks.onLog({

@@ -4,7 +4,13 @@ import type { CADInstanceInfo, InstalledAutoCADVersion } from '../types';
 export class CadWorkspaceClient {
   constructor(private readonly transport: HttpTransportClient) {}
 
-  public async getDrawingStats() {
+  public async getDrawingStats(): Promise<{
+    error?: string;
+    drawing?: string;
+    entities?: number;
+    blocks?: number;
+    xrefs?: Array<{ name: string; path: string }>;
+  }> {
     return this.transport.requestAPI('get_drawing_stats', {});
   }
 
@@ -65,7 +71,9 @@ export class CadWorkspaceClient {
     return this.transport.requestAPI('fetch_mleader_styles', {});
   }
 
-  public async startCoordinateLabeling(config: Record<string, unknown>) {
+  public async startCoordinateLabeling(
+    config: Record<string, unknown>
+  ): Promise<{ success?: boolean; handles?: string[]; error?: string }> {
     return this.transport.requestAPI('start_coordinate_labeling', { config });
   }
 
@@ -126,5 +134,34 @@ export class CadWorkspaceClient {
 
   public async chooseWorkspaceSaveAs(defaultName: string, initialDir?: string) {
     return this.transport.requestAPI('workspace_choose_save_as', { defaultName, initialDir }, 300000);
+  }
+
+  public async createWorkflowBackup(payload: {
+    documentPath?: string;
+    workflowName?: string;
+  }): Promise<{
+    success: boolean;
+    backup?: {
+      id: string;
+      originalPath: string;
+      originalName: string;
+      backupFile?: string;
+      workflowName?: string;
+      createdAt: string;
+      sizeBytes?: number;
+    };
+    error?: string;
+  }> {
+    return this.transport.requestAPI('workflow_backup_create', payload, 60000);
+  }
+
+  public async restoreWorkflowBackup(backupId: string): Promise<{
+    success: boolean;
+    backupId?: string;
+    restoredPath?: string;
+    restoredAt?: string;
+    error?: string;
+  }> {
+    return this.transport.requestAPI('workflow_backup_restore', { backupId }, 60000);
   }
 }

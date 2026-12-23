@@ -93,8 +93,8 @@ export class CadBridgeService extends HttpTransportClient implements ICadGateway
     this.library.getCollections();
   public getInsertionHistory: CadLibraryClient['getInsertionHistory'] = () =>
     this.library.getInsertionHistory();
-  public logInsertion: CadLibraryClient['logInsertion'] = (name) =>
-    this.library.logInsertion(name);
+  public logInsertion: CadLibraryClient['logInsertion'] = (filepath, blockName) =>
+    this.library.logInsertion(filepath, blockName);
   public toggleFavorite: CadLibraryClient['toggleFavorite'] = (id) =>
     this.library.toggleFavorite(id);
   public createCollection: CadLibraryClient['createCollection'] = (name) =>
@@ -393,6 +393,10 @@ export class CadBridgeService extends HttpTransportClient implements ICadGateway
     defaultName,
     initialDir
   ) => this.workspace.chooseWorkspaceSaveAs(defaultName, initialDir);
+  public createWorkflowBackup: CadWorkspaceClient['createWorkflowBackup'] = (payload) =>
+    this.workspace.createWorkflowBackup(payload);
+  public restoreWorkflowBackup: CadWorkspaceClient['restoreWorkflowBackup'] = (backupId) =>
+    this.workspace.restoreWorkflowBackup(backupId);
 }
 
 export const CADService = new CadBridgeService();

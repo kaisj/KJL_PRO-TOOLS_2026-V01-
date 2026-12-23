@@ -166,11 +166,11 @@ class WorkspaceManager {
     if (Array.isArray(layers) && layers.length > 0) out.layers = layers;
     const defs = readCachedJSON<Record<string, unknown>[]>(`kjl_opt_block_defs_${suffix}`);
     if (Array.isArray(defs) && defs.length > 0) out.blockDefinitions = defs;
-    const ins = readCachedJSON<Record<string, any>>(`kjl_opt_block_insertions_${suffix}`);
+    const ins = readCachedJSON<Record<string, unknown>>(`kjl_opt_block_insertions_${suffix}`);
     if (ins && typeof ins === 'object') out.blockInsertionPoints = ins;
-    const poly = readCachedJSON<any>(`kjl_opt_polyline_${suffix}`);
+    const poly = readCachedJSON<WorkspaceSections['polyline']>(`kjl_opt_polyline_${suffix}`);
     if (poly && typeof poly === 'object') out.polyline = poly;
-    const settings = readCachedJSON<any>(`kjl_opt_polyline_settings_${suffix}`);
+    const settings = readCachedJSON<unknown>(`kjl_opt_polyline_settings_${suffix}`);
     if (settings && typeof settings === 'object') out.polylineSettings = settings;
     const takeoff = readCachedJSON<Record<string, unknown>[]>(`kjl_opt_polyline_takeoff_${suffix}`);
     if (Array.isArray(takeoff) && takeoff.length > 0) out.polylineTakeoff = takeoff;
@@ -292,13 +292,20 @@ class WorkspaceManager {
     if (this.state.cadFileName || this.state.isManualOffline) return false;
     await this.refreshRecentList();
 
-    let lastRef: { id?: string; workspaceId?: string; cadFileName?: string; cadFilePath?: string; filePath?: string } | null = null;
+    type LastWorkspaceRef = {
+      id?: string;
+      workspaceId?: string;
+      cadFileName?: string;
+      cadFilePath?: string;
+      filePath?: string;
+    };
+    let lastRef: LastWorkspaceRef | null = null;
     try {
       const raw = localStorage.getItem(LAST_WORKSPACE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') {
-          lastRef = parsed as typeof lastRef;
+          lastRef = parsed as LastWorkspaceRef;
         }
       }
     } catch {

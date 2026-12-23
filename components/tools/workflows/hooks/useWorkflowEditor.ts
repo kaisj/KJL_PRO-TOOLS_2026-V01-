@@ -10,9 +10,22 @@ import type {
   WorkflowEdge,
   WorkflowNode,
   WorkflowNodeType,
+  WorkflowVariable,
 } from '../workflowTypes';
 
 export type WorkflowAlignMode = 'left' | 'top' | 'center_y' | 'distribute_x';
+
+export interface DuplicateNodesResult {
+  clones: Array<{ id: string; x: number; y: number; sourceId: string }>;
+}
+
+function makeCloneStamp(): string {
+  return `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+}
+
+function cloneNodeData<T extends WorkflowNode>(node: T): T {
+  return { ...node, config: JSON.parse(JSON.stringify(node.config || {})) };
+}
 
 export interface UseWorkflowEditorOptions {
   initialWorkflow: WorkflowDefinition;
@@ -160,29 +173,94 @@ export function useWorkflowEditor({
     return true;
   }, [reconcileSelectionWithGraph]);
 
+  const cloneClipboardRef = useRef<{ nodes: WorkflowNode[]; edges: WorkflowEdge[] } | null>(
+    null
+  );
+  const pasteCountRef = useRef(0);
+
+  const copySelectedNodes = useCallback((): number => {
+    const idSet = new Set(selectedNodeIdsRef.current);
+    const curr = workflowRef.current;
+    const nodes = curr.nodes.filter((n) => idSet.has(n.id)).map(cloneNodeData);
+    if (nodes.length === 0) return 0;
+    const edges = curr.edges
+      .filter((e) => idSet.has(e.source) && idSet.has(e.target))
+      .map((e) => ({ ...e }));
+    cloneClipboardRef.current = { nodes, edges };
+    pasteCountRef.current = 0;
+    return nodes.length;
+  }, []);
+
+  const pasteNodes = useCallback((): void => {
+    const clip = cloneClipboardRef.current;
+    if (!clip || clip.nodes.length === 0) return;
+    pasteCountRef.current += 1;
+    const offset = 40 * pasteCountRef.current;
+    const pastedIds: string[] = [];
+    commitChange(clip.nodes.length > 1 ? `Coller ${clip.nodes.length} nœuds` : 'Coller le nœud', (curr) => {
+      const stamp = makeCloneStamp();
+      const idMap = new Map<string, string>();
+      const clones: WorkflowNode[] = clip.nodes.map((n, idx) => {
+        const nextId = `node_${stamp}_${idx}`;
+        idMap.set(n.id, nextId);
+        pastedIds.push(nextId);
+        return {
+          ...cloneNodeData(n),
+          id: nextId,
+          x: Math.max(20, n.x + offset),
+          y: Math.max(20, n.y + offset),
+        };
+      });
+      const clonedEdges: WorkflowEdge[] = clip.edges
+        .filter((e) => idMap.has(e.source) && idMap.has(e.target))
+        .map((e, idx) => ({
+          ...e,
+          id: `edge_${stamp}_${idx}`,
+          source: idMap.get(e.source)!,
+          target: idMap.get(e.target)!,
+        }));
+      return {
+        ...curr,
+        nodes: [...curr.nodes, ...clones],
+        edges: [...curr.edges, ...clonedEdges],
+        updatedAt: new Date().toISOString(),
+      };
+    });
+    if (pastedIds.length > 0) {
+      setSelectedNodeIds(pastedIds);
+      setSelectedEdgeId(null);
+    }
+  }, [commitChange, setSelectedNodeIds]);
+
   const duplicateNodes = useCallback(
-    (nodeIds: string[]) => {
+    (
+      nodeIds: string[],
+      options?: { dx?: number; dy?: number; select?: boolean }
+    ): DuplicateNodesResult => {
       const idSet = new Set(nodeIds);
-      if (idSet.size === 0) return;
-      const newIds: string[] = [];
+      const result: DuplicateNodesResult = { clones: [] };
+      if (idSet.size === 0) return result;
+      const dx = options?.dx ?? 40;
+      const dy = options?.dy ?? 40;
+      const shouldSelect = options?.select !== false;
       commitChange(
         idSet.size > 1 ? `Dupliquer ${idSet.size} nœuds` : 'Dupliquer le nœud',
         (curr) => {
           const sources = curr.nodes.filter((n) => idSet.has(n.id));
           if (sources.length === 0) return curr;
-          const stamp = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+          const stamp = makeCloneStamp();
           const idMap = new Map<string, string>();
           const clones: WorkflowNode[] = sources.map((n, idx) => {
             const nextId = `node_${stamp}_${idx}`;
             idMap.set(n.id, nextId);
-            newIds.push(nextId);
-            return {
-              ...n,
+            const clone = {
+              ...cloneNodeData(n),
               id: nextId,
-              x: n.x + 40,
-              y: n.y + 40,
-              config: JSON.parse(JSON.stringify(n.config || {})),
+              x: Math.max(20, n.x + dx),
+              y: Math.max(20, n.y + dy),
             };
+            result.clones.push({ id: nextId, x: clone.x, y: clone.y, sourceId: n.id });
+            return clone;
           });
           const clonedEdges: WorkflowEdge[] = curr.edges
             .filter((e) => idMap.has(e.source) && idMap.has(e.target))
@@ -200,10 +278,11 @@ export function useWorkflowEditor({
           };
         }
       );
-      if (newIds.length > 0) {
-        setSelectedNodeIds(newIds);
+      if (shouldSelect && result.clones.length > 0) {
+        setSelectedNodeIds(result.clones.map((c) => c.id));
         setSelectedEdgeId(null);
       }
+      return result;
     },
     [commitChange, setSelectedNodeIds]
   );
@@ -239,17 +318,36 @@ export function useWorkflowEditor({
           e.preventDefault();
           duplicateNodes(ids);
         }
+      } else if (key === 'c' && !e.shiftKey && !e.altKey) {
+        if (copySelectedNodes() > 0) {
+          e.preventDefault();
+        }
+      } else if (key === 'v' && !e.shiftKey && !e.altKey) {
+        if (cloneClipboardRef.current && cloneClipboardRef.current.nodes.length > 0) {
+          e.preventDefault();
+          pasteNodes();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isActive, undo, redo, selectAllNodes, duplicateNodes]);
+  }, [isActive, undo, redo, selectAllNodes, duplicateNodes, copySelectedNodes, pasteNodes]);
 
   const addPaletteNode = useCallback(
-    (type: WorkflowNodeType) => {
+    (
+      type: WorkflowNodeType,
+      options?: { configPatch?: Record<string, unknown>; label?: string }
+    ) => {
       const prev = workflowRef.current;
       const offset = (prev.nodes.length % 5) * 40;
-      const newNode = createWorkflowNode(type, 160 + offset, 140 + offset);
+      const baseNode = createWorkflowNode(type, 160 + offset, 140 + offset);
+      const newNode: WorkflowNode = {
+        ...baseNode,
+        ...(options?.label ? { label: options.label } : {}),
+        config: options?.configPatch
+          ? { ...(baseNode.config || {}), ...options.configPatch }
+          : baseNode.config,
+      };
       commitChange(`Ajouter « ${newNode.label} »`, (curr) => ({
         ...curr,
         nodes: [...curr.nodes, newNode],
@@ -258,7 +356,7 @@ export function useWorkflowEditor({
       setSelectedNodeId(newNode.id);
       setSelectedEdgeId(null);
     },
-    [commitChange]
+    [commitChange, setSelectedNodeId]
   );
 
   const quickAddAfterNode = useCallback(
@@ -481,7 +579,7 @@ export function useWorkflowEditor({
   );
 
   const updateConfig = useCallback(
-    (nodeId: string, configPatch: Record<string, any>) => {
+    (nodeId: string, configPatch: Record<string, unknown>) => {
       commitChange(
         'Configurer le nœud',
         (curr) => ({
@@ -524,6 +622,17 @@ export function useWorkflowEditor({
   const togglePinCurrentIfMatch = useCallback((id: string) => {
     setWorkflow((curr) => (curr.id === id ? { ...curr, isPinned: !curr.isPinned } : curr));
   }, []);
+
+  const updateVariables = useCallback(
+    (nextVariables: WorkflowVariable[]) => {
+      commitChange('Modifier les variables globales', (curr) => ({
+        ...curr,
+        variables: nextVariables,
+        updatedAt: new Date().toISOString(),
+      }));
+    },
+    [commitChange]
+  );
 
   const quickChainFromInspector = useCallback(
     (sourceNodeId: string, nextType: WorkflowNodeType) => {
@@ -569,6 +678,8 @@ export function useWorkflowEditor({
     deleteNode,
     deleteNodes,
     duplicateNodes,
+    copySelectedNodes,
+    pasteNodes,
     toggleDisableNode,
     toggleDisableNodes,
     alignNodes,
@@ -578,6 +689,7 @@ export function useWorkflowEditor({
     autoLayout,
     toggleRoutingMode,
     togglePinCurrentIfMatch,
+    updateVariables,
     quickChainFromInspector,
   };
 }

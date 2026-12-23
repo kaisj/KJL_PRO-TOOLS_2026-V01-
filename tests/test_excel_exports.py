@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import csv
-import importlib
 import io
 import json
 import os
@@ -232,6 +231,25 @@ def _install_shims_if_needed() -> list[str]:
     return added
 
 
+class _FakeRequest:
+    """Minimal request stand-in for direct route-handler calls outside a Flask context."""
+
+    def __init__(self, payload: dict):
+        self.json = payload
+        self.is_json = True
+        self.args: dict = {}
+        self.files: dict = {}
+        self.form: dict = {}
+        self.method = 'POST'
+
+    def get_json(self, silent: bool = False, force: bool = False):
+        return self.json
+
+
+def make_fake_request(payload: dict) -> _FakeRequest:
+    return _FakeRequest(payload)
+
+
 def _read_xlsx_sheets(raw_or_path) -> dict[str, list[list[object]]]:
     if isinstance(raw_or_path, (str, os.PathLike)):
         with open(raw_or_path, 'rb') as f:
@@ -257,9 +275,11 @@ class TestExcelExports(unittest.TestCase):
         cls._added_shims = _install_shims_if_needed()
         # Import routes cleanly after ensuring flask is importable
         import backend.routes.cad as cad_routes
-        cls.cad_routes = importlib.reload(cad_routes)
+        cls.cad_routes = cad_routes
         import flask
         cls.flask = flask
+        has_real_flask = hasattr(flask, 'Flask') and hasattr(flask.Flask, 'test_request_context')
+        cls._test_app = flask.Flask(__name__) if has_real_flask else None
 
     @classmethod
     def tearDownClass(cls):
@@ -273,14 +293,21 @@ class TestExcelExports(unittest.TestCase):
         shutil.rmtree(self.temp_dir, ignore_errors=True)
 
     def _call_route(self, handler, payload: dict):
-        self.flask.request.json = payload
-        self.flask.request.is_json = True
-        resp = handler()
-        if isinstance(resp, tuple):
-            r, status = resp
-            r.status_code = status
-            return r
-        return resp
+        def _normalize(resp):
+            if isinstance(resp, tuple):
+                r, status = resp
+                r.status_code = status
+                resp = r
+            if getattr(resp, 'direct_passthrough', False):
+                resp.direct_passthrough = False
+                resp.get_data()
+            return resp
+
+        if self._test_app is not None:
+            with self._test_app.test_request_context(json=payload):
+                return _normalize(handler())
+        with patch.object(self.cad_routes, 'request', make_fake_request(payload)):
+            return _normalize(handler())
 
     def test_export_to_excel_points_csv_and_xlsx(self):
         point_rows = [

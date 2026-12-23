@@ -6,6 +6,7 @@ import type { WorkflowDefinition } from '../workflowTypes';
 import { defaultTextNormalizer, TextNormalizer } from './TextNormalizer';
 import type {
   DistilledWorkflowStep,
+  PromptIntentKind,
   PromptMappingRule,
   PromptRuleSource,
 } from './promptMappingTypes';
@@ -224,11 +225,13 @@ export class PromptMappingRepository {
     rawJson: string,
     existing: PromptMappingRule[]
   ): { mappings: PromptMappingRule[]; added: number; skipped: number } {
-    const parsed = JSON.parse(rawJson);
-    const incomingRaw: any[] = Array.isArray(parsed)
+    const parsed: unknown = JSON.parse(rawJson);
+    const parsedRecord =
+      parsed && typeof parsed === 'object' ? (parsed as { rules?: unknown }) : undefined;
+    const incomingRaw: unknown[] = Array.isArray(parsed)
       ? parsed
-      : Array.isArray(parsed?.rules)
-        ? parsed.rules
+      : Array.isArray(parsedRecord?.rules)
+        ? (parsedRecord!.rules as unknown[])
         : [];
     if (!Array.isArray(incomingRaw)) {
       throw new Error('Format de règles Mapping invalide.');
@@ -240,12 +243,17 @@ export class PromptMappingRepository {
     const toAdd: PromptMappingRule[] = [];
     let skipped = 0;
 
-    for (const raw of incomingRaw) {
-      if (!raw || typeof raw !== 'object' || !String(raw.keywords || '').trim()) {
+    for (const rawItem of incomingRaw) {
+      if (!rawItem || typeof rawItem !== 'object') {
         skipped++;
         continue;
       }
-      const scope =
+      const raw = rawItem as Record<string, unknown>;
+      if (!String(raw.keywords || '').trim()) {
+        skipped++;
+        continue;
+      }
+      const scope: PromptMappingRule['scope'] =
         raw.scope === 'workflow' || (Array.isArray(raw.steps) && raw.steps.length > 0)
           ? 'workflow'
           : 'segment';
@@ -259,20 +267,27 @@ export class PromptMappingRepository {
       toAdd.push({
         id: `imp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         keywords: kw,
+        ...(raw.description ? { description: String(raw.description) } : {}),
         normalizedPrompt: raw.normalizedPrompt
           ? this.normalizeRuleText(String(raw.normalizedPrompt))
           : undefined,
-        intent: raw.intent || (scope === 'workflow' ? 'macro_pipeline' : 'filter'),
-        nodeType: raw.nodeType || 'logic_filter',
+        intent: (typeof raw.intent === 'string'
+          ? raw.intent
+          : scope === 'workflow'
+            ? 'macro_pipeline'
+            : 'filter') as PromptIntentKind,
+        nodeType: String(raw.nodeType || 'logic_filter'),
         configJson: typeof raw.configJson === 'string' ? raw.configJson : '',
         enabled: raw.enabled !== false,
         scope,
-        source: raw.source || 'manual',
-        steps: Array.isArray(raw.steps) ? raw.steps : undefined,
+        source: (typeof raw.source === 'string' ? raw.source : 'manual') as PromptRuleSource,
+        steps: Array.isArray(raw.steps)
+          ? (raw.steps as PromptMappingRule['steps'])
+          : undefined,
         confidence: typeof raw.confidence === 'number' ? raw.confidence : undefined,
         usageCount: typeof raw.usageCount === 'number' ? raw.usageCount : 0,
         successCount: typeof raw.successCount === 'number' ? raw.successCount : 0,
-        createdAt: raw.createdAt || new Date().toISOString(),
+        createdAt: String(raw.createdAt || new Date().toISOString()),
       });
     }
 
@@ -281,6 +296,41 @@ export class PromptMappingRepository {
       added: toAdd.length,
       skipped,
     };
+  }
+
+  public upsertTrainingRules(
+    existing: PromptMappingRule[],
+    incoming: PromptMappingRule[]
+  ): { mappings: PromptMappingRule[]; added: number; updated: number } {
+    const next = [...existing];
+    let added = 0;
+    let updated = 0;
+
+    for (const rule of incoming) {
+      const incomingNorm = this.normalizeRuleText(rule.normalizedPrompt || rule.keywords);
+      const matchIdx = next.findIndex(
+        (r) =>
+          r.id === rule.id ||
+          (r.scope === rule.scope &&
+            this.normalizeRuleText(r.normalizedPrompt || r.keywords) === incomingNorm)
+      );
+      if (matchIdx >= 0) {
+        const prev = next[matchIdx];
+        next[matchIdx] = {
+          ...prev,
+          ...rule,
+          id: prev.id,
+          usageCount: prev.usageCount || 0,
+          successCount: prev.successCount || 0,
+        };
+        updated++;
+      } else {
+        next.unshift(rule);
+        added++;
+      }
+    }
+
+    return { mappings: next, added, updated };
   }
 }
 

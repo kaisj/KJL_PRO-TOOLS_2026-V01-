@@ -1,7 +1,7 @@
 """Health check and watchdog status endpoints."""
 from __future__ import annotations
 
-from flask import jsonify
+from flask import current_app, jsonify
 
 from backend.routes import health_bp
 from backend.state import STATE_LOCK, WATCHDOG_STATE
@@ -43,3 +43,13 @@ def api_watchdog():
         "watchdog": watchdog,  # backward compat
     }
     return jsonify(payload)
+
+
+@health_bp.route("/api/client_token", methods=["GET"])
+def api_client_token():
+    response = jsonify({
+        "success": True,
+        "token": current_app.config.get("KJL_API_TOKEN", ""),
+    })
+    response.headers["Cache-Control"] = "no-store"
+    return response

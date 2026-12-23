@@ -1,3 +1,4 @@
+import { getErrorMessage } from '../../utils/errors';
 
 import React, { useState, useMemo, useEffect } from 'react';
 import { 
@@ -79,9 +80,9 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       const results = await CADService.runBlockCountSelection();
       setData(results);
       addToast(`Indexation par sélection terminée : ${results.length} définitions de blocs scannées.`, "success");
-    } catch (e: any) {
+    } catch (e) {
       console.warn(e);
-      addToast(e?.message || "Échec du scan par sélection.", "error");
+      addToast(getErrorMessage(e, "Échec du scan par sélection."), "error");
     } finally {
       setLoading(false);
     }
@@ -159,9 +160,9 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       } else {
         addToast(res?.error || "Erreur lors de la création de la table sous AutoCAD.", "error");
       }
-    } catch (e: any) {
+    } catch (e) {
       console.warn(e);
-      addToast(`Erreur lors de la création de la table : ${e?.message || String(e)}`, "error");
+      addToast(`Erreur lors de la création de la table : ${getErrorMessage(e)}`, "error");
     } finally {
       setLoading(false);
     }
@@ -176,9 +177,9 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       } else {
         addToast(`Erreur lors de l'export Excel : ${res?.error || 'réponse inattendue du serveur'}`, "error");
       }
-    } catch (e: any) {
+    } catch (e) {
       console.warn(e);
-      addToast(`Erreur lors de l'export Excel : ${e?.message || String(e)}`, "error");
+      addToast(`Erreur lors de l'export Excel : ${getErrorMessage(e)}`, "error");
     } finally {
       setIsExporting(false);
     }
@@ -202,9 +203,9 @@ const BlockCounterTool: React.FC<{ onClose: () => void }> = ({ onClose }) => {
       document.body.removeChild(link);
       URL.revokeObjectURL(link.href);
       addToast(`Export TXT généré (${filteredData.length} lignes).`, "success");
-    } catch (e: any) {
+    } catch (e) {
       console.warn(e);
-      addToast(`Erreur lors de l'export TXT : ${e?.message || String(e)}`, "error");
+      addToast(`Erreur lors de l'export TXT : ${getErrorMessage(e)}`, "error");
     }
   };
 

@@ -41,7 +41,14 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import { aciHex } from '../../../utils/blockHighlightColors';
-import type { WorkflowAlignMode } from './hooks/useWorkflowEditor';
+import type {
+  DuplicateNodesResult,
+  WorkflowAlignMode,
+} from './hooks/useWorkflowEditor';
+import {
+  WorkflowContextMenu,
+  type CanvasContextMenuState,
+} from './ui/WorkflowContextMenu';
 import { WorkflowSelectionBar } from './ui/WorkflowSelectionBar';
 import { WorkflowThemePopover } from './ui/WorkflowThemePopover';
 import {
@@ -59,6 +66,7 @@ import {
 import { NODE_FLOW_CONTRACTS } from './workflowHelpData';
 import {
   NodeExecutionState,
+  NodeRunStatus,
   WorkflowEdge,
   WorkflowNode,
   WorkflowNodeCategory,
@@ -67,6 +75,10 @@ import {
 
 export const NODE_WIDTH = 272;
 export const NODE_HEIGHT = 104;
+
+const MIN_CANVAS_ZOOM = 0.38;
+const MAX_CANVAS_ZOOM = 2.5;
+const MINIMAP_FOCUS_ZOOM = 2;
 
 interface ViewportState {
   x: number;
@@ -99,7 +111,10 @@ interface WorkflowGraphCanvasProps {
   onDeleteEdge: (edgeId: string) => void;
   onDeleteNode: (nodeId: string) => void;
   onDeleteNodes?: (nodeIds: string[]) => void;
-  onDuplicateNodes?: (nodeIds: string[]) => void;
+  onDuplicateNodes?: (
+    nodeIds: string[],
+    options?: { dx?: number; dy?: number; select?: boolean }
+  ) => DuplicateNodesResult | void;
   onToggleDisableNode: (nodeId: string) => void;
   onToggleDisableNodes?: (nodeIds: string[]) => void;
   onAlignNodes?: (nodeIds: string[], mode: WorkflowAlignMode) => void;
@@ -110,11 +125,18 @@ interface WorkflowGraphCanvasProps {
   ) => void;
   onAutoLayout: () => void;
   onToggleRoutingMode: () => void;
+  breakpoints?: readonly string[];
+  onToggleBreakpoint?: (nodeId: string) => void;
+  onRunFromNode?: (nodeId: string) => void;
+  onOpenCommandPalette?: () => void;
+  onAddNode?: (type: WorkflowNodeType) => void;
 }
 
 function getNodeIcon(type: WorkflowNodeType, size = 15) {
   switch (type) {
     case 'source_query_entities':
+      return <Search size={size} />;
+    case 'source_search_cad':
       return <Search size={size} />;
     case 'source_select_cad':
       return <MousePointerClick size={size} />;
@@ -174,47 +196,60 @@ function getNodeIcon(type: WorkflowNodeType, size = 15) {
 }
 
 function categoryAccent(cat: WorkflowNodeCategory): {
-  topBar: string;
   iconBg: string;
   iconText: string;
   label: string;
   minimap: string;
+  rgb: string;
 } {
   switch (cat) {
     case 'source':
       return {
-        topBar: 'bg-emerald-500',
         iconBg: 'bg-emerald-500/10',
         iconText: 'text-emerald-600 dark:text-emerald-400',
         label: 'Source',
         minimap: '#10b981',
+        rgb: '16, 185, 129',
       };
     case 'action':
       return {
-        topBar: 'bg-sky-500',
         iconBg: 'bg-sky-500/10',
         iconText: 'text-sky-600 dark:text-sky-400',
         label: 'Action CAD',
         minimap: '#0ea5e9',
+        rgb: '14, 165, 233',
       };
     case 'logic':
       return {
-        topBar: 'bg-amber-500',
         iconBg: 'bg-amber-500/10',
         iconText: 'text-amber-600 dark:text-amber-400',
         label: 'Logique',
         minimap: '#f59e0b',
+        rgb: '245, 158, 11',
       };
     case 'output':
       return {
-        topBar: 'bg-violet-500',
         iconBg: 'bg-violet-500/10',
         iconText: 'text-violet-600 dark:text-violet-400',
         label: 'Sortie',
         minimap: '#8b5cf6',
+        rgb: '139, 92, 246',
       };
   }
 }
+
+const NODE_STATUS_META: Record<
+  NodeRunStatus,
+  { label: string; tone: 'idle' | 'queued' | 'running' | 'waiting' | 'success' | 'error' | 'skipped' }
+> = {
+  idle: { label: 'Prêt', tone: 'idle' },
+  queued: { label: 'En file', tone: 'queued' },
+  running: { label: 'Exéc.', tone: 'running' },
+  waiting_confirm: { label: 'Attente', tone: 'waiting' },
+  success: { label: 'OK', tone: 'success' },
+  skipped: { label: 'Ignoré', tone: 'skipped' },
+  error: { label: 'Échec', tone: 'error' },
+};
 
 function summarizeNodeConfig(node: WorkflowNode): { text: string; swatch?: string } {
   const c = node.config || {};
@@ -223,10 +258,48 @@ function summarizeNodeConfig(node: WorkflowNode): { text: string; swatch?: strin
       return {
         text: `Calque: ${c.layer || 'Tous'} · Type: ${c.entityType || 'ALL'}`,
       };
+    case 'source_search_cad': {
+      const targetLabels: Record<string, string> = {
+        all: 'Tout',
+        block: 'Blocs',
+        text: 'Textes',
+        dimension: 'Cotations',
+        mleader: 'Repères',
+        hatch: 'Hachures',
+        layer: 'Calque',
+        polyline: 'Polylignes',
+        line: 'Lignes',
+        circle: 'Cercles',
+        arc: 'Arcs',
+        handle: 'Handle',
+        entity: 'Entités',
+      };
+      const t = targetLabels[String(c.searchTarget || 'block')] || 'Blocs';
+      const q = String(c.query || '').trim();
+      const mode = c.matchMode === 'exact' ? '=' : c.matchMode === 'wildcard' ? '≈*' : 'contient';
+      const extras = [
+        c.layer ? `Calque:${c.layer}` : '',
+        c.highlightInCad ? 'Surbrillance' : '',
+        c.zoomFirst ? 'Zoom' : '',
+      ].filter(Boolean);
+      return {
+        text: q
+          ? `${t} ${mode} « ${q} »${extras.length ? ` · ${extras.join(' · ')}` : ''}`
+          : `${t} (tous)${extras.length ? ` · ${extras.join(' · ')}` : ''}`,
+      };
+    }
     case 'source_select_cad':
       return { text: 'Sélection manuelle dans AutoCAD' };
-    case 'source_scan_blocks':
-      return { text: c.includeXrefs ? 'Blocs + XRefs du DWG' : 'Blocs hôte du DWG' };
+    case 'source_scan_blocks': {
+      const scopeLabel = c.scope === 'selection' ? 'Sélection AutoCAD' : 'DWG';
+      const modeLabel =
+        c.blockFilterMode === 'single'
+          ? `Bloc ${c.blockFilterText || '?'}`
+          : c.blockFilterMode === 'list'
+            ? 'Liste de blocs'
+            : 'Tous blocs';
+      return { text: `${scopeLabel} · ${modeLabel}${c.includeXrefs && c.scope !== 'selection' ? ' + XRefs' : ''}` };
+    }
     case 'source_fetch_layers':
       return {
         text: c.includeTakeoff ? `Calques + Métré (×${c.unitScale ?? 1})` : 'Liste des calques',
@@ -334,13 +407,13 @@ function summarizeNodeConfig(node: WorkflowNode): { text: string; swatch?: strin
     case 'output_zoom_entities':
       return { text: 'Cadrage AutoCAD sur le résultat' };
     case 'output_cad_table':
-      return { text: c.title || 'Tableau AutoCAD' };
+      return { text: `${c.title || 'Tableau AutoCAD'}${c.includePreview ? ' · avec aperçu' : ''}` };
     case 'output_export_excel':
       return {
         text: `${c.filePrefix || 'Export'}.${c.format === 'csv' ? 'csv' : 'xlsx'}`,
       };
     case 'output_summary_report':
-      return { text: c.title || 'Synthèse pipeline' };
+      return { text: String(c.title || 'Synthèse pipeline') };
     default:
       return { text: '' };
   }
@@ -431,12 +504,19 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
   onQuickAddAfterNode,
   onAutoLayout,
   onToggleRoutingMode,
+  breakpoints = [],
+  onToggleBreakpoint,
+  onRunFromNode,
+  onOpenCommandPalette,
+  onAddNode,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [viewport, setViewport] = useState<ViewportState>({ x: 40, y: 40, zoom: 0.92 });
   const [containerSize, setContainerSize] = useState({ width: 960, height: 600 });
   const [isPanning, setIsPanning] = useState(false);
   const [toolMode, setToolMode] = useState<'pan' | 'select'>('pan');
+  const [contextMenu, setContextMenu] = useState<CanvasContextMenuState | null>(null);
+  const breakpointSet = useMemo(() => new Set(breakpoints), [breakpoints]);
   const [snapToGrid, setSnapToGrid] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem('kjl.wf.snapToGrid');
@@ -472,9 +552,9 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
     const html = document.documentElement;
     const syncDark = () => setAppIsDark(html.classList.contains('dark'));
     syncDark();
-    const observer = new MutationObserver(syncDark);
-    observer.observe(html, { attributes: true, attributeFilter: ['class'] });
-    return () => observer.disconnect();
+    const obs = new MutationObserver(syncDark);
+    obs.observe(html, { attributes: true, attributeFilter: ['class'] });
+    return () => obs.disconnect();
   }, []);
 
   const handleThemePrefsChange = useCallback((next: WorkflowCanvasThemePrefs) => {
@@ -490,6 +570,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
     () => resolveCanvasAccent(themePrefs.accentId),
     [themePrefs.accentId]
   );
+
   const [alignGuides, setAlignGuides] = useState<{ x?: number; y?: number }>({});
   const [marquee, setMarquee] = useState<{
     x1: number;
@@ -721,6 +802,25 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
     }));
   }, []);
 
+  const focusNodeInCanvas = useCallback((nodeId: string) => {
+    const host = containerRef.current;
+    const hostRect = host?.getBoundingClientRect();
+    const node = nodesRef.current.find((n) => n.id === nodeId);
+    if (!host || !hostRect || !node) return;
+    const nodeEl = host.querySelector<HTMLElement>(
+      `[data-wf-node="true"][data-wf-node-id="${CSS.escape(nodeId)}"]`
+    );
+    const width = nodeEl?.offsetWidth || NODE_WIDTH;
+    const height = nodeEl?.offsetHeight || NODE_HEIGHT;
+    const centerX = node.x + width / 2;
+    const centerY = node.y + height / 2;
+    setViewport({
+      zoom: MINIMAP_FOCUS_ZOOM,
+      x: hostRect.width / 2 - centerX * MINIMAP_FOCUS_ZOOM,
+      y: hostRect.height / 2 - centerY * MINIMAP_FOCUS_ZOOM,
+    });
+  }, []);
+
   useEffect(() => {
     const onPointerMove = (ev: PointerEvent) => {
       if (minimapDragRef.current) {
@@ -934,7 +1034,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
     const mouseX = ev.clientX - rect.left;
     const mouseY = ev.clientY - rect.top;
     setViewport((prev) => {
-      const nextZoom = Math.min(1.65, Math.max(0.38, prev.zoom * factor));
+      const nextZoom = Math.min(MAX_CANVAS_ZOOM, Math.max(MIN_CANVAS_ZOOM, prev.zoom * factor));
       const scale = nextZoom / prev.zoom;
       return {
         zoom: nextZoom,
@@ -984,7 +1084,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
   const zoomStep = (delta: number) => {
     const rect = containerRef.current?.getBoundingClientRect();
     setViewport((prev) => {
-      const nextZoom = Math.min(1.65, Math.max(0.38, prev.zoom + delta));
+      const nextZoom = Math.min(MAX_CANVAS_ZOOM, Math.max(MIN_CANVAS_ZOOM, prev.zoom + delta));
       if (!rect) return { ...prev, zoom: nextZoom };
       const cx = rect.width / 2;
       const cy = rect.height / 2;
@@ -998,35 +1098,25 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
   };
 
   const handleCanvasPointerMove = useCallback(
-    (event: React.PointerEvent<HTMLDivElement>) => {
+    (ev: React.PointerEvent<HTMLDivElement>) => {
       if (!themePrefs.cursorSpotlight && !themePrefs.crosshairGuides) return;
       const rect = containerRef.current?.getBoundingClientRect();
       if (!rect) return;
-      const x = event.clientX - rect.left;
-      const y = event.clientY - rect.top;
+      const lx = ev.clientX - rect.left;
+      const ly = ev.clientY - rect.top;
       if (spotlightRef.current && themePrefs.cursorSpotlight) {
-        spotlightRef.current.style.transform = `translate3d(${x - 210}px, ${y - 210}px, 0)`;
+        spotlightRef.current.style.transform = `translate3d(${lx - 210}px, ${ly - 210}px, 0)`;
       }
       if (crosshairXRef.current && themePrefs.crosshairGuides) {
-        crosshairXRef.current.style.transform = `translate3d(0, ${y}px, 0)`;
+        crosshairXRef.current.style.transform = `translate3d(0, ${ly}px, 0)`;
       }
       if (crosshairYRef.current && themePrefs.crosshairGuides) {
-        crosshairYRef.current.style.transform = `translate3d(${x}px, 0, 0)`;
+        crosshairYRef.current.style.transform = `translate3d(${lx}px, 0, 0)`;
       }
     },
     [themePrefs.cursorSpotlight, themePrefs.crosshairGuides]
   );
 
-  const canvasBgStyle = useMemo(
-    () =>
-      buildCanvasBackgroundStyle(
-        themePrefs,
-        canvasPalette,
-        viewport,
-        themePrefs.patternId !== 'blank'
-      ),
-    [themePrefs, canvasPalette, viewport]
-  );
   const allSelectedDisabled =
     effectiveSelectedIds.length > 0 &&
     effectiveSelectedIds.every((id) => nodeMap.get(id)?.disabled);
@@ -1038,6 +1128,17 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
     height: containerSize.height / viewport.zoom,
   };
 
+  const canvasBgStyle = useMemo(
+    () =>
+      buildCanvasBackgroundStyle(
+        themePrefs,
+        canvasPalette,
+        viewport,
+        themePrefs.patternId !== 'blank'
+      ),
+    [themePrefs, canvasPalette, viewport]
+  );
+
   return (
     <div
       ref={containerRef}
@@ -1047,6 +1148,11 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
       onPointerMove={handleCanvasPointerMove}
       onPointerEnter={() => setPointerInside(true)}
       onPointerLeave={() => setPointerInside(false)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        setQuickAddMenu(null);
+        setContextMenu({ x: e.clientX, y: e.clientY, nodeId: null });
+      }}
       className={`relative w-full h-full overflow-hidden select-none transition-colors duration-200 ${
         toolMode === 'select'
           ? 'cursor-crosshair'
@@ -1056,42 +1162,59 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
       }`}
       style={canvasBgStyle}
     >
+      {/* Interactive Cursor Spotlight */}
       {themePrefs.cursorSpotlight && (
         <div
           ref={spotlightRef}
           aria-hidden="true"
-          className={`pointer-events-none absolute left-0 top-0 h-[420px] w-[420px] rounded-full transition-opacity duration-200 ${pointerInside ? 'opacity-100' : 'opacity-0'}`}
+          className={`pointer-events-none absolute top-0 left-0 w-[420px] h-[420px] rounded-full transition-opacity duration-200 ${
+            pointerInside ? 'opacity-100' : 'opacity-0'
+          }`}
           style={{
-            background: `radial-gradient(circle, rgba(${canvasAccent.rgb}, ${canvasPalette.isDark ? '0.13' : '0.09'}) 0%, transparent 68%)`,
+            background: `radial-gradient(circle, rgba(${canvasAccent.rgb}, ${
+              canvasPalette.isDark ? '0.13' : '0.09'
+            }) 0%, transparent 68%)`,
             willChange: 'transform',
           }}
         />
       )}
+
+      {/* Optional Vignette Depth */}
       {themePrefs.vignette && (
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0"
-          style={{ background: `radial-gradient(ellipse at center, transparent 52%, ${canvasPalette.vignetteColor} 100%)` }}
+          style={{
+            background: `radial-gradient(ellipse at center, transparent 52%, ${canvasPalette.vignetteColor} 100%)`,
+          }}
         />
       )}
+
+      {/* Optional CAO Orthogonal Crosshair Guides */}
       {themePrefs.crosshairGuides && (
         <div
           aria-hidden="true"
-          className={`pointer-events-none absolute inset-0 overflow-hidden transition-opacity duration-150 ${pointerInside ? 'opacity-100' : 'opacity-0'}`}
+          className={`pointer-events-none absolute inset-0 overflow-hidden transition-opacity duration-150 ${
+            pointerInside ? 'opacity-100' : 'opacity-0'
+          }`}
         >
           <div
             ref={crosshairXRef}
             className="absolute left-0 right-0 top-0 h-px"
             style={{
-              backgroundColor: `rgba(${canvasAccent.rgb}, ${canvasPalette.isDark ? '0.28' : '0.22'})`,
+              backgroundColor: `rgba(${canvasAccent.rgb}, ${
+                canvasPalette.isDark ? '0.28' : '0.22'
+              })`,
               willChange: 'transform',
             }}
           />
           <div
             ref={crosshairYRef}
-            className="absolute bottom-0 left-0 top-0 w-px"
+            className="absolute top-0 bottom-0 left-0 w-px"
             style={{
-              backgroundColor: `rgba(${canvasAccent.rgb}, ${canvasPalette.isDark ? '0.28' : '0.22'})`,
+              backgroundColor: `rgba(${canvasAccent.rgb}, ${
+                canvasPalette.isDark ? '0.28' : '0.22'
+              })`,
               willChange: 'transform',
             }}
           />
@@ -1101,7 +1224,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
       <div
         className="absolute inset-0 origin-top-left"
         style={{
-          transform: `translate3d(${viewport.x}px, ${viewport.y}px, 0) scale(${viewport.zoom})`,
+          transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.zoom})`,
         }}
       >
         {/* SVG Wire Layer */}
@@ -1364,18 +1487,8 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
           const summary = summarizeNodeConfig(node);
           const status = exec?.status || 'idle';
 
-          let borderClass = canvasPalette.nodeBorderIdleClass;
-          if (isSelected) {
-            borderClass =
-              'border-emerald-500 ring-2 ring-emerald-500/25 shadow-lg';
-          } else if (status === 'running' || status === 'waiting_confirm') {
-            borderClass =
-              'border-emerald-500 ring-2 ring-emerald-500/35 shadow-lg';
-          } else if (status === 'error') {
-            borderClass = 'border-red-500 ring-2 ring-red-500/20';
-          } else if (status === 'success') {
-            borderClass = 'border-emerald-500/60';
-          }
+          const statusMeta = NODE_STATUS_META[status];
+          const effectiveState = node.disabled ? 'skipped' : status;
 
           return (
             <div
@@ -1385,15 +1498,41 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                 setQuickAddMenu(null);
                 onSelectEdge(null);
 
+                const isInMultiSelection =
+                  selectedIdSetRef.current.has(node.id) &&
+                  effectiveSelectedIdsRef.current.length > 1;
+
+                if (e.altKey && onDuplicateNodes) {
+                  e.preventDefault();
+                  const sourceIds = isInMultiSelection
+                    ? effectiveSelectedIdsRef.current
+                    : [node.id];
+                  const duplicated = onDuplicateNodes(sourceIds);
+                  const clones = duplicated?.clones ?? [];
+                  if (clones.length > 0) {
+                    const anchorClone =
+                      clones.find((c) => c.sourceId === node.id) ?? clones[0];
+                    dragNodeRef.current = {
+                      anchorId: anchorClone.id,
+                      pointerStartX: e.clientX,
+                      pointerStartY: e.clientY,
+                      items: clones.map((c) => ({ id: c.id, origX: c.x, origY: c.y })),
+                      mergeKey: `move:${Date.now().toString(36)}:${clones
+                        .map((c) => c.id)
+                        .sort()
+                        .join(',')}`,
+                    };
+                    return;
+                  }
+                }
+
                 const isMultiToggle = e.shiftKey || e.ctrlKey || e.metaKey;
                 if (isMultiToggle && onToggleSelectNode) {
                   onToggleSelectNode(node.id);
                   return;
                 }
 
-                const draggingGroup =
-                  selectedIdSetRef.current.has(node.id) &&
-                  effectiveSelectedIdsRef.current.length > 1;
+                const draggingGroup = isInMultiSelection;
 
                 if (!draggingGroup) {
                   onSelectNode(node.id);
@@ -1414,18 +1553,38 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                   mergeKey: `move:${Date.now().toString(36)}:${dragItems.map((i) => i.id).sort().join(',')}`,
                 };
               }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setQuickAddMenu(null);
+                onSelectNode(node.id);
+                setContextMenu({ x: e.clientX, y: e.clientY, nodeId: node.id });
+              }}
               style={{
                 left: node.x,
                 top: node.y,
                 width: NODE_WIDTH,
                 minHeight: NODE_HEIGHT,
-              }}
-              className={`group absolute rounded-xl border transition-shadow duration-150 shadow-sm ${canvasPalette.nodeSurfaceClass} ${borderClass} ${
-                node.disabled || status === 'skipped' ? 'opacity-55' : ''
-              }`}
+                '--wf-accent-rgb': accent.rgb,
+                '--wf-select-rgb': canvasAccent.rgb,
+              } as React.CSSProperties}
+              data-wf-node="true"
+              data-wf-node-id={node.id}
+              data-theme={canvasPalette.isDark ? 'dark' : 'light'}
+              data-state={effectiveState}
+              data-selected={isSelected ? 'true' : 'false'}
+              data-disabled={node.disabled ? 'true' : 'false'}
+              className={`kjl-wf-node group absolute rounded-2xl ${canvasPalette.nodeSurfaceClass}`}
             >
-              {/* Crisp 2px top category bar */}
-              <div className={`h-0.5 w-full rounded-t-xl ${accent.topBar}`} />
+              <span className="kjl-wf-node__aura" aria-hidden="true" />
+              <span className="kjl-wf-node__beam" aria-hidden="true" />
+
+              {/* Breakpoint indicator */}
+              {breakpointSet.has(node.id) && (
+                <span title="Point d’arrêt actif (F9)" className="kjl-wf-node__breakpoint">
+                  <span />
+                </span>
+              )}
 
               {/* Input Port (left) */}
               {meta.hasInput && (
@@ -1443,13 +1602,17 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                       curr?.nodeId === node.id && curr?.portId === 'in' ? null : curr
                     )
                   }
-                  style={{ top: 50 }}
-                  className={`absolute -left-2 -translate-y-1/2 w-3.5 h-3.5 rounded-full border-2 transition-transform cursor-help ${
-                    hoveredInputNodeId === node.id
-                      ? 'scale-125 bg-emerald-500 border-white dark:border-slate-900'
-                      : incomingNodeIds.has(node.id)
-                        ? 'bg-emerald-500/20 border-emerald-500'
-                        : 'bg-white dark:bg-slate-900 border-slate-400 dark:border-slate-600'
+                  style={
+                    {
+                      top: 50,
+                      '--wf-port-rgb':
+                        hoveredInputNodeId === node.id || incomingNodeIds.has(node.id)
+                          ? '16, 185, 129'
+                          : '148, 163, 184',
+                    } as React.CSSProperties
+                  }
+                  className={`kjl-wf-port absolute -left-2 -translate-y-1/2 cursor-help ${
+                    hoveredInputNodeId === node.id ? 'kjl-wf-port--hot scale-125' : ''
                   }`}
                 />
               )}
@@ -1462,12 +1625,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                       ? 36
                       : 68
                     : 50;
-                const portColor =
-                  port.id === 'true'
-                    ? 'border-emerald-500 hover:bg-emerald-500'
-                    : port.id === 'false'
-                      ? 'border-amber-500 hover:bg-amber-500'
-                      : 'border-emerald-500 hover:bg-emerald-500';
+                const portRgb = port.id === 'false' ? '245, 158, 11' : '16, 185, 129';
 
                 return (
                   <div
@@ -1477,11 +1635,17 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                   >
                     {node.type === 'logic_condition' && (
                       <span
-                        className={`mr-3 text-[9px] font-bold uppercase pointer-events-none ${
-                          port.id === 'true'
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : 'text-amber-600 dark:text-amber-400'
-                        }`}
+                        className="mr-3 text-[9px] font-bold uppercase tracking-wide pointer-events-none"
+                        style={{
+                          color:
+                            port.id === 'true'
+                              ? canvasPalette.isDark
+                                ? '#34d399'
+                                : '#047857'
+                              : canvasPalette.isDark
+                                ? '#fbbf24'
+                                : '#b45309',
+                        }}
                       >
                         {port.label}
                       </span>
@@ -1515,7 +1679,8 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                           y2: p.y,
                         });
                       }}
-                      className={`w-3.5 h-3.5 rounded-full border-2 bg-white dark:bg-slate-900 transition-transform hover:scale-125 cursor-crosshair ${portColor}`}
+                      style={{ '--wf-port-rgb': portRgb } as React.CSSProperties}
+                      className="kjl-wf-port cursor-crosshair hover:scale-125"
                     />
                     <button
                       type="button"
@@ -1531,7 +1696,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                           y: p.y - 16,
                         });
                       }}
-                      className="ml-1 w-5 h-5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-emerald-600 hover:border-emerald-500 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity shadow-sm cursor-pointer"
+                      className="kjl-wf-add-btn ml-1 opacity-0 group-hover:opacity-100"
                     >
                       <Plus size={11} />
                     </button>
@@ -1539,12 +1704,45 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                 );
               })}
 
+              {/* Floating Quick Actions Dock */}
+              <div
+                className={`kjl-wf-node__actions absolute -top-9 right-2 z-30 flex items-center gap-0.5 p-1 rounded-xl border transition-all duration-200 ${
+                  isSelected
+                    ? 'opacity-100 translate-y-0 pointer-events-auto'
+                    : 'opacity-0 translate-y-1 pointer-events-none group-hover:opacity-100 group-hover:translate-y-0 group-hover:pointer-events-auto'
+                }`}
+              >
+                <button
+                  type="button"
+                  title={node.disabled ? 'Réactiver cette étape' : 'Désactiver cette étape'}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    onToggleDisableNode(node.id);
+                  }}
+                  className="kjl-wf-node__action"
+                >
+                  {node.disabled ? <EyeOff size={12} /> : <Eye size={12} />}
+                </button>
+                <button
+                  type="button"
+                  title="Supprimer ce nœud"
+                  data-danger="true"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    onDeleteNode(node.id);
+                  }}
+                  className="kjl-wf-node__action"
+                >
+                  <Trash2 size={12} />
+                </button>
+              </div>
+
               {/* Node Content */}
-              <div className="p-3 space-y-2">
+              <div className="relative z-10 px-3 pb-3 pt-2.5 space-y-2.5">
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
                     <div
-                      className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${accent.iconBg} ${accent.iconText}`}
+                      className={`kjl-wf-node__icon w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${accent.iconText}`}
                     >
                       {status === 'running' ? (
                         <Loader2 size={15} className="animate-spin" />
@@ -1553,74 +1751,54 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                       )}
                     </div>
                     <div className="min-w-0">
-                      <p className={`text-xs font-semibold truncate ${canvasPalette.nodeTitleClass}`}>
+                      <p className={`text-[12.5px] leading-tight font-semibold truncate ${canvasPalette.nodeTitleClass}`}>
                         {node.label}
                       </p>
-                      <p className={`text-[10px] truncate ${canvasPalette.nodeSubtleClass}`}>
+                      <p className={`mt-0.5 text-[9px] font-semibold uppercase tracking-[0.09em] truncate ${canvasPalette.nodeSubtleClass}`}>
                         {accent.label}
                         {node.disabled ? ' · Désactivé' : ''}
                       </p>
                     </div>
                   </div>
 
-                  {/* Quick Hover Actions */}
-                  <div
-                    className={`flex items-center gap-0.5 transition-opacity ${
-                      isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
-                    }`}
+                  <span
+                    className="kjl-wf-status-pill shrink-0"
+                    data-tone={node.disabled ? 'skipped' : statusMeta.tone}
                   >
-                    <button
-                      type="button"
-                      title={node.disabled ? 'Réactiver cette étape' : 'Désactiver cette étape'}
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        onToggleDisableNode(node.id);
-                      }}
-                      className="p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-                    >
-                      {node.disabled ? <EyeOff size={12} /> : <Eye size={12} />}
-                    </button>
-                    <button
-                      type="button"
-                      title="Supprimer ce nœud"
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        onDeleteNode(node.id);
-                      }}
-                      className="p-1 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
-                    >
-                      <Trash2 size={12} />
-                    </button>
-                  </div>
+                    <span className="kjl-wf-status-dot" />
+                    {node.disabled ? 'Désactivé' : statusMeta.label}
+                  </span>
                 </div>
 
                 {/* Config Summary */}
-                <div className="flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-400 bg-slate-50 dark:bg-slate-950/70 border border-slate-100 dark:border-slate-800/80 rounded-lg px-2 py-1.5">
+                <div
+                  className={`kjl-wf-node__well flex items-center gap-1.5 text-[11px] rounded-xl px-2.5 py-1.5 border ${
+                    canvasPalette.isDark
+                      ? 'text-slate-300 border-white/10'
+                      : 'text-slate-600 border-slate-200/70'
+                  }`}
+                >
                   {summary.swatch && (
                     <span
-                      className="w-2.5 h-2.5 rounded-sm border border-slate-300 dark:border-slate-700 shrink-0"
+                      className="w-2.5 h-2.5 rounded-sm border border-slate-400/50 shrink-0"
                       style={{ backgroundColor: summary.swatch }}
                     />
                   )}
                   <span className="truncate font-mono text-[10.5px]">{summary.text}</span>
                 </div>
 
-                {/* Unboxed Execution Telemetry Row */}
-                <div className={`flex items-center justify-between gap-2 text-[10.5px] font-mono tabular-nums pt-0.5 border-t ${canvasPalette.nodeDividerClass}`}>
+                {/* Execution Telemetry Row */}
+                <div className={`flex items-center justify-between gap-2 text-[10.5px] font-mono tabular-nums pt-1.5 border-t ${canvasPalette.nodeDividerClass}`}>
                   <span
-                    className={`flex items-center gap-1 truncate ${
-                      status === 'success'
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : status === 'error'
-                          ? 'text-red-600 dark:text-red-400'
-                          : status === 'running' || status === 'waiting_confirm'
-                            ? 'text-sky-600 dark:text-sky-400'
-                            : 'text-slate-400 dark:text-slate-500'
-                    }`}
+                    className="kjl-wf-node__status-text flex items-center gap-1.5 truncate"
+                    data-tone={node.disabled ? 'skipped' : statusMeta.tone}
                   >
                     {status === 'success' && <CheckCircle2 size={11} className="shrink-0" />}
                     {status === 'error' && <XCircle size={11} className="shrink-0" />}
                     {status === 'waiting_confirm' && <PauseCircle size={11} className="shrink-0" />}
+                    {(status === 'idle' || status === 'queued' || status === 'running' || status === 'skipped') && (
+                      <span className="kjl-wf-node__led" />
+                    )}
                     {status === 'idle' && 'Prêt'}
                     {status === 'queued' && 'En file'}
                     {status === 'running' && 'Exécution…'}
@@ -1633,10 +1811,65 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                         : 'Terminé')}
                   </span>
 
-                  <span className="text-slate-400 dark:text-slate-500 shrink-0">
+                  <span className="kjl-wf-node__duration shrink-0">
                     {typeof exec?.durationMs === 'number' ? `${exec.durationMs} ms` : '—'}
                   </span>
                 </div>
+
+                {/* Real-time native AutoCAD chain execution strip */}
+                {exec?.nativeSteps && exec.nativeSteps.length > 0 && (() => {
+                  const doneCount = exec.nativeSteps.filter((st) => st.status === 'success').length;
+                  const totalCount = exec.nativeSteps.length;
+                  const pct = Math.round((doneCount / Math.max(1, totalCount)) * 100);
+                  return (
+                    <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800/80 space-y-1">
+                      <div className="flex items-center justify-between gap-1 text-[9.5px] font-mono">
+                        <span className="text-slate-500 dark:text-slate-400 truncate">
+                          {status === 'running' && exec.activeCommand
+                            ? `↳ ${exec.activeCommand}`
+                            : 'Chaîne native'}
+                        </span>
+                        <span className="text-slate-400 dark:text-slate-500 tabular-nums shrink-0">
+                          {doneCount}/{totalCount}
+                        </span>
+                      </div>
+                      <div className="h-1 w-full rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                        <div
+                          className={`h-full transition-all duration-200 ${
+                            exec.nativeSteps.some((st) => st.status === 'error')
+                              ? 'bg-amber-500'
+                              : status === 'running'
+                                ? 'bg-sky-500'
+                                : 'bg-emerald-500'
+                          }`}
+                          style={{ width: `${Math.max(status === 'running' ? 12 : 0, pct)}%` }}
+                        />
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {exec.nativeSteps.map((st) => (
+                          <span
+                            key={st.id}
+                            title={`${st.label}${st.detail ? ` — ${st.detail}` : ''}${typeof st.durationMs === 'number' ? ` (${st.durationMs} ms)` : ''}`}
+                            className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[9px] font-mono border ${
+                              st.status === 'success'
+                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800/70'
+                                : st.status === 'error'
+                                  ? 'bg-red-50 text-red-700 border-red-200 dark:bg-red-950/40 dark:text-red-300 dark:border-red-800/70'
+                                  : st.status === 'running'
+                                    ? 'bg-sky-50 text-sky-700 border-sky-300 dark:bg-sky-950/50 dark:text-sky-300 dark:border-sky-700'
+                                    : 'bg-slate-50 text-slate-400 border-slate-200 dark:bg-slate-900 dark:text-slate-500 dark:border-slate-800'
+                            }`}
+                          >
+                            {st.status === 'running' && <Loader2 size={8} className="animate-spin shrink-0" />}
+                            {st.status === 'success' && <CheckCircle2 size={8} className="shrink-0" />}
+                            {st.status === 'error' && <XCircle size={8} className="shrink-0" />}
+                            <span>{st.command}</span>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
           );
@@ -1912,7 +2145,30 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
         >
           <MapIcon size={13} />
         </button>
+        <div className="w-px h-4 bg-slate-200 dark:bg-slate-800 mx-0.5" />
+        <button
+          type="button"
+          data-wf-theme-toggle="true"
+          onClick={() => setThemePopoverOpen((prev) => !prev)}
+          aria-pressed={themePopoverOpen}
+          title="Thèmes et motifs de fond du canevas"
+          className={`px-2 py-1.5 rounded-lg text-[11px] font-medium flex items-center gap-1 whitespace-nowrap transition-colors ${
+            themePopoverOpen
+              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+              : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+          }`}
+        >
+          <Palette size={13} />
+          <span className="hidden sm:inline">Thème</span>
+        </button>
       </div>
+
+      <WorkflowThemePopover
+        open={themePopoverOpen}
+        prefs={themePrefs}
+        onChange={handleThemePrefsChange}
+        onClose={() => setThemePopoverOpen(false)}
+      />
 
       {/* Bottom-Right Interactive Mini-Map */}
       {nodes.length > 0 && showMinimap && (
@@ -1925,12 +2181,26 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
             panToMinimapClientPoint(e.clientX, e.clientY);
           }}
           title="Mini-carte — cliquer ou glisser pour naviguer"
-          className="hidden md:block absolute bottom-4 right-4 w-48 h-32 backdrop-blur border rounded-xl shadow-md overflow-hidden cursor-pointer"
-          style={{ backgroundColor: canvasPalette.bg, borderColor: canvasPalette.wireIdle }}
+          style={{ backgroundColor: canvasPalette.bg }}
+          className="hidden md:flex flex-col absolute bottom-4 right-4 w-48 h-32 backdrop-blur border border-slate-400/30 rounded-xl shadow-md overflow-hidden cursor-pointer opacity-95"
         >
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            className="shrink-0 h-6 px-2 flex items-center gap-1.5 border-b select-none"
+            style={{
+              borderColor: canvasPalette.isDark ? 'rgba(148, 163, 184, 0.16)' : 'rgba(15, 23, 42, 0.08)',
+              backgroundColor: canvasPalette.isDark ? 'rgba(15, 23, 42, 0.42)' : 'rgba(255, 255, 255, 0.6)',
+              color: canvasPalette.isDark ? 'rgba(226, 232, 240, 0.72)' : 'rgba(30, 41, 59, 0.68)',
+            }}
+          >
+            <MapIcon size={10} className="shrink-0" style={{ color: canvasAccent.hex }} />
+            <span className="text-[9.5px] font-semibold uppercase tracking-[0.08em] truncate">
+              Mini-carte
+            </span>
+          </div>
           <svg
             viewBox={`${minimapBounds.minX} ${minimapBounds.minY} ${minimapBounds.width} ${minimapBounds.height}`}
-            className="w-full h-full"
+            className="flex-1 min-h-0 w-full"
           >
             {edges.map((e) => {
               const s = nodeMap.get(e.source);
@@ -1945,7 +2215,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                   y2={t.y + 50}
                   stroke={canvasPalette.wireIdle}
                   strokeWidth={6}
-                  strokeOpacity={0.45}
+                  strokeOpacity={0.5}
                 />
               );
             })}
@@ -1971,7 +2241,16 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                   fillOpacity={isSel ? 1 : 0.72}
                   stroke={isSel ? canvasAccent.hex : 'none'}
                   strokeWidth={isSel ? 22 : 0}
-                />
+                  style={{ cursor: 'pointer' }}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    onSelectEdge(null);
+                    onSelectNode(n.id);
+                    focusNodeInCanvas(n.id);
+                  }}
+                >
+                  <title>{n.label} — cliquer pour centrer à 200 %</title>
+                </rect>
               );
             })}
             {/* Live viewport frame */}
@@ -1980,15 +2259,36 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
               y={visibleWorldRect.y}
               width={visibleWorldRect.width}
               height={visibleWorldRect.height}
-              fill={`rgba(${canvasAccent.rgb}, 0.08)`}
+              fill={`rgba(${canvasAccent.rgb}, 0.10)`}
               stroke={canvasAccent.hex}
               strokeWidth={Math.max(8, minimapBounds.width * 0.01)}
               strokeOpacity={0.85}
               rx={12}
+              pointerEvents="none"
             />
           </svg>
         </div>
       )}
+
+      <WorkflowContextMenu
+        menu={contextMenu}
+        nodeLabel={contextMenu?.nodeId ? nodeMap.get(contextMenu.nodeId)?.label : undefined}
+        nodeDisabled={contextMenu?.nodeId ? Boolean(nodeMap.get(contextMenu.nodeId)?.disabled) : false}
+        hasBreakpoint={contextMenu?.nodeId ? breakpointSet.has(contextMenu.nodeId) : false}
+        onClose={() => setContextMenu(null)}
+        onRunFromNode={onRunFromNode}
+        onToggleBreakpoint={onToggleBreakpoint}
+        onDuplicateNode={(id) => onDuplicateNodes?.([id])}
+        onToggleDisableNode={onToggleDisableNode}
+        onDeleteNode={onDeleteNode}
+        onOpenCommandPalette={onOpenCommandPalette}
+        onAddNode={onAddNode}
+        onFitView={fitToView}
+        onAutoLayout={() => {
+          onAutoLayout();
+          setTimeout(() => fitToView(), 50);
+        }}
+      />
     </div>
   );
 };

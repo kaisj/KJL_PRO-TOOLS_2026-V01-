@@ -30,7 +30,7 @@ export class WorkflowEventBus {
     let set = this.listeners[event] as Set<WorkflowEventListener<K>> | undefined;
     if (!set) {
       set = new Set<WorkflowEventListener<K>>();
-      this.listeners[event] = set as any;
+      this.listeners[event] = set as never;
     }
     set.add(listener);
     return () => {

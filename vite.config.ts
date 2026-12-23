@@ -10,11 +10,9 @@ export default defineConfig(({ mode }) => {
       server: {
         port: frontendPort,
         host: '0.0.0.0',
-        // Arena exposes the dev server through a per-session *.e2b.app host.
-        // Vite otherwise rejects that Host header before serving the React entrypoint.
         allowedHosts: ['.e2b.app', 'localhost', '127.0.0.1'],
         proxy: {
-          '/api/workflow': {
+          '/api/workflow/': {
             target: 'http://127.0.0.1:5001',
             changeOrigin: true,
             secure: false,

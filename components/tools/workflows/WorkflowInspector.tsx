@@ -1,13 +1,18 @@
 import React, { useState } from 'react';
 import {
   AlertTriangle,
+  CheckCircle2,
+  CircleDot,
+  Database,
   Eye,
   EyeOff,
   HelpCircle,
+  Loader2,
   Plus,
   Sliders,
   Trash2,
   X,
+  XCircle,
 } from 'lucide-react';
 import type { SelectableBlockItem } from '../BlockNameSelector';
 import type { SelectableLayerItem } from '../LayerComboSelector';
@@ -19,6 +24,7 @@ import {
 } from './inspector/InspectorShared';
 import { LogicAndOutputInspector } from './inspector/LogicAndOutputInspector';
 import { SourceNodeInspector } from './inspector/SourceNodeInspector';
+import { WorkflowPortDataInspector } from './ui/WorkflowPortDataInspector';
 import { NODE_FLOW_CONTRACTS } from './workflowHelpData';
 import { getCatalogItem } from './workflowTemplates';
 import { NodeExecutionState, WorkflowNode, WorkflowNodeType } from './workflowTypes';
@@ -33,9 +39,12 @@ interface WorkflowInspectorProps {
   onRefreshLayers: () => void;
   onRefreshBlocks: () => void;
   onUpdateNode: (nodeId: string, patch: Partial<WorkflowNode>) => void;
-  onUpdateConfig: (nodeId: string, configPatch: Record<string, any>) => void;
+  onUpdateConfig: (nodeId: string, configPatch: Record<string, unknown>) => void;
   onDeleteNode: (nodeId: string) => void;
   onQuickChainNext?: (sourceNodeId: string, nextType: WorkflowNodeType) => void;
+  hasBreakpoint?: boolean;
+  onToggleBreakpoint?: (nodeId: string) => void;
+  onOpenDxfExplorer?: (initialEntity?: string) => void;
   onClose: () => void;
 }
 
@@ -44,6 +53,7 @@ const INSPECTOR_SECTION_REGISTRY: Record<
   React.ComponentType<InspectorSectionProps>
 > = {
   source_query_entities: SourceNodeInspector,
+  source_search_cad: SourceNodeInspector,
   source_select_cad: SourceNodeInspector,
   source_scan_blocks: SourceNodeInspector,
   source_fetch_layers: SourceNodeInspector,
@@ -85,16 +95,20 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
   onUpdateConfig,
   onDeleteNode,
   onQuickChainNext,
+  hasBreakpoint = false,
+  onToggleBreakpoint,
+  onOpenDxfExplorer,
   onClose,
 }) => {
   const [showFlowHelp, setShowFlowHelp] = useState(false);
+  const [showDataInspector, setShowDataInspector] = useState(false);
 
   if (!node) return null;
 
   const meta = getCatalogItem(node.type);
   const contract = NODE_FLOW_CONTRACTS[node.type];
   const cfg = node.config || {};
-  const setCfg = (key: string, value: any) => onUpdateConfig(node.id, { [key]: value });
+  const setCfg = (key: string, value: unknown) => onUpdateConfig(node.id, { [key]: value });
   const SectionComponent = INSPECTOR_SECTION_REGISTRY[node.type];
 
   return (
@@ -116,6 +130,20 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
           </div>
         </div>
         <div className="flex items-center gap-1">
+          {onToggleBreakpoint && (
+            <button
+              type="button"
+              onClick={() => onToggleBreakpoint(node.id)}
+              title={hasBreakpoint ? 'Retirer le point d’arrêt (F9)' : 'Poser un point d’arrêt (F9)'}
+              className={`p-1.5 rounded-lg transition-colors ${
+                hasBreakpoint
+                  ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                  : 'text-slate-400 hover:text-rose-500 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <CircleDot size={15} />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowFlowHelp((p) => !p)}
@@ -257,6 +285,7 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
               isRefreshingContext={isRefreshingContext}
               onRefreshLayers={onRefreshLayers}
               onRefreshBlocks={onRefreshBlocks}
+              onOpenDxfExplorer={onOpenDxfExplorer}
             />
           )}
         </div>
@@ -282,11 +311,67 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
               <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300 space-y-1.5">
                 <p>{execState.message || 'Exécuté'}</p>
                 {execState.output && (
-                  <p className="font-mono tabular-nums text-[10.5px] text-slate-400">
-                    Handles: {execState.output.handles.length} · Blocs:{' '}
-                    {execState.output.blockNames.length} · Calques:{' '}
-                    {execState.output.layers.length}
-                  </p>
+                  <div className="space-y-1.5">
+                    <p className="font-mono tabular-nums text-[10.5px] text-slate-400">
+                      Handles: {execState.output.handles.length} · Blocs:{' '}
+                      {execState.output.blockNames.length} · Calques:{' '}
+                      {execState.output.layers.length}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setShowDataInspector(true)}
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-emerald-500 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <Database size={12} />
+                      Inspecter les données (Table / JSON / CSV)
+                    </button>
+                  </div>
+                )}
+                {execState.nativeSteps && execState.nativeSteps.length > 0 && (
+                  <div className="pt-2 mt-1 border-t border-slate-200 dark:border-slate-800 space-y-1">
+                    <div className="flex items-center justify-between text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                      <span>Exécution chaîne native</span>
+                      <span className="font-mono tabular-nums">
+                        {execState.nativeSteps.filter((st) => st.status === 'success').length}/
+                        {execState.nativeSteps.length}
+                      </span>
+                    </div>
+                    {execState.nativeSteps.map((st) => (
+                      <div
+                        key={st.id}
+                        className="flex items-start justify-between gap-2 text-[10px] font-mono"
+                      >
+                        <span className="flex items-start gap-1.5 min-w-0">
+                          {st.status === 'success' && (
+                            <CheckCircle2 size={11} className="text-emerald-500 shrink-0 mt-0.5" />
+                          )}
+                          {st.status === 'running' && (
+                            <Loader2 size={11} className="text-sky-500 animate-spin shrink-0 mt-0.5" />
+                          )}
+                          {st.status === 'error' && (
+                            <XCircle size={11} className="text-red-500 shrink-0 mt-0.5" />
+                          )}
+                          {st.status === 'pending' && (
+                            <span className="w-2.5 h-2.5 rounded-full border border-slate-400 shrink-0 mt-0.5" />
+                          )}
+                          <span className="min-w-0">
+                            <span className="font-semibold text-slate-700 dark:text-slate-200">
+                              {st.command}
+                            </span>{' '}
+                            <span className="text-slate-500 dark:text-slate-400">{st.label}</span>
+                            {st.detail ? (
+                              <span className="block text-[9.5px] text-slate-400 truncate">
+                                {st.detail}
+                              </span>
+                            ) : null}
+                          </span>
+                        </span>
+                        <span className="text-slate-400 tabular-nums shrink-0">
+                          {typeof st.durationMs === 'number' ? `${st.durationMs} ms` : '—'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
             )}
@@ -306,6 +391,13 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
           Supprimer
         </button>
       </div>
+
+      <WorkflowPortDataInspector
+        open={showDataInspector}
+        nodeLabel={node.label}
+        payload={execState?.output || null}
+        onClose={() => setShowDataInspector(false)}
+      />
     </aside>
   );
 };

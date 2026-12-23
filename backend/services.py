@@ -18,7 +18,10 @@ def cad_proxy(route: str, payload: dict[str, Any] | None = None, *, timeout: flo
             return call_cad_plugin(route, payload=None, **kwargs)
         return call_cad_plugin(route, payload or {}, **kwargs)
     except CADPluginError as err:
-        cad_logger.error("CAD_PROXY", f"{error_prefix} : {err}")
+        if err.status_code == 503:
+            cad_logger.warn("CAD_PROXY", f"{error_prefix} : {err}")
+        else:
+            cad_logger.error("CAD_PROXY", f"{error_prefix} : {err}")
         raise
     except Exception as err:
         cad_logger.error("CAD_PROXY", f"{error_prefix} : {err}")

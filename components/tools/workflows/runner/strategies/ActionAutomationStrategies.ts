@@ -16,7 +16,7 @@ export class CadCommandStrategy implements INodeStrategy {
   constructor(private readonly cadGateway: ICadGateway = CADService) {}
 
   private parseCommandSpec(
-    cfg: Record<string, any>,
+    cfg: Record<string, unknown>,
     input: WorkflowPayload,
     activeFile?: string
   ) {
@@ -148,7 +148,7 @@ export class CadCommandStrategy implements INodeStrategy {
     });
 
     if (!res?.success) {
-      throw new Error(res?.error || `Échec de la commande ${command}.`);
+      throw new Error(PayloadUtils.resolveError(res, `Échec de la commande ${command}.`));
     }
 
     if (outputCaptureMode === 'upstream') {
@@ -194,7 +194,7 @@ export class CadScriptStrategy implements INodeStrategy {
   constructor(private readonly cadGateway: ICadGateway = CADService) {}
 
   private parseScriptSpec(
-    cfg: Record<string, any>,
+    cfg: Record<string, unknown>,
     input: WorkflowPayload,
     activeFile?: string
   ) {
@@ -287,7 +287,7 @@ export class CadScriptStrategy implements INodeStrategy {
     });
 
     if (!res?.success) {
-      throw new Error(res?.error || 'Échec de la macro AutoCAD.');
+      throw new Error(PayloadUtils.resolveError(res, 'Échec de la macro AutoCAD.'));
     }
 
     if (outputCaptureMode === 'upstream') {
@@ -328,7 +328,7 @@ export class DistributePolylineStrategy implements INodeStrategy {
   constructor(private readonly cadGateway: ICadGateway = CADService) {}
 
   private resolveParams(
-    cfg: Record<string, any>,
+    cfg: Record<string, unknown>,
     input: WorkflowPayload,
     activeFile?: string
   ) {
@@ -427,12 +427,16 @@ export class DistributePolylineStrategy implements INodeStrategy {
     });
 
     if (!res?.success) {
-      throw new Error(res?.error || 'Échec du calepinage sur polyligne.');
+      throw new Error(PayloadUtils.resolveError(res, 'Échec du calepinage sur polyligne.'));
     }
 
     const createdHandles: string[] = Array.isArray(res?.handles) ? res.handles : [];
     const apiItems = Array.isArray(res?.items) ? PayloadUtils.mapApiItemsToSnapshots(res.items) : [];
-    const rawPts: any[] = Array.isArray(res?.points) ? res.points : Array.isArray(res?.coords) ? res.coords : [];
+    const rawPts: unknown[] = Array.isArray(res?.points)
+      ? res.points
+      : Array.isArray(res?.coords)
+        ? res.coords
+        : [];
     const createdEntities: WorkflowEntitySnapshot[] =
       apiItems.length > 0
         ? apiItems
@@ -471,7 +475,7 @@ export class SyncTakeoffMLeadersStrategy implements INodeStrategy {
 
   constructor(private readonly cadGateway: ICadGateway = CADService) {}
 
-  private formatRows(rows: Array<Record<string, any>>) {
+  private formatRows(rows: Array<Record<string, unknown>>) {
     return rows.map((r) => {
       const name = String(r.layer || r.name || '0');
       const totalLen = Number(r.totalLength ?? r.length ?? 0);
@@ -508,7 +512,7 @@ export class SyncTakeoffMLeadersStrategy implements INodeStrategy {
     );
     const syncMLeaders = cfg.syncMLeaders !== false;
 
-    const simRaw: Array<Record<string, any>> = SimulationDataFactory.buildLayers(
+    const simRaw: Array<Record<string, unknown>> = SimulationDataFactory.buildLayers(
       callbacks.simulationContext
     ).map((r) => ({
       ...r,
@@ -553,7 +557,7 @@ export class SyncTakeoffMLeadersStrategy implements INodeStrategy {
     const syncMLeaders = cfg.syncMLeaders !== false;
 
     const takeoffRes = await this.cadGateway.getLayerTakeoff(unitScale);
-    const rawLayers: Array<Record<string, any>> = Array.isArray(takeoffRes)
+    const rawLayers: Array<Record<string, unknown>> = Array.isArray(takeoffRes)
       ? takeoffRes
       : Array.isArray(takeoffRes?.layers)
         ? takeoffRes.layers
@@ -662,7 +666,7 @@ export class EditAttributesStrategy implements INodeStrategy {
     });
 
     if (!res?.success) {
-      throw new Error(res?.error || 'Échec de modification des attributs.');
+      throw new Error(PayloadUtils.resolveError(res, 'Échec de modification des attributs.'));
     }
 
     const updatedEntities = PayloadUtils.mapApiItemsToSnapshots(res.items);

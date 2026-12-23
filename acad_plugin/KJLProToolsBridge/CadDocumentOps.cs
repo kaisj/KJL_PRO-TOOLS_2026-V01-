@@ -1734,6 +1734,13 @@ public sealed class CadDocumentOps
         string hName = CadHelpers.GetString(settings, "headerName", "Nom du Bloc");
         string hCount = CadHelpers.GetString(settings, "headerCount", "Quantité");
         string hType = CadHelpers.GetString(settings, "headerType", "Type");
+        bool includePreview = CadHelpers.GetBool(settings, "includePreview", CadHelpers.GetBool(body, "includePreview", false));
+        string hPreview = CadHelpers.GetString(
+            settings,
+            "headerPreview",
+            CadHelpers.GetString(settings, "previewHeader", "Aperçu")
+        ).Trim();
+        if (string.IsNullOrEmpty(hPreview)) hPreview = "Aperçu";
         string layerName = CadHelpers.GetString(settings, "layer", CadHelpers.GetString(body, "layer", "KJL_TABLEAUX")).Trim();
         if (string.IsNullOrEmpty(layerName)) layerName = "KJL_TABLEAUX";
         double textHeight = CadHelpers.Clamp(
@@ -1763,6 +1770,25 @@ public sealed class CadDocumentOps
 
         if (placementMode == "coordinates" && !hasExplicitCoords)
             throw new ApiException(400, "Coordonnées d'insertion (X, Y) invalides ou manquantes.");
+
+        var customColumns = new List<(string Key, string Header, double WidthFactor, string Align)>();
+        if (settings.ValueKind == JsonValueKind.Object
+            && settings.TryGetProperty("columns", out var customColsEl)
+            && customColsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var colEl in customColsEl.EnumerateArray())
+            {
+                if (colEl.ValueKind != JsonValueKind.Object) continue;
+                string key = CadHelpers.GetString(colEl, "key").Trim();
+                if (string.IsNullOrEmpty(key)) continue;
+                string header = CadHelpers.GetString(colEl, "header", key).Trim();
+                if (string.IsNullOrEmpty(header)) header = key;
+                double widthFactor = CadHelpers.Clamp(CadHelpers.GetDouble(colEl, "widthFactor", 10.0), 2.0, 100.0);
+                string align = CadHelpers.GetString(colEl, "align", "left").Trim().ToLowerInvariant();
+                customColumns.Add((key, header, widthFactor, align));
+            }
+        }
+        bool useCustomColumns = customColumns.Count > 0;
 
         var rows = dataEl.EnumerateArray().ToList();
 
@@ -1837,14 +1863,41 @@ public sealed class CadDocumentOps
                 var table = new Table();
                 table.SetDatabaseDefaults(db);
                 table.LayerId = layerId;
-                table.SetSize(2 + rows.Count, 3);
-                table.SetRowHeight(textHeight * 2.4);
-                table.Columns[0].Width = textHeight * 18.0;
-                table.Columns[1].Width = textHeight * 8.0;
-                table.Columns[2].Width = textHeight * 10.0;
+                int baseCol = includePreview ? 1 : 0;
+                int dataColCount = useCustomColumns ? customColumns.Count : 3;
+                int colCount = baseCol + dataColCount;
+                int nameCol = baseCol;
+                int countCol = baseCol + 1;
+                int typeCol = baseCol + 2;
+                double headerRowHeight = textHeight * 2.4;
+                double previewRowHeight = textHeight * 4.8;
+                table.SetSize(2 + rows.Count, colCount);
+                table.SetRowHeight(headerRowHeight);
+                if (includePreview)
+                {
+                    table.Columns[0].Width = textHeight * 12.0;
+                    if (rows.Count > 0)
+                    {
+                        table.Rows[0].Height = headerRowHeight;
+                        table.Rows[1].Height = headerRowHeight;
+                        for (int i = 0; i < rows.Count; i++)
+                            table.Rows[i + 2].Height = previewRowHeight;
+                    }
+                }
+                if (useCustomColumns)
+                {
+                    for (int c = 0; c < customColumns.Count; c++)
+                        table.Columns[baseCol + c].Width = textHeight * customColumns[c].WidthFactor;
+                }
+                else
+                {
+                    table.Columns[nameCol].Width = textHeight * 18.0;
+                    table.Columns[countCol].Width = textHeight * 8.0;
+                    table.Columns[typeCol].Width = textHeight * 10.0;
+                }
                 table.Position = insertion;
 
-                var titleRange = CellRange.Create(table, 0, 0, 0, 2);
+                var titleRange = CellRange.Create(table, 0, 0, 0, colCount - 1);
                 table.MergeCells(titleRange);
                 table.Cells[0, 0].TextString = title;
                 table.Cells[0, 0].TextHeight = textHeight * 1.25;
@@ -1856,8 +1909,21 @@ public sealed class CadDocumentOps
                 }
                 catch { }
 
-                string[] headers = { hName, hCount, hType };
-                for (int c = 0; c < 3; c++)
+                string[] headers;
+                if (useCustomColumns)
+                {
+                    headers = new string[colCount];
+                    if (includePreview) headers[0] = hPreview;
+                    for (int c = 0; c < customColumns.Count; c++)
+                        headers[baseCol + c] = customColumns[c].Header;
+                }
+                else
+                {
+                    headers = includePreview
+                        ? new[] { hPreview, hName, hCount, hType }
+                        : new[] { hName, hCount, hType };
+                }
+                for (int c = 0; c < colCount; c++)
                 {
                     table.Cells[1, c].TextString = headers[c];
                     table.Cells[1, c].TextHeight = textHeight;
@@ -1872,14 +1938,76 @@ public sealed class CadDocumentOps
                 for (int i = 0; i < rows.Count; i++)
                 {
                     int r = i + 2;
-                    table.Cells[r, 0].TextString = CadHelpers.GetString(rows[i], "name");
-                    table.Cells[r, 0].Alignment = CellAlignment.MiddleLeft;
-                    table.Cells[r, 1].TextString = CadHelpers.GetString(rows[i], "count", "0");
-                    table.Cells[r, 1].Alignment = CellAlignment.MiddleRight;
-                    table.Cells[r, 2].TextString = CadHelpers.GetString(rows[i], "type", "Static");
-                    table.Cells[r, 2].Alignment = CellAlignment.MiddleCenter;
-                    for (int c = 0; c < 3; c++)
-                        table.Cells[r, c].TextHeight = textHeight * 0.9;
+                    if (includePreview)
+                    {
+                        string previewName = CadHelpers.GetString(rows[i], "previewName");
+                        if (string.IsNullOrWhiteSpace(previewName))
+                            previewName = CadHelpers.GetString(rows[i], "name");
+                        previewName = previewName.Trim();
+                        bool previewApplied = false;
+                        if (!string.IsNullOrEmpty(previewName) && !previewName.StartsWith("*"))
+                        {
+                            try
+                            {
+                                ObjectId previewBtrId = ObjectId.Null;
+                                if (bt.Has(previewName))
+                                {
+                                    previewBtrId = bt[previewName];
+                                    if (!previewBtrId.IsNull
+                                        && tr.GetObject(previewBtrId, OpenMode.ForRead) is BlockTableRecord previewBtr
+                                        && !previewBtr.IsErased
+                                        && !previewBtr.IsLayout)
+                                    {
+                                        table.SetCellType(r, 0, TableCellType.BlockCell);
+                                        table.SetBlockTableRecordId(r, 0, previewBtrId, true);
+                                        previewApplied = true;
+                                    }
+                                }
+                            }
+                            catch
+                            {
+                                previewApplied = false;
+                            }
+                        }
+                        if (!previewApplied)
+                        {
+                            try
+                            {
+                                table.SetCellType(r, 0, TableCellType.TextCell);
+                                table.Cells[r, 0].TextString = "—";
+                                table.Cells[r, 0].Alignment = CellAlignment.MiddleCenter;
+                                table.Cells[r, 0].TextHeight = textHeight * 0.9;
+                            }
+                            catch { }
+                        }
+                    }
+                    if (useCustomColumns)
+                    {
+                        for (int c = 0; c < customColumns.Count; c++)
+                        {
+                            var col = customColumns[c];
+                            var cell = table.Cells[r, baseCol + c];
+                            cell.TextString = CadHelpers.GetString(rows[i], col.Key, "");
+                            cell.Alignment = col.Align switch
+                            {
+                                "right" => CellAlignment.MiddleRight,
+                                "center" => CellAlignment.MiddleCenter,
+                                _ => CellAlignment.MiddleLeft,
+                            };
+                            cell.TextHeight = textHeight * 0.9;
+                        }
+                    }
+                    else
+                    {
+                        table.Cells[r, nameCol].TextString = CadHelpers.GetString(rows[i], "name");
+                        table.Cells[r, nameCol].Alignment = CellAlignment.MiddleLeft;
+                        table.Cells[r, countCol].TextString = CadHelpers.GetString(rows[i], "count", "0");
+                        table.Cells[r, countCol].Alignment = CellAlignment.MiddleRight;
+                        table.Cells[r, typeCol].TextString = CadHelpers.GetString(rows[i], "type", "Static");
+                        table.Cells[r, typeCol].Alignment = CellAlignment.MiddleCenter;
+                        for (int c = baseCol; c < colCount; c++)
+                            table.Cells[r, c].TextHeight = textHeight * 0.9;
+                    }
                 }
 
                 table.GenerateLayout();
@@ -1915,6 +2043,7 @@ public sealed class CadDocumentOps
                 space = spaceName,
                 title,
                 placementMode,
+                previewColumn = includePreview,
                 insertionPoint = new { x = insertion.X, y = insertion.Y, z = insertion.Z },
                 error = (string?)null
             };
@@ -4888,7 +5017,7 @@ public sealed class CadDocumentOps
                     foreach (ObjectId vId in pl3)
                     {
                         if (tr.GetObject(vId, OpenMode.ForRead) is not PolylineVertex3d v) continue;
-                        if (pl3.PolyType != Poly3dType.SimplePoly && v.VertexType == Poly3dType.ControlVertex)
+                        if (pl3.PolyType != Poly3dType.SimplePoly && v.VertexType == Vertex3dType.ControlVertex)
                             continue;
                         idx++;
                         rows.Add(new

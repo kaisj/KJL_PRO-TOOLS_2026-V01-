@@ -1,3 +1,4 @@
+import { getErrorMessage } from '../../utils/errors';
 import React, { useState } from 'react';
 import {
   Sparkles,
@@ -74,7 +75,7 @@ const AdvancedTools: React.FC = () => {
     setIsLoadingStats(true);
     setStatsError('');
     try {
-      const data: any = await CADService.getDrawingStats();
+      const data = await CADService.getDrawingStats();
       if (data?.error) {
         setStatsError(String(data.error));
         return;
@@ -85,8 +86,8 @@ const AdvancedTools: React.FC = () => {
         blocks: typeof data?.blocks === 'number' ? data.blocks : 0,
         xrefs: Array.isArray(data?.xrefs) ? data.xrefs : []
       });
-    } catch (err: any) {
-      setStatsError(err?.message || String(err));
+    } catch (err) {
+      setStatsError(getErrorMessage(err));
     } finally {
       setIsLoadingStats(false);
     }
@@ -162,8 +163,8 @@ const AdvancedTools: React.FC = () => {
       );
 
       void handleScanStats();
-    } catch (err: any) {
-      const msg = err?.message || String(err);
+    } catch (err) {
+      const msg = getErrorMessage(err);
       setCleanupError(msg);
       addToast(`Nettoyage impossible : ${msg}`, 'error');
     } finally {

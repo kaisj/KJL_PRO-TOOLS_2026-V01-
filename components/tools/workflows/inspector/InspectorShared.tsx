@@ -1,19 +1,21 @@
 import type { SelectableBlockItem } from '../../BlockNameSelector';
 import type { SelectableLayerItem } from '../../LayerComboSelector';
+import { CAD_ENTITY_CATALOG } from '../cadEntities';
 import type { WorkflowNode } from '../workflowTypes';
 import { DXF_ENTITY_FILTER_OPTIONS } from '../workflowDxfEntities';
 
 export interface InspectorSectionProps {
   node: WorkflowNode;
-  cfg: Record<string, any>;
-  setCfg: (key: string, value: any) => void;
-  onUpdateConfig: (nodeId: string, configPatch: Record<string, any>) => void;
+  cfg: Record<string, unknown>;
+  setCfg: (key: string, value: unknown) => void;
+  onUpdateConfig: (nodeId: string, configPatch: Record<string, unknown>) => void;
   drawingLayers: SelectableLayerItem[];
   drawingBlocks: SelectableBlockItem[];
   linetypes: string[];
   isRefreshingContext: boolean;
   onRefreshLayers: () => void;
   onRefreshBlocks: () => void;
+  onOpenDxfExplorer?: (initialEntity?: string) => void;
 }
 
 export const INSPECTOR_INPUT_CLASS =
@@ -34,7 +36,8 @@ export const VALID_AUTOCAD_LINEWEIGHTS: Array<{ value: string; label: string }> 
   { value: 'LineWeight100', label: '1.00 mm' },
 ];
 
-export const ENTITY_TYPE_FILTERS: Array<{ value: string; label: string }> = DXF_ENTITY_FILTER_OPTIONS;
+export const ENTITY_TYPE_FILTERS: Array<{ value: string; label: string }> =
+  CAD_ENTITY_CATALOG.map((e) => ({ value: e.value, label: e.label }));
 
 const OS_SHELL_KEYWORDS = new Set([
   'DEL',

@@ -1,9 +1,47 @@
+const isViteDev =
+  typeof import.meta !== 'undefined' &&
+  Boolean((import.meta as { env?: { DEV?: boolean } }).env?.DEV);
+
 export const FLASK_HOST =
   typeof window !== 'undefined'
-    ? window.location.port === '3000'
-      ? '' // Vite dev: relative /api calls are proxied to Flask on port 5000
+    ? isViteDev
+      ? '' // Vite dev (any port): relative /api calls are proxied to Flask on port 5000
       : window.location.origin // Production: same origin as the Flask server
     : '';
+
+let apiTokenPromise: Promise<string> | null = null;
+
+async function fetchApiToken(forceRefresh = false): Promise<string> {
+  if (forceRefresh) apiTokenPromise = null;
+  if (!apiTokenPromise) {
+    apiTokenPromise = fetch(`${FLASK_HOST}/api/client_token`, { method: 'GET', cache: 'no-store' })
+      .then(async (res) => {
+        if (!res.ok) return '';
+        const data = await res.json().catch(() => null);
+        return typeof data?.token === 'string' ? data.token : '';
+      })
+      .catch(() => {
+        apiTokenPromise = null;
+        return '';
+      });
+  }
+  return apiTokenPromise;
+}
+
+export async function fetchWithApiToken(url: string, init: RequestInit = {}): Promise<Response> {
+  const doRequest = async (token: string) => {
+    const headers = new Headers(init.headers as HeadersInit | undefined);
+    if (token) headers.set('X-KJL-Token', token);
+    return fetch(url, { ...init, headers });
+  };
+  let token = await fetchApiToken();
+  let response = await doRequest(token);
+  if (response.status === 401) {
+    token = await fetchApiToken(true);
+    if (token) response = await doRequest(token);
+  }
+  return response;
+}
 
 export class HttpTransportClient {
   protected readonly baseHost: string;
@@ -30,7 +68,7 @@ export class HttpTransportClient {
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
     let response: Response;
     try {
-      response = await fetch(url, {
+      response = await fetchWithApiToken(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -86,7 +124,7 @@ export class HttpTransportClient {
     const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
     let response: Response;
     try {
-      response = await fetch(url, {
+      response = await fetchWithApiToken(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),

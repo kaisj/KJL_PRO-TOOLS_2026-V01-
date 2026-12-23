@@ -130,7 +130,7 @@ function launchAiServer() {
   if (!fs.existsSync(aiEntry)) return null;
   const tsxEntry = path.resolve('./node_modules/tsx/dist/cli.mjs');
   if (!fs.existsSync(tsxEntry)) {
-    console.warn('[WorkflowAI] tsx introuvable, service IA non démarré.');
+    console.warn('[WorkflowAI] Dépendance tsx introuvable (exécutez « npm install »). Service IA non démarré.');
     return null;
   }
   console.log('[WorkflowAI] Spawning Gemini NLP service on port 5001...');
@@ -150,25 +150,59 @@ function launchAiServer() {
   return proc;
 }
 
-function launchVite() {
+function canConnect(port, host) {
+  return new Promise((resolve) => {
+    const sock = net.connect({ port, host });
+    const done = (ok) => {
+      sock.destroy();
+      resolve(ok);
+    };
+    sock.setTimeout(400, () => done(false));
+    sock.once('connect', () => done(true));
+    sock.once('error', () => done(false));
+  });
+}
+
+async function isPortFree(port) {
+  const bindable = await new Promise((resolve) => {
+    const srv = net.createServer();
+    srv.once('error', () => resolve(false));
+    srv.once('listening', () => srv.close(() => resolve(true)));
+    srv.listen(port, '0.0.0.0');
+  });
+  if (!bindable) return false;
+  // Windows allows 0.0.0.0 to bind while another app listens on 127.0.0.1: same port.
+  if (await canConnect(port, '127.0.0.1')) return false;
+  if (await canConnect(port, '::1')) return false;
+  return true;
+}
+
+async function findFreePort(startPort = 3000, maxTries = 30) {
+  for (let port = startPort; port < startPort + maxTries; port++) {
+    if (await isPortFree(port)) return port;
+  }
+  return startPort;
+}
+
+async function launchVite() {
   if (viteProcess) return;
+  const port = await findFreePort(3000);
+  if (port !== 3000) {
+    console.log(`[Vite] Port 3000 occupé — le frontend bascule sur le port ${port}.`);
+  }
   const viteEntry = path.resolve('./node_modules/vite/bin/vite.js');
   const hasLocalVite = fs.existsSync(viteEntry);
   const viteCmd = hasLocalVite ? process.execPath : (isWin ? 'npx.cmd' : 'npx');
+  const viteHost = process.env.KJL_LAN === '1' ? '0.0.0.0' : '127.0.0.1';
   const viteArgs = hasLocalVite
-    ? [viteEntry, '--host', '0.0.0.0', '--port', String(frontendPort)]
-    : ['vite', '--host', '0.0.0.0', '--port', String(frontendPort)];
+    ? [viteEntry, '--host', viteHost, '--port', String(port)]
+    : ['vite', '--host', viteHost, '--port', String(port)];
 
   console.log(`[Vite] Spawning frontend server: ${viteCmd} ${viteArgs.join(' ')}`);
   viteProcess = spawn(viteCmd, viteArgs, {
     stdio: 'inherit',
     shell: !hasLocalVite && isWin,
-    env: {
-      ...process.env,
-      PORT: String(frontendPort),
-      KJL_FRONTEND_PORT: String(frontendPort),
-      KJL_BACKEND_PORT: String(backendPort),
-    },
+    env: { ...process.env, PORT: String(port) },
   });
 
   viteProcess.on('error', (err) => {
@@ -196,8 +230,13 @@ async function launchTailwind() {
   const tailwindEntry = path.resolve('./node_modules/@tailwindcss/cli/dist/index.mjs');
   const inputPath = path.resolve('./tailwind.input.css');
   const outputPath = path.resolve('./tailwind.generated.css');
-  if (!fs.existsSync(tailwindEntry) || !fs.existsSync(inputPath)) {
-    throw new Error('Tailwind CLI ou tailwind.input.css introuvable. Réinstallez les dépendances du projet.');
+  if (!fs.existsSync(inputPath)) {
+    throw new Error(`Fichier introuvable : ${inputPath}. Vérifiez que le projet a été extrait complètement.`);
+  }
+  if (!fs.existsSync(tailwindEntry)) {
+    throw new Error(
+      'Dépendance @tailwindcss/cli introuvable dans node_modules. Exécutez « npm install » dans ce dossier puis relancez « npm run dev ».'
+    );
   }
 
   // Ensure Vite does not serve a stale generated stylesheet while Tailwind starts.
@@ -257,12 +296,50 @@ function installDepsAndLaunchFlask() {
   });
 }
 
+const FLASK_RESTART_DEBOUNCE_MS = 500;
+const FLASK_RESTART_COOLDOWN_MS = 2000;
+const FLASK_RESTART_SPAWN_DELAY_MS = 400;
+const MAX_WATCH_REASON_LENGTH = 160;
+
 let isShuttingDown = false;
 let flaskRestartTimer = null;
+let flaskRestartInProgress = false;
+let flaskRestartPendingReason = null;
+let lastFlaskRestartAt = 0;
+let backendWatcher = null;
+let watchedBackendDir = '';
+let watchedBackendRealDir = '';
+
+function sanitizeWatchReason(value) {
+  const cleaned = String(value ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, MAX_WATCH_REASON_LENGTH);
+  return cleaned || 'fichier inconnu';
+}
+
+function scheduleFlaskRestart(reason) {
+  if (isShuttingDown) return;
+  flaskRestartPendingReason = sanitizeWatchReason(reason);
+  if (flaskRestartInProgress) return;
+  const elapsed = Date.now() - lastFlaskRestartAt;
+  const waitMs = Math.max(FLASK_RESTART_DEBOUNCE_MS, FLASK_RESTART_COOLDOWN_MS - elapsed);
+  if (flaskRestartTimer) clearTimeout(flaskRestartTimer);
+  flaskRestartTimer = setTimeout(() => {
+    flaskRestartTimer = null;
+    const pendingReason = flaskRestartPendingReason || reason;
+    flaskRestartPendingReason = null;
+    restartFlask(pendingReason);
+  }, waitMs);
+}
 
 function restartFlask(reason) {
   if (isShuttingDown) return;
-  console.log(`[Flask] Changement détecté (${reason}). Redémarrage du serveur Python...`);
+  flaskRestartInProgress = true;
+  lastFlaskRestartAt = Date.now();
+  const safeReason = sanitizeWatchReason(reason);
+  console.log(`[Flask] Changement détecté (${safeReason}). Redémarrage du serveur Python...`);
   try {
     if (flaskProcess && !flaskProcess.killed) {
       flaskProcess.kill('SIGTERM');
@@ -272,7 +349,59 @@ function restartFlask(reason) {
     if (!isShuttingDown) {
       launchFlask();
     }
-  }, 400);
+    flaskRestartInProgress = false;
+    if (!isShuttingDown && flaskRestartPendingReason) {
+      scheduleFlaskRestart(flaskRestartPendingReason);
+    }
+  }, FLASK_RESTART_SPAWN_DELAY_MS);
+}
+
+function resolveSafeBackendPythonPath(filename) {
+  if (typeof filename !== 'string' || !filename || filename.length > 1024) return null;
+  if (/[\u0000-\u001f\u007f]/.test(filename)) return null;
+
+  const relative = filename.replace(/\\/g, '/');
+  if (relative.startsWith('/') || /^[A-Za-z]:/.test(relative)) return null;
+
+  const segments = relative.split('/');
+  if (segments.length === 0 || segments.length > 64) return null;
+  if (segments.some((segment) => !segment || segment === '.' || segment === '..' || segment.startsWith('.') || segment.includes(':'))) {
+    return null;
+  }
+  if (segments.includes('__pycache__')) return null;
+  if (!relative.endsWith('.py')) return null;
+
+  const target = path.resolve(watchedBackendDir, ...segments);
+  const relToRoot = path.relative(watchedBackendDir, target);
+  if (!relToRoot || relToRoot.startsWith('..') || path.isAbsolute(relToRoot)) return null;
+
+  let existingPath = target;
+  let stat = null;
+  try {
+    stat = fs.lstatSync(target);
+  } catch {
+    existingPath = path.dirname(target);
+  }
+  if (stat) {
+    if (stat.isSymbolicLink() || !stat.isFile()) return null;
+  } else {
+    try {
+      const parentStat = fs.lstatSync(existingPath);
+      if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) return null;
+    } catch {
+      return null;
+    }
+  }
+
+  try {
+    const realPath = fs.realpathSync(existingPath);
+    const relReal = path.relative(watchedBackendRealDir, realPath);
+    if (relReal.startsWith('..') || path.isAbsolute(relReal)) return null;
+  } catch {
+    return null;
+  }
+
+  return segments.join('/');
 }
 
 function watchPythonBackend() {
@@ -282,13 +411,56 @@ function watchPythonBackend() {
     if (!fs.existsSync(fullPath)) continue;
     fs.watchFile(fullPath, { interval: 1000 }, (curr, prev) => {
       if (curr.mtimeMs !== prev.mtimeMs) {
-        clearTimeout(flaskRestartTimer);
-        flaskRestartTimer = setTimeout(() => restartFlask(file), 500);
+        scheduleFlaskRestart(file);
       }
     });
   }
+
+  watchedBackendDir = path.resolve('./backend');
+  if (!fs.existsSync(watchedBackendDir)) return;
+  try {
+    watchedBackendRealDir = fs.realpathSync(watchedBackendDir);
+  } catch {
+    return;
+  }
+  try {
+    const watcher = fs.watch(watchedBackendDir, { recursive: true }, (_eventType, filename) => {
+      const safeRelative = resolveSafeBackendPythonPath(filename);
+      if (!safeRelative) return;
+      scheduleFlaskRestart(`backend/${safeRelative}`);
+    });
+    backendWatcher = watcher;
+    watcher.on('error', (err) => {
+      console.warn(`[Flask] Surveillance de backend/ interrompue : ${sanitizeWatchReason(err?.message || err)}`);
+      try { watcher.close(); } catch {}
+      if (backendWatcher === watcher) backendWatcher = null;
+    });
+  } catch (err) {
+    console.warn(`[Flask] Surveillance récursive de backend/ indisponible : ${sanitizeWatchReason(err?.message || err)}`);
+  }
 }
 
+function verifyFrontendPrerequisites() {
+  const missing = [];
+  if (!fs.existsSync(path.resolve('./node_modules/@tailwindcss/cli/dist/index.mjs'))) {
+    missing.push('@tailwindcss/cli');
+  }
+  if (!fs.existsSync(path.resolve('./node_modules/vite/bin/vite.js'))) {
+    missing.push('vite');
+  }
+  if (!fs.existsSync(path.resolve('./tailwind.input.css'))) {
+    console.error('[Startup] Fichier manquant : tailwind.input.css.');
+    process.exit(1);
+  }
+  if (missing.length > 0) {
+    console.error(
+      `[Startup] Dépendances Node manquantes (${missing.join(', ')}). Exécutez d'abord :\n  npm install\npuis relancez :\n  npm run dev`
+    );
+    process.exit(1);
+  }
+}
+
+verifyFrontendPrerequisites();
 launchAiServer();
 
 if (hasPythonDeps()) {
@@ -299,21 +471,32 @@ if (hasPythonDeps()) {
     waitForPort(5001, '127.0.0.1', 5000),
   ]);
   await launchTailwind();
-  launchVite();
+  await launchVite();
 } else {
   await installDepsAndLaunchFlask();
   watchPythonBackend();
   await waitForPort(5001, '127.0.0.1', 5000);
   await launchTailwind();
-  launchVite();
+  await launchVite();
 }
 
 const cleanup = () => {
   isShuttingDown = true;
   console.log('Cleaning up dev processes...');
+  if (flaskRestartTimer) {
+    clearTimeout(flaskRestartTimer);
+    flaskRestartTimer = null;
+  }
+  flaskRestartPendingReason = null;
   for (const file of ['main_interface.py', 'cad_plugin_client.py', 'preview_cache.py']) {
     try { fs.unwatchFile(path.resolve(file)); } catch {}
   }
+  try {
+    if (backendWatcher) {
+      backendWatcher.close();
+      backendWatcher = null;
+    }
+  } catch {}
   try {
     if (flaskProcess) flaskProcess.kill('SIGINT');
   } catch {}

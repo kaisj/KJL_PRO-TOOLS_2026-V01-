@@ -52,7 +52,7 @@ export interface AiNlParseStep {
   label?: string;
   sourcePort?: 'out' | 'true' | 'false';
   connectFromStepIndex?: number;
-  config?: Record<string, any>;
+  config?: Record<string, unknown>;
 }
 
 export interface AiNlParseResponse {
@@ -71,7 +71,7 @@ export interface AiNlParseResponse {
 export interface IntentMatch {
   kind: PromptIntentKind;
   score: number;
-  params: Record<string, any>;
+  params: Record<string, unknown>;
   label: string;
   warning?: string;
   fuzzy?: boolean;

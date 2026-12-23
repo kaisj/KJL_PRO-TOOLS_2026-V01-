@@ -24,7 +24,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
     state: ((prevState: ErrorBoundaryState, props: ErrorBoundaryProps) => Pick<ErrorBoundaryState, K> | ErrorBoundaryState | null) | (Pick<ErrorBoundaryState, K> | ErrorBoundaryState | null),
     callback?: () => void
   ): void {
-    super.setState(state as any, callback);
+    super.setState(state as never, callback);
   }
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {

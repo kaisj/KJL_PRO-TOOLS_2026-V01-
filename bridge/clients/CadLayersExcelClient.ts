@@ -15,7 +15,7 @@ export class CadLayersExcelClient {
     return this.transport.requestAPI('apply_layers', { layers });
   }
 
-  public async exportLayersCSV(activeFile: string, layers: Record<string, unknown>[]) {
+  public async exportLayersCSV(activeFile: string, layers: ReadonlyArray<object>) {
     return this.transport.requestAPI('export_layers_csv', { activeFile, layers });
   }
 

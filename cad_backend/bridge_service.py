@@ -126,7 +126,7 @@ class BridgeService:
                         self.state.update({
                             "connected": True,
                             "cad_state": "waiting",
-                            "error_log": f"Pont KJL temporairement indisponible (dernier OK rǸcent) : {err}",
+                            "error_log": f"Pont KJL temporairement indisponible (dernier OK récent) : {err}",
                         })
                 else:
                     switched = False
@@ -151,9 +151,9 @@ class BridgeService:
                     if not switched:
                         err_text = str(err)
                         if "Aucune instance AutoCAD" in err_text or "HTTP 503" in err_text:
-                            friendly = "Le pont KJL est pr��t, mais aucun dessin AutoCAD n'est ouvert pour le moment."
+                            friendly = "Le pont KJL est prêt, mais aucun dessin AutoCAD n'est ouvert pour le moment."
                         elif "WinError 10061" in err_text or "Connexion refus" in err_text:
-                            friendly = "Le plugin KJL Pro Tools n'est pas chargǸ dans AutoCAD. Tapez NETLOAD puis sǸlectionnez KJLProToolsBridge.dll."
+                            friendly = "Le plugin KJL Pro Tools n'est pas chargé dans AutoCAD. Tapez NETLOAD puis sélectionnez KJLProToolsBridge.dll."
                         else:
                             friendly = f"Pont KJL injoignable : {err}"
                         with self._lock:

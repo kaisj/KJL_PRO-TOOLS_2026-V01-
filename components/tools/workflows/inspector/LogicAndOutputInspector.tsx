@@ -1,4 +1,6 @@
 import React from 'react';
+import { Shapes } from 'lucide-react';
+import { CAD_ENTITY_CATEGORIES } from '../cadEntities';
 import {
   INSPECTOR_INPUT_CLASS,
   type InspectorSectionProps,
@@ -9,6 +11,7 @@ export const LogicAndOutputInspector: React.FC<InspectorSectionProps> = ({
   cfg,
   setCfg,
   onUpdateConfig,
+  onOpenDxfExplorer,
 }) => {
   switch (node.type) {
     case 'logic_filter':
@@ -35,6 +38,36 @@ export const LogicAndOutputInspector: React.FC<InspectorSectionProps> = ({
               placeholder="Ex: *ssl_*, *elec* ou VRD_*"
               className={`${INSPECTOR_INPUT_CLASS} font-mono`}
             />
+          </div>
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label className="text-[11px] text-slate-500">Type d’entité DXF</label>
+              {onOpenDxfExplorer && (
+                <button
+                  type="button"
+                  onClick={() => onOpenDxfExplorer(String(cfg.entityType || 'ALL'))}
+                  className="inline-flex items-center gap-1 text-[10.5px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline whitespace-nowrap"
+                >
+                  <Shapes size={11} />
+                  Explorer DXF
+                </button>
+              )}
+            </div>
+            <select
+              value={String(cfg.entityType || 'ALL')}
+              onChange={(e) => setCfg('entityType', e.target.value)}
+              className={INSPECTOR_INPUT_CLASS}
+            >
+              {CAD_ENTITY_CATEGORIES.map((grp) => (
+                <optgroup key={grp.category} label={grp.category}>
+                  {grp.items.map((t) => (
+                    <option key={t.value} value={t.value}>
+                      {t.label}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
           </div>
           <div>
             <label className="block text-[11px] text-slate-500 mb-1">
@@ -203,7 +236,7 @@ export const LogicAndOutputInspector: React.FC<InspectorSectionProps> = ({
                 <input
                   type="number"
                   step="any"
-                  value={cfg.insertX ?? 0}
+                  value={typeof cfg.insertX === 'number' ? cfg.insertX : 0}
                   onChange={(e) => setCfg('insertX', Number(e.target.value))}
                   className={INSPECTOR_INPUT_CLASS}
                 />
@@ -213,7 +246,7 @@ export const LogicAndOutputInspector: React.FC<InspectorSectionProps> = ({
                 <input
                   type="number"
                   step="any"
-                  value={cfg.insertY ?? 0}
+                  value={typeof cfg.insertY === 'number' ? cfg.insertY : 0}
                   onChange={(e) => setCfg('insertY', Number(e.target.value))}
                   className={INSPECTOR_INPUT_CLASS}
                 />
@@ -223,7 +256,7 @@ export const LogicAndOutputInspector: React.FC<InspectorSectionProps> = ({
                 <input
                   type="number"
                   step="any"
-                  value={cfg.insertZ ?? 0}
+                  value={typeof cfg.insertZ === 'number' ? cfg.insertZ : 0}
                   onChange={(e) => setCfg('insertZ', Number(e.target.value))}
                   className={INSPECTOR_INPUT_CLASS}
                 />
@@ -286,6 +319,31 @@ export const LogicAndOutputInspector: React.FC<InspectorSectionProps> = ({
               />
             </div>
           </div>
+          <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+            <input
+              type="checkbox"
+              checked={Boolean(cfg.includePreview)}
+              onChange={(e) => setCfg('includePreview', e.target.checked)}
+            />
+            Colonne « Aperçu » avec miniature du bloc (métré de blocs)
+          </label>
+          {Boolean(cfg.includePreview) && (
+            <>
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">
+                  En-tête colonne Aperçu
+                </label>
+                <input
+                  value={String(cfg.headerPreview || 'Aperçu')}
+                  onChange={(e) => setCfg('headerPreview', e.target.value)}
+                  className={INSPECTOR_INPUT_CLASS}
+                />
+              </div>
+              <p className="text-[10px] text-slate-400">
+                Insère la définition native de chaque bloc dans la 1ʳᵉ colonne (plugin AutoCAD à jour requis). Les colonnes Nom, Quantité et Type suivent.
+              </p>
+            </>
+          )}
         </>
       );
     }
@@ -299,7 +357,7 @@ export const LogicAndOutputInspector: React.FC<InspectorSectionProps> = ({
               value={String(cfg.exportProfile || 'auto')}
               onChange={(e) => {
                 const v = e.target.value;
-                const patch: Record<string, any> = { exportProfile: v };
+                const patch: Record<string, unknown> = { exportProfile: v };
                 if (v === 'coordinates') {
                   patch.columnsPreset = cfg.columnsPreset && cfg.columnsPreset !== 'auto' ? cfg.columnsPreset : 'coordinates';
                   patch.dataSource = cfg.dataSource && cfg.dataSource !== 'auto' ? cfg.dataSource : 'auto';

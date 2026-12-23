@@ -29,7 +29,7 @@ import { useToast } from './components/ToastContext.tsx';
 import { ColorManagerProvider } from './components/shared/ColorManagerContext.tsx';
 import { useTheme } from './useTheme.ts';
 import { workspaceStore, WorkspaceStoreState } from './utils/workspaceStore.ts';
-import type { LogEntry } from './types/api.ts';
+import type { LogEntry } from './components/LogDrawer.tsx';
 
 function App() {
   const [activeTool, setActiveTool] = useState<ToolType>('dashboard');

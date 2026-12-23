@@ -94,8 +94,8 @@ export class WorkflowRepository {
   public createBlank(): WorkflowDefinition {
     return {
       id: `wf_${Date.now().toString(36)}`,
-      name: 'Nouveau Pipeline CAD',
-      description: 'Pipeline personnalisé',
+      name: 'Nouveau workflow',
+      description: 'Workflow personnalisé',
       routingMode: 'bezier',
       nodes: [createWorkflowNode('source_query_entities', 120, 180)],
       edges: [],

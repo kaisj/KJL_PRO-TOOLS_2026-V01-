@@ -1,3 +1,4 @@
+import { getErrorMessage, getErrorName } from '../../utils/errors';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Search,
@@ -231,7 +232,7 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
     progressTimer.current = setInterval(() => {
       setLiveElapsedMs(Math.round(performance.now() - scanStartedAt.current));
       CADService.getScanStatus()
-        .then((status: any) => {
+        .then((status) => {
           if (status && typeof status.processed === 'number') {
             setScanProgress({ processed: status.processed, total: status.total || 0 });
           }
@@ -265,8 +266,8 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
         `[${activeFile || 'Dessin actif'}] Scan terminé en ${duration} ms (${rows.length} blocs uniques).`,
         "success"
       );
-    } catch (e: any) {
-      const message = e?.message || String(e);
+    } catch (e) {
+      const message = getErrorMessage(e);
       // Keep the last real results on screen; never replace them with mocks.
       setScanError(message);
       setLastScanType('none');
@@ -436,12 +437,12 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
         window.setTimeout(() => URL.revokeObjectURL(downloadUrl), 1000);
         addToast(`Export XLSX téléchargé : ${filename}`, "success");
       }
-    } catch (e: any) {
-      if (e?.name === 'AbortError') {
+    } catch (e) {
+      if (getErrorName(e) === 'AbortError') {
         addToast("Export annulé : aucun fichier enregistré.", "info");
         return;
       }
-      addToast(`Export XLSX impossible : ${e?.message || String(e)}`, "error");
+      addToast(`Export XLSX impossible : ${getErrorMessage(e)}`, "error");
     } finally {
       setIsExporting(false);
     }
@@ -509,8 +510,8 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
       } else {
         addToast(`Création du tableau impossible : ${res?.error || 'erreur AutoCAD'}`, 'error');
       }
-    } catch (e: any) {
-      addToast(`Création du tableau impossible : ${e?.message || String(e)}`, 'error');
+    } catch (e) {
+      addToast(`Création du tableau impossible : ${getErrorMessage(e)}`, 'error');
     } finally {
       setIsCreatingCadTable(false);
     }
@@ -632,8 +633,8 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
           'info'
         );
       }
-    } catch (e: any) {
-      addToast(`Mise en évidence impossible : ${e?.message || String(e)}`, 'error');
+    } catch (e) {
+      addToast(`Mise en évidence impossible : ${getErrorMessage(e)}`, 'error');
     } finally {
       setIsHighlighting(false);
     }
@@ -658,8 +659,8 @@ const BlockCounter: React.FC<BlockCounterProps> = ({ activeFile = '' }) => {
       if (Array.isArray(result.errors) && result.errors.length > 0) {
         addToast(`Effacement partiel : ${result.errors[0]}`, 'error');
       }
-    } catch (e: any) {
-      addToast(`Effacement impossible : ${e?.message || String(e)}`, 'error');
+    } catch (e) {
+      addToast(`Effacement impossible : ${getErrorMessage(e)}`, 'error');
     } finally {
       setIsHighlighting(false);
     }

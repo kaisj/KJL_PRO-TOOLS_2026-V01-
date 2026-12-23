@@ -1,3 +1,4 @@
+import { getErrorMessage, getErrorStatus } from './utils/errors';
 import express, {
   type Express,
   type NextFunction,
@@ -103,14 +104,14 @@ export interface ParsedAiStep {
   label: string;
   sourcePort: 'out' | 'true' | 'false';
   connectFromStepIndex?: number;
-  config: Record<string, any>;
+  config: Record<string, unknown>;
 }
 
 export class WorkflowSchemaPromptBuilder {
   private readonly registry: NodeDescriptorRegistry;
   private readonly allowedNodeSet: Set<string>;
   public readonly systemInstruction: string;
-  public readonly responseSchema: Record<string, any>;
+  public readonly responseSchema: Record<string, unknown>;
 
   constructor(registry: NodeDescriptorRegistry = defaultNodeDescriptorRegistry) {
     this.registry = registry;
@@ -207,8 +208,8 @@ Règles métier importantes :
 
   public parseConfigEntries(
     entries?: Array<{ key?: string; value?: string; valueType?: string }>
-  ): Record<string, any> {
-    const out: Record<string, any> = {};
+  ): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
     if (!Array.isArray(entries)) return out;
     for (const item of entries) {
       const key = String(item?.key || '').trim();
@@ -228,7 +229,7 @@ Règles métier importantes :
     return out;
   }
 
-  public normalizeParsedOutput(parsed: any): {
+  public normalizeParsedOutput(parsed: unknown): {
     workflowName: string;
     description: string;
     confidence: number;
@@ -236,10 +237,17 @@ Règles métier importantes :
     distillationKeywords: string;
     steps: ParsedAiStep[];
   } {
-    const rawSteps = Array.isArray(parsed?.steps) ? parsed.steps : [];
+    const root =
+      parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+    const rawSteps: unknown[] = Array.isArray(root.steps) ? root.steps : [];
     const steps: ParsedAiStep[] = rawSteps
-      .filter((st: any) => st && this.allowedNodeSet.has(String(st.nodeType)))
-      .map((st: any) => ({
+      .filter(
+        (st): st is Record<string, unknown> =>
+          Boolean(st) &&
+          typeof st === 'object' &&
+          this.allowedNodeSet.has(String((st as Record<string, unknown>).nodeType))
+      )
+      .map((st) => ({
         nodeType: String(st.nodeType) as ValidNodeType,
         label: String(st.label || '').trim(),
         sourcePort:
@@ -248,20 +256,24 @@ Règles métier importantes :
             : ('out' as const),
         connectFromStepIndex:
           typeof st.connectFromStepIndex === 'number' ? st.connectFromStepIndex : undefined,
-        config: this.parseConfigEntries(st.configEntries),
+        config: this.parseConfigEntries(
+          Array.isArray(st.configEntries)
+            ? (st.configEntries as Array<{ key?: string; value?: string; valueType?: string }>)
+            : undefined
+        ),
       }));
 
-    const confidenceNum = Number(parsed?.confidence);
+    const confidenceNum = Number(root.confidence);
     const confidence = Number.isFinite(confidenceNum)
       ? Math.max(0.1, Math.min(1, confidenceNum))
       : 0.85;
 
     return {
-      workflowName: String(parsed?.workflowName || 'Workflow généré par IA').trim(),
-      description: String(parsed?.description || '').trim(),
+      workflowName: String(root.workflowName || 'Workflow généré par IA').trim(),
+      description: String(root.description || '').trim(),
       confidence,
-      reasoning: String(parsed?.reasoning || '').trim(),
-      distillationKeywords: String(parsed?.distillationKeywords || '').trim(),
+      reasoning: String(root.reasoning || '').trim(),
+      distillationKeywords: String(root.distillationKeywords || '').trim(),
       steps,
     };
   }
@@ -346,9 +358,9 @@ export class GeminiWorkflowService {
             responseSchema: this.promptBuilder.responseSchema,
           },
         });
-      } catch (err: any) {
+      } catch (err) {
         lastErr = err;
-        const status = Number(err?.status ?? err?.code ?? 0);
+        const status = getErrorStatus(err);
         const isTransient = status === 429 || status === 500 || status === 503;
         if (!isTransient || attempt === maxRetries) {
           throw err;
@@ -425,7 +437,7 @@ export class WorkflowAiServer {
         res.status(err.httpStatus).json({
           success: false,
           code: err.code,
-          error: err.message,
+          error: getErrorMessage(err),
         });
         return;
       }
@@ -433,7 +445,7 @@ export class WorkflowAiServer {
       const raw = err as { status?: number | string; code?: number | string; message?: string };
       const status = Number(raw?.status ?? raw?.code ?? 500);
       const message =
-        err instanceof Error ? err.message : 'Erreur inattendue lors de l’appel Gemini.';
+        err instanceof Error ? getErrorMessage(err) : 'Erreur inattendue lors de l’appel Gemini.';
       const wrapped = new AiUpstreamError(status, message);
       res.status(wrapped.httpStatus).json({
         success: false,

@@ -36,7 +36,7 @@ export const WorkflowSaveAsModal: React.FC<WorkflowSaveAsModalProps> = ({
           <div className="flex items-center gap-2">
             <CopyPlus size={16} className="text-sky-500" />
             <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
-              Sauvegarder sous un nouveau pipeline
+              Enregistrer dans mes modèles
             </h3>
           </div>
           <button
@@ -51,7 +51,7 @@ export const WorkflowSaveAsModal: React.FC<WorkflowSaveAsModalProps> = ({
         <div className="p-5 space-y-4">
           <div>
             <label className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
-              Nom du pipeline réutilisable
+              Nom du modèle réutilisable
             </label>
             <input
               autoFocus

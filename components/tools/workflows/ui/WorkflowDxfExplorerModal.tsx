@@ -26,6 +26,7 @@ import { DxfEntityGlyph } from './DxfEntityGlyph';
 
 export const COMPATIBLE_DXF_NODE_TYPES = new Set<WorkflowNodeType>([
   'source_query_entities',
+  'source_search_cad',
   'source_select_cad',
   'logic_filter',
 ]);
@@ -40,7 +41,7 @@ export interface DxfExplorerApplyPayload {
   searchTarget: string;
 }
 
-interface WorkflowDxfEntityExplorerProps {
+interface WorkflowDxfExplorerModalProps {
   open: boolean;
   initialEntity?: string;
   activeNode?: WorkflowNode | null;
@@ -50,7 +51,7 @@ interface WorkflowDxfEntityExplorerProps {
   onRefreshLayers: () => void;
   onRefreshBlocks: () => void;
   onApplyToActiveNode?: (payload: DxfExplorerApplyPayload) => void;
-  onCreateNode: (type: 'source_query_entities' | 'source_select_cad', payload: DxfExplorerApplyPayload) => void;
+  onCreateNode: (type: 'source_query_entities' | 'source_search_cad', payload: DxfExplorerApplyPayload) => void;
   onTestPrompt?: (prompt: string) => void;
   onClose: () => void;
 }
@@ -64,7 +65,7 @@ const ACI_PRESETS = [
   { code: '6', label: 'Magenta', swatch: 'bg-fuchsia-500' },
 ];
 
-export const WorkflowDxfEntityExplorer: React.FC<WorkflowDxfEntityExplorerProps> = ({
+export const WorkflowDxfExplorerModal: React.FC<WorkflowDxfExplorerModalProps> = ({
   open,
   initialEntity,
   activeNode,
@@ -109,7 +110,11 @@ export const WorkflowDxfEntityExplorer: React.FC<WorkflowDxfEntityExplorerProps>
       const cfg = activeNode.config || {};
       setLayer(String(cfg.layer || cfg.layerPattern || ''));
       setPattern(String(cfg.blockName || cfg.query || cfg.blockPattern || ''));
-      const cfgMax = Number(cfg.maxResults ?? cfg.filters?.maxResults);
+      const filters =
+        cfg.filters && typeof cfg.filters === 'object'
+          ? (cfg.filters as Record<string, unknown>)
+          : {};
+      const cfgMax = Number(cfg.maxResults ?? filters.maxResults);
       setMaxResults(Number.isFinite(cfgMax) && cfgMax > 0 ? cfgMax : 500);
       setNativeColor(String(cfg.nativeColor || ''));
     }
@@ -618,13 +623,13 @@ export const WorkflowDxfEntityExplorer: React.FC<WorkflowDxfEntityExplorerProps>
                 <button
                   type="button"
                   onClick={() => {
-                    onCreateNode('source_select_cad', currentPayload);
+                    onCreateNode('source_search_cad', currentPayload);
                     onClose();
                   }}
                   className="px-3.5 py-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 hover:border-sky-500 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap transition-colors"
                 >
                   <Search size={13} className="text-sky-500" />
-                  Créer nœud Sélection
+                  Créer nœud Recherche
                 </button>
 
                 {onTestPrompt && (

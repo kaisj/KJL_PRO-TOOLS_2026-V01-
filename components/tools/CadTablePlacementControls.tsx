@@ -1,3 +1,4 @@
+import { getErrorMessage } from '../../utils/errors';
 import React, { useState } from 'react';
 import { CheckCircle2, Crosshair, LocateFixed, MapPin, Navigation, ZoomIn, X, Loader2 } from 'lucide-react';
 import { CADService } from '../../bridge';
@@ -190,8 +191,8 @@ export const CadTableReceiptBanner: React.FC<ReceiptBannerProps> = ({
       if (!res?.success) {
         onZoomError?.(res?.error || 'Impossible de zoomer sur le tableau.');
       }
-    } catch (e: any) {
-      onZoomError?.(e?.message || String(e));
+    } catch (e) {
+      onZoomError?.(getErrorMessage(e));
     } finally {
       setIsZooming(false);
     }

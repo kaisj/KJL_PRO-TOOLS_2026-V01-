@@ -14,8 +14,23 @@ export class CadTableStrategy implements INodeStrategy {
 
   constructor(private readonly cadGateway: ICadGateway = CADService) {}
 
+  private isCoordinateTableConfig(cfg: Record<string, unknown>): boolean {
+    const mode = String(cfg.contentMode || '').trim().toLowerCase();
+    if (mode === 'coordinates') return true;
+    if (mode && mode !== 'auto') return false;
+    const hint = `${cfg.title || ''} ${cfg.headerType || ''} ${cfg.headerCount || ''}`;
+    return /coordonn|\bx\s*\/\s*y\s*\/\s*z\b/i.test(hint);
+  }
+
+  private formatTableCoord(value: unknown): string | null {
+    if (value === undefined || value === null || value === '') return null;
+    const num = typeof value === 'number' ? value : Number(String(value).replace(',', '.'));
+    if (!Number.isFinite(num)) return null;
+    return num.toFixed(3);
+  }
+
   private prepareTable(
-    cfg: Record<string, any>,
+    cfg: Record<string, unknown>,
     input: WorkflowPayload,
     activeFile?: string
   ) {
@@ -28,16 +43,41 @@ export class CadTableStrategy implements INodeStrategy {
             ? input.layers
             : input.entities;
 
-    const normalizedRows = rawRows.slice(0, 500).map((r: any, idx: number) => ({
-      name: String(
-        r?.name ??
-          r?.blockName ??
+    const coordinateMode = this.isCoordinateTableConfig(cfg);
+    const normalizedRows = (rawRows as unknown as ReadonlyArray<Record<string, unknown>>)
+      .slice(0, 500)
+      .map((r, idx) => {
+      const blockNameCandidate = r?.name ?? r?.blockName;
+      const rawType = String(r?.type ?? r?.layer ?? r?.color ?? 'Entité');
+      const displayType =
+        rawType === 'Static' ? 'Simple' : rawType === 'Dynamic' ? 'Dynamique' : rawType;
+      const name = String(
+        blockNameCandidate ??
           (r?.handle ? `${r?.entityType || 'Entité'} (${r.handle})` : r?.layer) ??
           `Ligne ${idx + 1}`
-      ),
-      count: String(r?.count ?? r?.total ?? r?.entityType ?? r?.totalLength ?? '1'),
-      type: String(r?.type ?? r?.layer ?? r?.color ?? 'Entité'),
-    }));
+      );
+      if (coordinateMode) {
+        const pt = PayloadUtils.extractPointCoords(r);
+        const xs = this.formatTableCoord(pt.x);
+        const ys = this.formatTableCoord(pt.y);
+        const zs = this.formatTableCoord(pt.z ?? 0);
+        const hasXY = xs !== null && ys !== null;
+        return {
+          index: String(idx + 1),
+          name,
+          ...(blockNameCandidate ? { previewName: String(blockNameCandidate) } : {}),
+          x: xs ?? '—',
+          y: ys ?? '—',
+          z: hasXY ? (zs ?? '0.000') : '—',
+        };
+      }
+      return {
+        name,
+        ...(blockNameCandidate ? { previewName: String(blockNameCandidate) } : {}),
+        count: String(r?.count ?? r?.total ?? r?.entityType ?? r?.totalLength ?? '1'),
+        type: displayType,
+      };
+    });
 
     const title = PayloadUtils.interpolateVars(
       String(cfg.title || 'Synthèse Workflow KJL'),
@@ -45,10 +85,10 @@ export class CadTableStrategy implements INodeStrategy {
       activeFile
     );
 
-    return { normalizedRows, title };
+    return { normalizedRows, title, coordinateMode };
   }
 
-  private resolvePlacement(cfg: Record<string, any>) {
+  private resolvePlacement(cfg: Record<string, unknown>) {
     const rawMode = String(cfg.placementMode || 'interactive').trim().toLowerCase();
     const placementMode: 'interactive' | 'coordinates' | 'view_center' =
       rawMode === 'coordinates' || rawMode === 'view_center' || rawMode === 'interactive'
@@ -77,7 +117,7 @@ export class CadTableStrategy implements INodeStrategy {
     callbacks: RunWorkflowCallbacks
   ): Promise<NodeExecutionResult> {
     const cfg = node.config || {};
-    const { normalizedRows, title } = this.prepareTable(
+    const { normalizedRows, title, coordinateMode } = this.prepareTable(
       cfg,
       input,
       callbacks.activeFile
@@ -92,7 +132,7 @@ export class CadTableStrategy implements INodeStrategy {
     return {
       output: input,
       branchTaken: 'out',
-      message: `[Simulation] Insérerait un Tableau AutoCAD « ${title} » (${normalizedRows.length} ligne(s), calque ${layer}) ${posLabel}.`,
+      message: `[Simulation] Insérerait un Tableau AutoCAD « ${title} » (${normalizedRows.length} ligne(s), calque ${layer}${coordinateMode ? ', colonnes X/Y/Z séparées' : ''}${cfg.includePreview ? ', avec colonne Aperçu' : ''}) ${posLabel}.`,
       processedCount: normalizedRows.length,
     };
   }
@@ -103,7 +143,11 @@ export class CadTableStrategy implements INodeStrategy {
     callbacks: RunWorkflowCallbacks
   ): Promise<NodeExecutionResult> {
     const cfg = node.config || {};
-    const { normalizedRows, title } = this.prepareTable(cfg, input, callbacks.activeFile);
+    const { normalizedRows, title, coordinateMode } = this.prepareTable(
+      cfg,
+      input,
+      callbacks.activeFile
+    );
 
     if (normalizedRows.length === 0) {
       return {
@@ -117,17 +161,34 @@ export class CadTableStrategy implements INodeStrategy {
     const { placementMode, insertionPoint, layer, textHeight, zoomAfterInsert } =
       this.resolvePlacement(cfg);
 
+    const includePreview = Boolean(cfg.includePreview);
+    const coordinateColumns: Array<{
+      key: string;
+      header: string;
+      widthFactor: number;
+      align: 'left' | 'center' | 'right';
+    }> | undefined = coordinateMode
+      ? [
+          { key: 'index', header: 'N°', widthFactor: 8, align: 'left' },
+          { key: 'x', header: 'X', widthFactor: 14, align: 'right' },
+          { key: 'y', header: 'Y', widthFactor: 14, align: 'right' },
+          { key: 'z', header: 'Z', widthFactor: 10, align: 'right' },
+        ]
+      : undefined;
     const res = await this.cadGateway.createCADTable(normalizedRows, {
       title,
       headerName: String(cfg.headerName || 'Élément / Calque'),
       headerCount: String(cfg.headerCount || 'Valeur / Qté'),
       headerType: String(cfg.headerType || 'Détail / Type'),
+      includePreview,
+      headerPreview: String(cfg.headerPreview || 'Aperçu').trim() || 'Aperçu',
       layer,
       textHeight,
       placementMode,
       interactivePlacement: placementMode === 'interactive',
       zoomAfterInsert,
       expectedDocument: callbacks.activeFile || undefined,
+      ...(coordinateColumns ? { columns: coordinateColumns } : {}),
       ...(insertionPoint ? { insertionPoint } : {}),
     });
 
@@ -161,7 +222,7 @@ export class CadTableStrategy implements INodeStrategy {
           }
         : input,
       branchTaken: 'out',
-      message: `Tableau AutoCAD « ${title} » inséré (${res?.rowCount ?? normalizedRows.length} ligne(s)${handleStr}${layerStr}${spaceStr}${coordStr}).`,
+      message: `Tableau AutoCAD « ${title} » inséré (${res?.rowCount ?? normalizedRows.length} ligne(s)${includePreview ? ', avec aperçu' : ''}${handleStr}${layerStr}${spaceStr}${coordStr}).`,
       processedCount: res?.rowCount ?? normalizedRows.length,
     };
   }
@@ -222,9 +283,11 @@ export class ExportExcelStrategy implements INodeStrategy {
     private readonly spreadsheetExporter: ISpreadsheetExporter = new XlsxSpreadsheetExporter()
   ) {}
 
-  private pick(obj: any, keys: string[]): unknown {
+  private pick(obj: unknown, keys: string[]): unknown {
+    if (!obj || typeof obj !== 'object') return undefined;
+    const record = obj as Record<string, unknown>;
     for (const key of keys) {
-      if (obj && obj[key] !== undefined && obj[key] !== null && obj[key] !== '') return obj[key];
+      if (record[key] !== undefined && record[key] !== null && record[key] !== '') return record[key];
     }
     return undefined;
   }
@@ -237,15 +300,20 @@ export class ExportExcelStrategy implements INodeStrategy {
     return Number.isFinite(number) ? number : undefined;
   }
 
-  private extractCoords(row: any): { x?: number; y?: number; z?: number } {
+  private extractCoords(row: unknown): { x?: number; y?: number; z?: number } {
+    const rowRecord: Record<string, unknown> =
+      row && typeof row === 'object' ? (row as Record<string, unknown>) : {};
     const pt =
-      row?.position ??
-      row?.insertionPoint ??
-      row?.basePoint ??
-      row?.coords ??
-      (row?.point && typeof row.point === 'object' ? row.point : undefined);
-    const arrPt = Array.isArray(pt) ? pt : undefined;
-    const objPt = pt && !Array.isArray(pt) && typeof pt === 'object' ? pt : undefined;
+      rowRecord.position ??
+      rowRecord.insertionPoint ??
+      rowRecord.basePoint ??
+      rowRecord.coords ??
+      (rowRecord.point && typeof rowRecord.point === 'object' ? rowRecord.point : undefined);
+    const arrPt = Array.isArray(pt) ? (pt as unknown[]) : undefined;
+    const objPt =
+      pt && !Array.isArray(pt) && typeof pt === 'object'
+        ? (pt as Record<string, unknown>)
+        : undefined;
     return {
       x: this.asNum(this.pick(row, ['x', 'X', 'posX', 'positionX', 'east', 'Easting']) ?? objPt?.x ?? objPt?.X ?? arrPt?.[0]),
       y: this.asNum(this.pick(row, ['y', 'Y', 'posY', 'positionY', 'north', 'Northing']) ?? objPt?.y ?? objPt?.Y ?? arrPt?.[1]),
@@ -270,7 +338,7 @@ export class ExportExcelStrategy implements INodeStrategy {
     return String(raw || '').split(/[\n,;]+/).map((column) => column.trim()).filter(Boolean);
   }
 
-  private normalizeProfile(cfg: Record<string, any>): 'auto' | 'coordinates' | 'quantities' | 'custom' {
+  private normalizeProfile(cfg: Record<string, unknown>): 'auto' | 'coordinates' | 'quantities' | 'custom' {
     const profile = String(cfg.exportProfile || 'auto').trim().toLowerCase();
     return profile === 'coordinates' || profile === 'quantities' || profile === 'custom'
       ? profile
@@ -278,7 +346,7 @@ export class ExportExcelStrategy implements INodeStrategy {
   }
 
   private normalizeSource(
-    cfg: Record<string, any>
+    cfg: Record<string, unknown>
   ): 'auto' | 'entities' | 'summaryRows' | 'blocks' | 'layers' | 'handles' {
     const source = String(cfg.dataSource || 'auto').trim();
     return source === 'entities' || source === 'summaryRows' || source === 'blocks' ||
@@ -288,14 +356,14 @@ export class ExportExcelStrategy implements INodeStrategy {
   }
 
   private selectSourceRows(
-    cfg: Record<string, any>,
+    cfg: Record<string, unknown>,
     input: WorkflowPayload,
     profile: 'auto' | 'coordinates' | 'quantities' | 'custom',
     onlyBlocks: boolean
-  ): Array<Record<string, any>> {
+  ): Array<Record<string, unknown>> {
     const handles = input.handles.map((handle) => ({ Handle: handle, handle }));
-    const sources: Record<string, Array<Record<string, any>>> = {
-      entities: input.entities as Array<Record<string, any>>,
+    const sources: Record<string, Array<Record<string, unknown>>> = {
+      entities: input.entities as unknown as Array<Record<string, unknown>>,
       summaryRows: input.summaryRows,
       blocks: input.blocks,
       layers: input.layers,
@@ -314,16 +382,17 @@ export class ExportExcelStrategy implements INodeStrategy {
       return chosen;
     }
     if ((profile === 'coordinates' || onlyBlocks) && input.entities.length > 0) {
-      return input.entities as Array<Record<string, any>>;
+      return input.entities as unknown as Array<Record<string, unknown>>;
     }
     return input.summaryRows.length ? input.summaryRows
-      : input.entities.length ? input.entities as Array<Record<string, any>>
+      : input.entities.length
+        ? (input.entities as unknown as Array<Record<string, unknown>>)
       : input.blocks.length ? input.blocks
       : input.layers.length ? input.layers
       : handles;
   }
 
-  private isBlockRow(row: Record<string, any>): boolean {
+  private isBlockRow(row: Record<string, unknown>): boolean {
     if (row && (row.totalLength !== undefined || row.totalArea !== undefined || row.visible !== undefined)) {
       return false;
     }
@@ -332,7 +401,7 @@ export class ExportExcelStrategy implements INodeStrategy {
     return type.includes('INSERT') || type.includes('BLOCK') || type === 'STATIC' || type === 'DYNAMIC' || Boolean(name);
   }
 
-  private isBlockSummaryRow(row: Record<string, any>): boolean {
+  private isBlockSummaryRow(row: Record<string, unknown>): boolean {
     if (!row || typeof row !== 'object') return false;
     if (this.pick(row, ['handle', 'Handle', 'HANDLE', 'id'])) return false;
     if (row.visible !== undefined || row.totalLength !== undefined || row.totalArea !== undefined) {
@@ -345,7 +414,7 @@ export class ExportExcelStrategy implements INodeStrategy {
     return type === 'static' || type === 'dynamic' || type.includes('block') || hasCount;
   }
 
-  private aggregateRows(rows: Array<Record<string, any>>, groupBy: string): Array<Record<string, any>> {
+  private aggregateRows(rows: Array<Record<string, unknown>>, groupBy: string): Array<Record<string, unknown>> {
     const aliases: Record<string, string[]> = {
       blockName: ['blockName', 'Bloc', 'name', 'Name'],
       layer: ['layer', 'Layer', 'Calque'],
@@ -353,7 +422,7 @@ export class ExportExcelStrategy implements INodeStrategy {
       name: ['name', 'Name', 'blockName', 'Bloc'],
     };
     const keys = aliases[groupBy] || [groupBy, groupBy.toLowerCase(), groupBy.toUpperCase()];
-    const groups = new Map<string, { sample: Record<string, any>; count: number }>();
+    const groups = new Map<string, { sample: Record<string, unknown>; count: number }>();
     for (const row of rows) {
       const key = String(this.pick(row, keys) ?? '(vide)').trim() || '(vide)';
       const rowQty = this.asNum(this.pick(row, ['count', 'Count', 'total', 'Quantite']));
@@ -396,18 +465,18 @@ export class ExportExcelStrategy implements INodeStrategy {
 
   private async buildCoordIndex(
     enabled: boolean,
-    rows: Array<Record<string, any>>,
+    rows: Array<Record<string, unknown>>,
     input: WorkflowPayload,
     activeFile?: string
   ): Promise<{
     index: Map<string, { x?: number; y?: number; z?: number; name?: string; layer?: string; type?: string; handle?: string }>;
-    instances: Array<Record<string, any>>;
+    instances: Array<Record<string, unknown>>;
     defPoints: Map<string, { x?: number; y?: number; z?: number }>;
     warnings: string[];
   }> {
     const index = new Map<string, { x?: number; y?: number; z?: number; name?: string; layer?: string; type?: string; handle?: string }>();
     const defPoints = new Map<string, { x?: number; y?: number; z?: number }>();
-    const instances: Array<Record<string, any>> = [];
+    const instances: Array<Record<string, unknown>> = [];
     const warnings: string[] = [];
     if (!enabled) return { index, instances, defPoints, warnings };
 
@@ -417,12 +486,14 @@ export class ExportExcelStrategy implements INodeStrategy {
       rows.some((r) => r?.isXrefContent || r?.isXref || r?.isXRef)
     );
     const seenHandles = new Set<string>();
-    const pushInstance = (raw: any, forcedBlockName?: string, forcedType?: string) => {
-      const handle = this.normalizeHandle(raw?.handle || raw?.Handle);
+    const pushInstance = (raw: unknown, forcedBlockName?: string, forcedType?: string) => {
+      const rec: Record<string, unknown> =
+        raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+      const handle = this.normalizeHandle(rec.handle || rec.Handle);
       const coords = this.extractCoords(raw);
-      const name = String(forcedBlockName || raw?.name || raw?.blockName || raw?.BlockName || '').trim();
-      const layer = String(raw?.layer || raw?.Layer || '').trim();
-      const type = String(forcedType || raw?.type || raw?.Type || (raw?.dynamicName ? 'DynamicBlockReference' : 'BlockReference'));
+      const name = String(forcedBlockName || rec.name || rec.blockName || rec.BlockName || '').trim();
+      const layer = String(rec.layer || rec.Layer || '').trim();
+      const type = String(forcedType || rec.type || rec.Type || (rec.dynamicName ? 'DynamicBlockReference' : 'BlockReference'));
       const item = {
         handle,
         Handle: handle,
@@ -447,17 +518,18 @@ export class ExportExcelStrategy implements INodeStrategy {
 
     try {
       const response = await this.cadGateway.getBlockInsertionPoints({ includeXrefs, allInstances: true });
-      const rawInstances = Array.isArray(response)
-        ? response
-        : Array.isArray((response as any)?.items)
-          ? (response as any).items
+      const responseUnknown: unknown = response;
+      const rawInstances: unknown[] | null = Array.isArray(responseUnknown)
+        ? responseUnknown
+        : Array.isArray((responseUnknown as { items?: unknown })?.items)
+          ? ((responseUnknown as { items: unknown[] }).items)
           : null;
       if (rawInstances) {
         for (const point of rawInstances) {
           pushInstance(point);
         }
       } else if (response && typeof response === 'object') {
-        for (const [blockName, pt] of Object.entries(response as Record<string, any>)) {
+        for (const [blockName, pt] of Object.entries(response as Record<string, unknown>)) {
           if (pt && typeof pt === 'object') {
             const c = this.extractCoords(pt);
             if (c.x !== undefined || c.y !== undefined || c.z !== undefined) {
@@ -547,13 +619,13 @@ export class ExportExcelStrategy implements INodeStrategy {
   }
 
   private projectRow(
-    row: Record<string, any>,
+    row: Record<string, unknown>,
     index: number,
     columns: string[],
     coordIndex: Map<string, { x?: number; y?: number; z?: number; name?: string; layer?: string; type?: string }>,
     defPoints: Map<string, { x?: number; y?: number; z?: number }>,
     includeCoordinates: boolean
-  ): Record<string, any> {
+  ): Record<string, unknown> {
     const handle = String(this.pick(row, ['handle', 'Handle', 'HANDLE', 'id']) || '').trim();
     const point = handle ? this.getCoordEntry(coordIndex, handle) : undefined;
     const blockLabel = String(this.pick(row, ['blockName', 'Bloc', 'name', 'Name']) || point?.name || '').trim();
@@ -563,7 +635,7 @@ export class ExportExcelStrategy implements INodeStrategy {
     const y = rowCoords.y ?? point?.y ?? defFallback?.y;
     const z = rowCoords.z ?? point?.z ?? defFallback?.z ?? (x !== undefined && y !== undefined ? 0 : undefined);
 
-    const base: Record<string, any> = {
+    const base: Record<string, unknown> = {
       ...row,
       Index: index + 1,
       Handle: handle,
@@ -585,7 +657,7 @@ export class ExportExcelStrategy implements INodeStrategy {
       base.Z = z ?? '';
     }
     if (columns.length === 0) return base;
-    const projected: Record<string, any> = {};
+    const projected: Record<string, unknown> = {};
     for (const column of columns) {
       projected[column] = this.pick(base, [column, column.toLowerCase(), column.toUpperCase()]) ?? '';
     }
@@ -594,7 +666,7 @@ export class ExportExcelStrategy implements INodeStrategy {
 
   private buildSummarySheetRows(
     input: WorkflowPayload,
-    sourceSummaryRows: Array<Record<string, any>>
+    sourceSummaryRows: Array<Record<string, unknown>>
   ): Array<Record<string, unknown>> {
     const raw = input.blocks.length > 0 ? input.blocks : sourceSummaryRows;
     return raw
@@ -609,12 +681,12 @@ export class ExportExcelStrategy implements INodeStrategy {
   }
 
   private async buildRows(
-    cfg: Record<string, any>,
+    cfg: Record<string, unknown>,
     input: WorkflowPayload,
     callbacks: RunWorkflowCallbacks | undefined,
     enrichCoordinatesFromCad: boolean
   ): Promise<{
-    rows: Array<Record<string, any>>;
+    rows: Array<Record<string, unknown>>;
     extraSheets: Array<{ sheetName: string; rows: Array<Record<string, unknown>> }>;
     wantsCoordinates: boolean;
     profile: string;
@@ -627,7 +699,7 @@ export class ExportExcelStrategy implements INodeStrategy {
     const hasBlockRows =
       input.blocks.length > 0 ||
       input.blockNames.length > 0 ||
-      input.entities.some((e) => this.isBlockRow(e));
+      input.entities.some((e) => this.isBlockRow(e as unknown as Record<string, unknown>));
     const hasPointOrCurveRows = input.entities.some((e) =>
       /point|polyline|line|circle|arc|spline/i.test(String(e.entityType || ''))
     );
@@ -642,7 +714,7 @@ export class ExportExcelStrategy implements INodeStrategy {
     if (!rows.length && input.handles.length && includeCoordinates) {
       rows = input.handles.map((handle) => ({ Handle: handle, handle }));
     }
-    const isDeferredBlockCheck = (row: Record<string, any>): boolean => {
+    const isDeferredBlockCheck = (row: Record<string, unknown>): boolean => {
       if (this.isBlockRow(row)) return true;
       const hasHandle = Boolean(this.pick(row, ['handle', 'Handle', 'HANDLE', 'id']));
       const hasKnownType = Boolean(this.pick(row, ['entityType', 'type', 'Type']));

@@ -1,3 +1,4 @@
+import { VALID_CAD_ENTITY_VALUES } from '../cadEntities';
 import { autoLayoutWorkflow, createWorkflowNode, getCatalogItem } from '../workflowTemplates';
 import type {
   WorkflowDefinition,
@@ -10,10 +11,7 @@ import { DXF_ENTITY_FILTER_OPTIONS } from '../workflowDxfEntities';
 import { TextNormalizer } from './TextNormalizer';
 import type { IntentMatch, WorkflowPromptChip } from './types';
 
-const VALID_ENTITY_TYPES = new Set([
-  'ALL',
-  ...DXF_ENTITY_FILTER_OPTIONS.map((option) => option.value),
-]);
+const VALID_ENTITY_TYPES = VALID_CAD_ENTITY_VALUES;
 
 const DESTRUCTIVE_NODE_TYPES = new Set<WorkflowNodeType>([
   'action_drawing_cleanup',
@@ -72,29 +70,112 @@ export class WorkflowGraphBuilder {
   }
 
   public suggestName(prompt: string, nodes: WorkflowNode[]): string {
-    const s = this.normalizer.normalize(prompt);
-    if (s.includes('coordonne') && (s.includes('excel') || s.includes('csv'))) {
-      return 'Export coordonnées (workflow généré)';
+    const parts: string[] = [];
+    const push = (value: string) => {
+      const clean = value.trim();
+      if (clean && !parts.includes(clean)) parts.push(clean);
+    };
+    const colorLabels: Record<string, string> = {
+      '1': 'Rouge',
+      '2': 'Jaune',
+      '3': 'Vert',
+      '4': 'Cyan',
+      '5': 'Bleu',
+      '6': 'Magenta',
+      '7': 'Blanc',
+    };
+    const targetLabels: Record<string, string> = {
+      block: 'Blocs',
+      layer: 'Calques',
+      text: 'Textes',
+      entity: 'Entités',
+    };
+
+    for (const node of nodes) {
+      const cfg = node.config || {};
+      switch (node.type) {
+        case 'source_search_cad': {
+          const query = String(cfg.query || '').trim();
+          const target = String(cfg.searchTarget || 'block').toLowerCase();
+          if (query) push(`${targetLabels[target] || 'Éléments'} ${query}`);
+          else push('Recherche AutoCAD');
+          break;
+        }
+        case 'source_scan_blocks':
+          push('Scan blocs');
+          break;
+        case 'source_query_entities':
+          push('Entités DWG');
+          break;
+        case 'source_select_cad':
+          if (nodes.length > 1) push('Sélection AutoCAD');
+          break;
+        case 'action_colorize_blocks': {
+          const color = String(cfg.color || '').trim();
+          if (colorLabels[color]) push(colorLabels[color]);
+          else if (color) push(`Couleur ${color}`);
+          break;
+        }
+        case 'action_highlight_blocks':
+          push('Surbrillance');
+          break;
+        case 'action_drawing_cleanup':
+          push('Nettoyage DWG');
+          break;
+        case 'action_purge_blocks':
+          push('Purge blocs');
+          break;
+        case 'action_replace_blocks':
+          push('Remplacement blocs');
+          break;
+        case 'action_distribute_polyline':
+          push('Calepinage');
+          break;
+        case 'action_edit_attributes':
+          push('Attributs');
+          break;
+        case 'action_transform_handles':
+          push('Transformation');
+          break;
+        case 'action_cad_command':
+          push('Chaîne AutoCAD');
+          break;
+        case 'logic_condition':
+          push('Conditionnel');
+          break;
+        case 'output_cad_table': {
+          const mode = String(cfg.contentMode || '').toLowerCase();
+          const title = String(cfg.title || '');
+          if (mode === 'coordinates' || /coordonn/i.test(title)) push('Tableau coordonnées');
+          else push('Tableau AutoCAD');
+          break;
+        }
+        case 'output_export_excel':
+          push(String(cfg.format || '').toLowerCase() === 'csv' ? 'Export CSV' : 'Export Excel');
+          break;
+        case 'output_zoom_entities':
+          push('Zoom AutoCAD');
+          break;
+        case 'output_summary_report':
+          push('Bilan');
+          break;
+        default:
+          break;
+      }
     }
-    if (s.includes('quantitatif') && (s.includes('excel') || s.includes('csv'))) {
-      return 'Quantitatif blocs (workflow généré)';
+
+    const composed = parts.slice(0, 4).join(' · ');
+    if (composed) return composed;
+
+    const fallback = String(prompt || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/[.,;:!?]+$/g, '');
+    if (fallback) {
+      const short = fallback.length > 56 ? `${fallback.slice(0, 55).trim()}…` : fallback;
+      return short.charAt(0).toUpperCase() + short.slice(1);
     }
-    if (nodes.some((n) => n.type === 'logic_condition')) {
-      return 'Workflow conditionnel (généré)';
-    }
-    if (nodes.some((n) => n.type === 'action_distribute_polyline')) {
-      return 'Calepinage polyligne (généré)';
-    }
-    if (nodes.some((n) => n.type === 'action_edit_attributes')) {
-      return 'Édition attributs (généré)';
-    }
-    if (nodes.some((n) => n.type === 'output_export_excel')) {
-      return 'Workflow export généré';
-    }
-    if (nodes.some((n) => n.type === 'action_transform_handles')) {
-      return 'Workflow transformation généré';
-    }
-    return 'Workflow généré depuis commande';
+    return 'Nouveau workflow';
   }
 
   public buildNodeForIntent(intent: IntentMatch): { node: WorkflowNode; warning?: string } {
@@ -146,6 +227,70 @@ export class WorkflowGraphBuilder {
         if (n.config.layer) n.label = `Requête (${n.config.layer})`;
         else if (n.config.blockName) n.label = `Requête (${n.config.blockName})`;
         return { node: n };
+      }
+      case 'source_search': {
+        const n = createWorkflowNode('source_search_cad', 40, 80);
+        const query = String(intent.params.query ?? '').trim();
+        const searchTarget = String(intent.params.searchTarget || 'block');
+        const matchMode = String(intent.params.matchMode || 'contains');
+        n.config = {
+          ...n.config,
+          query,
+          searchTarget,
+          matchMode,
+          ...(intent.params.entityType && VALID_ENTITY_TYPES.has(String(intent.params.entityType))
+            ? { entityType: String(intent.params.entityType) }
+            : {}),
+          ...(intent.params.layer ? { layer: String(intent.params.layer) } : {}),
+          caseSensitive: Boolean(intent.params.caseSensitive),
+          ...(intent.params.highlightInCad !== undefined
+            ? { highlightInCad: Boolean(intent.params.highlightInCad) }
+            : {}),
+          ...(intent.params.zoomFirst !== undefined
+            ? { zoomFirst: Boolean(intent.params.zoomFirst) }
+            : {}),
+          ...(typeof intent.params.maxResults === 'number'
+            ? { maxResults: intent.params.maxResults }
+            : {}),
+          ...(intent.params.nativeExecutionMode
+            ? { nativeExecutionMode: intent.params.nativeExecutionMode }
+            : {}),
+          ...(intent.params.nativeTargetLayer
+            ? { nativeTargetLayer: String(intent.params.nativeTargetLayer) }
+            : {}),
+          ...(intent.params.nativeColor
+            ? { nativeColor: String(intent.params.nativeColor) }
+            : {}),
+          ...(Array.isArray(intent.params.preferredNativeTools)
+            ? { preferredNativeTools: intent.params.preferredNativeTools }
+            : {}),
+        };
+        const targetWords: Record<string, string> = {
+          block: 'bloc',
+          text: 'texte',
+          dimension: 'cotations',
+          mleader: 'repères',
+          hatch: 'hachures',
+          layer: 'calque',
+          polyline: 'polylignes',
+          line: 'lignes',
+          circle: 'cercles',
+          arc: 'arcs',
+          handle: 'handle',
+        };
+        const targetWord = targetWords[searchTarget] || '';
+        if (query) {
+          n.label = targetWord ? `Chercher ${targetWord} « ${query} »` : `Chercher « ${query} »`;
+        } else if (targetWord) {
+          n.label = n.config.layer
+            ? `Chercher ${targetWord} (${n.config.layer})`
+            : `Chercher ${targetWord}`;
+        } else if (searchTarget === 'entity' && n.config.entityType && n.config.entityType !== 'ALL') {
+          n.label = n.config.layer
+            ? `Chercher ${n.config.entityType} (${n.config.layer})`
+            : `Chercher ${n.config.entityType}`;
+        }
+        return { node: n, warning: intent.warning };
       }
       case 'source_scan_blocks': {
         const n = createWorkflowNode('source_scan_blocks', 40, 80);
@@ -254,12 +399,19 @@ export class WorkflowGraphBuilder {
         const n = createWorkflowNode('action_cad_command', 40, 80);
         n.config = {
           ...n.config,
+          ...(intent.params.presetId ? { presetId: String(intent.params.presetId) } : {}),
           command: String(intent.params.command || n.config.command || ''),
-          argsText: String(intent.params.argsText || ''),
+          argsText: String(intent.params.argsText ?? ''),
           selectionMode: intent.params.selectionMode || 'pickfirst',
+          ...(intent.params.outputCaptureMode
+            ? { outputCaptureMode: intent.params.outputCaptureMode }
+            : {}),
         };
         if (n.config.command) {
-          n.label = `Commande ${String(n.config.command).replace(/^_+\./, '')}`;
+          n.label =
+            intent.label && intent.label.startsWith('Commande ')
+              ? intent.label
+              : intent.label || `Commande ${String(n.config.command).replace(/^_+\./, '')}`;
         }
         return { node: n, warning: intent.warning };
       }
@@ -308,6 +460,9 @@ export class WorkflowGraphBuilder {
       case 'cad_table': {
         const n = createWorkflowNode('output_cad_table', 40, 80);
         n.config = { ...n.config, ...intent.params };
+        if (String(intent.params.contentMode || '') === 'coordinates') {
+          n.label = 'Tableau des coordonnées';
+        }
         return { node: n };
       }
       case 'takeoff': {
@@ -423,7 +578,7 @@ export class WorkflowGraphBuilder {
   public shouldPrependImplicitSelect(firstSegment: string): boolean {
     const firstNorm = this.normalizer.normalize(firstSegment);
     const firstHasExplicitSource =
-      /\b(requete|rechercher|chercher|selection|selectionne|selectionnee|selected|scanner|scan|lire|lister|handles|query|tous|toutes|vue|mettre|exporter|coloriser|surbrillance)\b/.test(
+      /\b(requete|rechercher|recherche|chercher|cherche|hercher|trouver|trouve|localiser|localise|reperer|repere|search|find|locate|selection|selectionne|selectionnee|selected|scanner|scan|lire|lister|handles|query|tous|toutes|vue|mettre|exporter|coloriser|colorize|colorizer|encadrer|entourer|surbrillance)\b/.test(
         firstNorm
       );
     return (

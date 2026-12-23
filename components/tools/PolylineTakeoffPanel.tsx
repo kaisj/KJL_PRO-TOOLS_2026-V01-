@@ -165,7 +165,9 @@ const PolylineTakeoffPanel: React.FC<PolylineTakeoffPanelProps> = ({
           <label className={labelClass}>Source Surface</label>
           <select
             value={areaMode}
-            onChange={(e) => onAreaModeChange(e.target.value as any)}
+            onChange={(e) =>
+              onAreaModeChange(e.target.value as 'auto' | 'curves' | 'hatch' | 'sum')
+            }
             className={inputClass}
           >
             <option value="auto">Auto (Contours/Hach.)</option>
