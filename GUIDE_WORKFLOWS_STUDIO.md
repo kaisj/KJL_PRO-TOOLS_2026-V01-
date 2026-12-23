@@ -50,6 +50,12 @@ L’export Excel/CSV peut produire un tableau orienté **coordonnées** (X/Y/Z) 
 ### 5) Correctif UX
 - Le scroll dans la liste **« Chaîner une étape »** ne zoome plus le canevas quand le pointeur est au-dessus du menu.
 
+### 6) Exécution en lot multi-DWG (NOUVEAU)
+Le bouton **Lot…** de la barre supérieure ouvre une fenêtre pour exécuter le workflow courant sur **plusieurs dessins déjà ouverts dans AutoCAD** (un onglet par dessin), avec point de restauration par fichier. Voir §10.
+
+### 7) Enregistreur de macro → workflow (NOUVEAU)
+Le bouton **Macro…** de la barre supérieure capture les commandes exécutées dans AutoCAD pendant un enregistrement et les transforme en étapes **Commande AutoCAD** chaînées, prêtes à être ajustées. Voir §11.
+
 ---
 
 ## 1. Vue d'ensemble de l'interface
@@ -62,6 +68,8 @@ L'espace de travail est organisé en 6 zones :
    - **Modèles & Pipelines** (modèles prêts, pipelines sauvegardés, recherche, favoris, insertion `+`)
    - **Sauvegarder / Sauvegarder sous… / Importer / Exporter** (`.kjlflow.json`)
    - Mode **Simulation** / **AutoCAD Réel**
+   - **Lot…** (exécution multi-DWG, voir §10)
+   - **Macro…** (enregistreur de macro → workflow, voir §11)
    - **Simuler / Exécuter / Arrêter**
 
 2. **Commande workflow (Texte → Graphe)** *(nouveau)*
@@ -244,6 +252,7 @@ Dans l'inspecteur du nœud **Commande AutoCAD** :
 ### Limite d'annulation
 - L'annulation automatique peut supprimer les **entités créées** (copies/miroirs) si enregistrées.
 - Les transformations destructives géométriques (déplacer/effacer/miroir avec suppression source) ne sont pas entièrement restaurables automatiquement (pas d'undo géométrique complet).
+- Pour revenir à l'état complet du fichier avant l'exécution, utiliser le **point de restauration DWG** (bouton « Restaurer le DWG » dans le journal, voir §8).
 
 ---
 
@@ -273,6 +282,14 @@ Le mode coordonnées est activé automatiquement dans les cas prévus (ex. comma
 - Certaines actions (ex. modification de propriétés) enregistrent un état pour restauration
 - Les copies créées par transformation peuvent être supprimées lors du revert (si tracées)
 
+### Point de restauration DWG automatique
+- Avant chaque exécution **réelle** (hors Simulation) d'un workflow qui peut modifier le dessin (nœuds `action_*` ou `Tableau CAD` actifs), le serveur copie automatiquement le `.dwg` / `.dxf` actif dans `.kjl_cache/workflow_backups/`.
+- Un workflow qui ne lit que des données (sources, filtres, exports, simulation) ne crée pas de sauvegarde inutile.
+- Le journal affiche une ligne « Point de restauration » puis un bouton vert **Restaurer le DWG** : il remet le fichier sur le disque dans l'état d'avant l'exécution (plus complet que l'annulation des propriétés).
+- Seuls les **20 derniers** points de restauration sont conservés ; les plus anciens sont supprimés automatiquement.
+- La restauration remplace le fichier sur le disque : si le dessin est ouvert dans AutoCAD, **fermez-le sans enregistrer puis rouvrez-le** pour voir la version restaurée. Si Windows verrouille le fichier, l'app propose de fermer le dessin et de réessayer.
+- Si la sauvegarde échoue (dessin jamais enregistré, serveur indisponible…), un avertissement s'affiche et le workflow s'exécute quand même, sans filet.
+
 ### Conseils de fiabilité
 - Filtrer tôt (bloc/calque/type) avant les actions en lot
 - Sur gros DWG, limiter les résultats (`maxResults`) en amont
@@ -290,10 +307,81 @@ Le mode coordonnées est activé automatiquement dans les cas prévus (ex. comma
 
 ---
 
-## 10. Dépannage rapide
+## 10. Exécution en lot multi-DWG
+
+Le mode **Lot** applique le workflow courant à plusieurs dessins sans les ouvrir un par un.
+
+### Comment l'utiliser
+1. Cliquer **Lot…** dans la barre supérieure (à côté de Exécuter / Simuler).
+2. La fenêtre liste les **dessins déjà ouverts** dans AutoCAD : cocher ceux à traiter (tous cochés par défaut), filtrer par nom, ou ajouter un nom manuellement (utile en Simulation si AutoCAD est hors ligne).
+3. Choisir les options :
+   - **Continuer le lot si un dessin échoue** (activé par défaut)
+   - **Revenir au dessin initialement actif à la fin du lot** (activé par défaut)
+4. Cliquer **Lancer sur N dessin(s)**.
+
+### Déroulement pour chaque dessin
+1. **Activation** du dessin dans AutoCAD (onglet basculé automatiquement).
+2. **Point de restauration** du fichier (en mode réel, si le workflow modifie le dessin et que le fichier est enregistré sur le disque).
+3. **Exécution** du pipeline sur ce dessin (le journal et le graphe affichent l'avancement sur le dessin en cours).
+4. Enchaînement sur le dessin suivant.
+
+La fenêtre affiche la progression et, pour chaque dessin : statut (En attente / Activation / Sauvegarde / Exécution / Réussi / Erreur / Arrêté / Ignoré), durée, nombre d'étapes, message d'erreur éventuel et bouton **Restaurer** si un point de restauration a été créé.
+
+### Points importants
+- **Dessins déjà ouverts uniquement** : le lot bascule entre les onglets du dessin ouvert dans AutoCAD ; il n'ouvre pas de fichiers depuis le disque.
+- **Enregistrement** : si le workflow modifie le dessin et que vous voulez sauvegarder, incluez une commande d'enregistrement (ex. `QSAVE`) dans le pipeline. Sinon, les modifications restent non enregistrées dans chaque onglet.
+- **Sécurité / annulation** : en lot, l'annulation « Annuler (n) » par entités n'est pas utilisée (elle agirait sur un mauvais dessin). L'annulation se fait **par dessin** via le bouton **Restaurer** de chaque ligne (remise du `.dwg` dans l'état d'avant le lot ; fermer puis rouvrir le dessin dans AutoCAD pour voir la version restaurée).
+- **Dessin non enregistré** : pas de point de restauration possible ; un avertissement s'affiche pour cette ligne.
+- **Validation manuelle** : si le workflow contient une étape *Validation Manuelle*, le lot se met en pause et affiche la bannière de validation (dans la fenêtre Lot et dans le Studio) avec le nom du dessin concerné.
+- **Arrêt** : le bouton **Arrêter le lot** (ou Arrêter dans la barre) stoppe après l'étape en cours ; les dessins non traités passent en « Ignoré ».
+- **Mode Simulation** : le pipeline est simulé pour chaque dessin sélectionné, sans activer ni modifier les dessins.
+- La fenêtre peut être fermée pendant l'exécution : le lot continue et reste visible via le journal.
+
+---
+
+## 11. Enregistreur de macro → workflow
+
+L'enregistreur capture les commandes que vous exécutez réellement dans AutoCAD et les convertit en un workflow éditable.
+
+### Comment l'utiliser
+1. Cliquer **Macro…** dans la barre supérieure (bouton rouge, à côté de Lot…).
+2. Cliquer **Démarrer l'enregistrement** : le voyant **REC** et un chronomètre s'affichent, avec la liste des commandes captées en direct.
+3. Retourner dans AutoCAD et effectuer vos commandes normalement (ligne de commande, ruban, outils).
+4. Revenir dans la fenêtre et cliquer **Arrêter** : la liste passe en revue éditable.
+
+### Revue avant génération
+Pour chaque commande captée, vous pouvez :
+- **Cocher / décocher** l'étape pour l'inclure ou l'exclure du workflow ;
+- Modifier le **nom de commande** (normalisé en `_.COMMANDE` pour fonctionner en version française ou anglaise) ;
+- Modifier les **arguments / sous-commandes** (1 ligne = 1 réponse AutoCAD, `<ENTER>` pour valider) ;
+- Supprimer une ligne.
+
+Repères affichés par ligne : **recette reconnue** (arguments préremplis), **Arguments non captés**, **Interactif** ou **Destructif**. Les commandes à boîte de dialogue connues (ex. `PURGE`, `HATCH`, `LAYER`) sont automatiquement converties en variante ligne de commande (`-PURGE`, `-HATCH`, `-LAYER`…).
+
+### Génération du workflow
+- **Destination** : *Remplacer le graphe actuel* ou *Ajouter à la suite du graphe* (les étapes sont chaînées automatiquement et insérées après les nœuds existants).
+- **Validation manuelle** : une étape *Validation Manuelle* peut être ajoutée avant la macro (cochée d'office si une commande destructive a été captée).
+- Le workflow généré s'appelle `Macro AutoCAD HH:MM`, reste un brouillon éditable et **ne lance aucune exécution AutoCAD** lors de la génération.
+
+### Ce qui est capté (et ce qui ne l'est pas)
+- **Capté** : le nom de chaque commande exécutée dans AutoCAD (global, hors commandes internes du plugin), avec le dessin, le calque courant et l'heure. Le plugin conserve les **25 dernières** commandes ; l'app les relève chaque seconde pendant l'enregistrement.
+- **Non capté** : les réponses aux invites (sélection d'objets, coordonnées, options). Les recettes connues (QSAVE, AUDIT, -PURGE, ZOOM, etc.) fournissent des arguments par défaut à adapter.
+- L'enregistrement **ne modifie pas le dessin**. Fermer la fenêtre arrête l'enregistrement.
+- Si le pont AutoCAD est momentanément injoignable, un avertissement s'affiche et la capture reprend automatiquement dès le rétablissement.
+
+### Bon usage
+- Enregistrez une action simple et reproductible (ex. `-PURGE` → `AUDIT` → `QSAVE`), puis **testez en Simulation** avant l'exécution réelle.
+- Pour les commandes interactives (sélection, points), complétez les arguments ou préférez les nœuds dédiés (Transformer, Modifier Propriétés, Purger Blocs…).
+- Le workflow généré peut ensuite être sauvegardé, exporté en `.kjlflow.json` ou exécuté en **lot multi-DWG**.
+
+---
+
+## 12. Dépannage rapide
 
 - **Le prompt génère un workflow incomplet** : cliquer **Aperçu**, lire les avertissements, puis compléter dans l'inspecteur.
 - **Le scroll du menu « Chaîner une étape » zoomait la vue** : corrigé (le menu capture la molette).
 - **Une commande AutoCAD se bloque** : vérifier les sous-commandes (`<ENTER>`, options manquantes), utiliser une variante `-` (ligne de commande) si possible.
 - **L’alias PGP ne s’applique pas** : importer un `.pgp` valide puis cliquer l’alias détecté pour appliquer la commande canonique.
 - **L’export coordonnées n’a pas toutes les XYZ** : dépend des données disponibles dans le flux/source et du contexte DWG (enrichissement best-effort).
+- **Le lot ne trouve aucun dessin** : vérifier qu'AutoCAD est connecté et que les dessins sont ouverts ; sinon ajouter les noms manuellement (Simulation) ou actualiser la liste.
+- **L’enregistreur de macro ne capte rien** : vérifier que le pont AutoCAD est connecté, que l'enregistrement est bien en cours, et que des commandes ont été exécutées entre Démarrer et Arrêter (hors commandes internes KJL).

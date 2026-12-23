@@ -119,6 +119,60 @@ export interface WorkflowRevertRecord {
   createdHandles?: string[];
 }
 
+export interface WorkflowRestorePoint {
+  id: string;
+  originalPath: string;
+  originalName: string;
+  backupFile?: string;
+  workflowName?: string;
+  createdAt: string;
+  sizeBytes?: number;
+}
+
+export type WorkflowBatchTargetStatus =
+  | 'pending'
+  | 'activating'
+  | 'backup'
+  | 'running'
+  | 'success'
+  | 'error'
+  | 'aborted'
+  | 'skipped';
+
+export interface WorkflowBatchTargetResult {
+  id: string;
+  name: string;
+  path: string;
+  isActive: boolean;
+  status: WorkflowBatchTargetStatus;
+  message?: string;
+  error?: string;
+  durationMs?: number;
+  done: number;
+  errors: number;
+  total: number;
+  restorePoint?: WorkflowRestorePoint | null;
+  backupWarning?: string;
+  restored?: boolean;
+  restoring?: boolean;
+}
+
+export interface WorkflowBatchState {
+  workflowName: string;
+  dryRun: boolean;
+  startedAt: number;
+  finishedAt?: number;
+  status: 'running' | 'done' | 'aborted';
+  continueOnError: boolean;
+  targets: WorkflowBatchTargetResult[];
+}
+
+export interface WorkflowBatchTargetInput {
+  name: string;
+  path?: string;
+  is_active?: boolean;
+}
+
 export interface NativeStepFeedback {
   id: string;
   command: string;

@@ -9,10 +9,15 @@ import {
   History,
   RotateCcw,
   Search,
+  ShieldCheck,
 } from 'lucide-react';
 import { exportWorkflowLogsToCsv } from '../editor/WorkflowScriptExporter';
 import type { WorkflowRunHistoryEntry } from '../hooks/useWorkflowExecution';
-import type { WorkflowLogEntry, WorkflowRevertRecord } from '../workflowTypes';
+import type {
+  WorkflowLogEntry,
+  WorkflowRestorePoint,
+  WorkflowRevertRecord,
+} from '../workflowTypes';
 
 interface WorkflowLogsDrawerProps {
   showLogsDrawer: boolean;
@@ -21,11 +26,14 @@ interface WorkflowLogsDrawerProps {
   dryRun: boolean;
   revertRecords: WorkflowRevertRecord[];
   isReverting: boolean;
+  restorePoint: WorkflowRestorePoint | null;
+  isRestoringBackup: boolean;
   runLogs: WorkflowLogEntry[];
   runHistory?: WorkflowRunHistoryEntry[];
   totalDurationMs?: number | null;
   onToggleDrawer: () => void;
   onRevertChanges: () => void;
+  onRestoreBackup: () => void;
   onFocusNode?: (nodeId: string) => void;
 }
 
@@ -36,11 +44,14 @@ export const WorkflowLogsDrawer: React.FC<WorkflowLogsDrawerProps> = ({
   dryRun,
   revertRecords,
   isReverting,
+  restorePoint,
+  isRestoringBackup,
   runLogs,
   runHistory = [],
   totalDurationMs = null,
   onToggleDrawer,
   onRevertChanges,
+  onRestoreBackup,
   onFocusNode,
 }) => {
   const [activeTab, setActiveTab] = useState<'logs' | 'history'>('logs');
@@ -175,6 +186,19 @@ export const WorkflowLogsDrawer: React.FC<WorkflowLogsDrawerProps> = ({
               Annuler ({revertRecords.length})
             </button>
           )}
+
+          {restorePoint && (
+            <button
+              type="button"
+              onClick={onRestoreBackup}
+              disabled={isRestoringBackup}
+              title={`Remettre « ${restorePoint.originalName} » dans l’état où il était avant l’exécution du workflow`}
+              className="px-2.5 py-1 rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 text-xs font-medium flex items-center gap-1.5 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 disabled:opacity-50"
+            >
+              <ShieldCheck size={12} className={isRestoringBackup ? 'animate-pulse' : ''} />
+              {isRestoringBackup ? 'Restauration…' : 'Restaurer le DWG'}
+            </button>
+          )}
         </div>
       </div>
 
@@ -241,12 +265,16 @@ export const WorkflowLogsDrawer: React.FC<WorkflowLogsDrawerProps> = ({
                   : 'Aucune entrée ne correspond au filtre actuel.'}
               </p>
             ) : (
-              filteredLogs.map((log) => (
+              filteredLogs.map((log) => {
+                const canFocus = Boolean(onFocusNode) && !log.nodeId.startsWith('__');
+                return (
                 <div
                   key={log.id}
-                  onClick={() => onFocusNode?.(log.nodeId)}
+                  onClick={() => {
+                    if (canFocus) onFocusNode?.(log.nodeId);
+                  }}
                   className={`px-4 py-2 flex items-start justify-between gap-3 text-xs hover:bg-slate-50 dark:hover:bg-slate-950/50 ${
-                    onFocusNode ? 'cursor-pointer' : ''
+                    canFocus ? 'cursor-pointer' : ''
                   }`}
                 >
                   <div className="flex items-start gap-3 min-w-0">
@@ -280,7 +308,8 @@ export const WorkflowLogsDrawer: React.FC<WorkflowLogsDrawerProps> = ({
                     {typeof log.durationMs === 'number' ? `${log.durationMs} ms` : ''}
                   </span>
                 </div>
-              ))
+                );
+              })
             )}
           </div>
         </>

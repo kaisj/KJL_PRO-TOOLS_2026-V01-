@@ -393,6 +393,10 @@ export class CadBridgeService extends HttpTransportClient implements ICadGateway
     defaultName,
     initialDir
   ) => this.workspace.chooseWorkspaceSaveAs(defaultName, initialDir);
+  public createWorkflowBackup: CadWorkspaceClient['createWorkflowBackup'] = (payload) =>
+    this.workspace.createWorkflowBackup(payload);
+  public restoreWorkflowBackup: CadWorkspaceClient['restoreWorkflowBackup'] = (backupId) =>
+    this.workspace.restoreWorkflowBackup(backupId);
 }
 
 export const CADService = new CadBridgeService();

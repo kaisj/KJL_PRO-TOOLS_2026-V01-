@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
-from tests.test_excel_exports import _install_shims_if_needed
+from tests.test_excel_exports import _install_shims_if_needed, make_fake_request
 
 
 class CadTableRoutesTest(unittest.TestCase):
@@ -19,6 +19,15 @@ class CadTableRoutesTest(unittest.TestCase):
         import backend.routes.cad as cad_routes
         cls.cad_routes = cad_routes
         cls.flask = sys.modules['flask']
+        has_real_flask = hasattr(cls.flask, 'Flask') and hasattr(cls.flask.Flask, 'test_request_context')
+        cls._test_app = cls.flask.Flask(__name__) if has_real_flask else None
+
+    def _call_with_payload(self, handler, payload):
+        if self._test_app is not None:
+            with self._test_app.test_request_context(json=payload):
+                return handler()
+        with patch.object(self.cad_routes, "request", make_fake_request(payload)):
+            return handler()
 
     def test_create_cad_table_forwards_placement_and_uses_125s_timeout(self) -> None:
         payload = {
@@ -42,9 +51,8 @@ class CadTableRoutesTest(unittest.TestCase):
             "placementMode": "coordinates",
             "insertionPoint": {"x": 125.5, "y": -40.25, "z": 0.0},
         }
-        self.flask.request.json = payload
         with patch.object(self.cad_routes, "cad_proxy", return_value=receipt) as mock_proxy:
-            resp = self.cad_routes.api_create_cad_table()
+            resp = self._call_with_payload(self.cad_routes.api_create_cad_table, payload)
 
         mock_proxy.assert_called_once()
         args, kwargs = mock_proxy.call_args
@@ -71,9 +79,8 @@ class CadTableRoutesTest(unittest.TestCase):
             "space": "Model",
             "insertionPoint": {"x": 10.0, "y": 20.0, "z": 0.0},
         }
-        self.flask.request.json = payload
         with patch.object(self.cad_routes, "cad_proxy", return_value=receipt) as mock_proxy:
-            resp = self.cad_routes.api_create_implantation_table()
+            resp = self._call_with_payload(self.cad_routes.api_create_implantation_table, payload)
 
         mock_proxy.assert_called_once()
         args, kwargs = mock_proxy.call_args

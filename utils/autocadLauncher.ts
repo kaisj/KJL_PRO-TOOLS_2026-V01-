@@ -3,7 +3,10 @@ import type { InstalledAutoCADVersion } from '../bridge.ts';
 
 function getApiBase(): string {
   if (typeof window === 'undefined') return '';
-  return window.location.port === '3000' ? '' : window.location.origin;
+  const isViteDev =
+    typeof import.meta !== 'undefined' &&
+    Boolean((import.meta as { env?: { DEV?: boolean } }).env?.DEV);
+  return isViteDev ? '' : window.location.origin;
 }
 
 async function postJson<T>(endpoint: string, payload: Record<string, unknown>, timeoutMs = 15000): Promise<T> {

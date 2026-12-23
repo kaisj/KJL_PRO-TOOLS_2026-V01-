@@ -9,7 +9,7 @@ export default defineConfig(({ mode }) => {
         port: 3000,
         host: '0.0.0.0',
         proxy: {
-          '/api/workflow': {
+          '/api/workflow/': {
             target: 'http://127.0.0.1:5001',
             changeOrigin: true,
             secure: false,

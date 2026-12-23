@@ -98,7 +98,7 @@ def api_scan_block_definitions():
         "cad/scan_block_definitions",
         req_data,
         timeout=120.0,
-        error_prefix="Analyse des dÃ©finitions de blocs impossible",
+        error_prefix="Analyse des définitions de blocs impossible",
     )
     with STATE_LOCK:
         WATCHDOG_STATE["last_scanned_blocks"] = list(blocks)
@@ -128,7 +128,7 @@ def api_get_block_heatmap():
         "cad/get_block_heatmap",
         {},
         timeout=120.0,
-        error_prefix="Analyse de densitÃ© des blocs impossible",
+        error_prefix="Analyse de densité des blocs impossible",
     ))
 
 
@@ -193,7 +193,7 @@ def api_get_block_previews():
                 "cad/get_block_previews",
                 {"items": cad_items, "maxPrimitives": max_primitives},
                 timeout=30.0,
-                error_prefix="GÃ©nÃ©ration des miniatures impossible",
+                error_prefix="Génération des miniatures impossible",
             )
             actual_doc_path = str(cad_res.get("documentPath") or doc_path or "").strip()
             actual_doc_name = str(cad_res.get("document") or doc_name or "").strip()
@@ -346,7 +346,7 @@ def api_get_asset_previews():
                 "cad/get_asset_preview",
                 {"fullPath": full_path, "maxPrimitives": max_primitives},
                 timeout=45.0,
-                error_prefix="AperÃ§u DWG impossible",
+                error_prefix="Aperçu DWG impossible",
             )
             svg = str(cad_res.get("svg") or "")
             entity_count = int(cad_res.get("entityCount", 0))
@@ -368,7 +368,7 @@ def api_get_asset_previews():
 @cad_bp.route("/api/get_block_details", methods=["GET", "POST"])
 def api_get_block_details():
     req_data = request.json or {}
-    return jsonify(cad_proxy("cad/get_block_details", req_data, error_prefix="Lecture des dÃ©tails du bloc impossible"))
+    return jsonify(cad_proxy("cad/get_block_details", req_data, error_prefix="Lecture des détails du bloc impossible"))
 
 
 @cad_bp.route("/api/zoom_block_instance", methods=["POST"])
@@ -384,7 +384,7 @@ def api_update_block_instance():
         "cad/update_block_instance",
         req_data,
         timeout=120.0,
-        error_prefix="Mise Ã  jour de l'occurrence impossible",
+        error_prefix="Mise à jour de l'occurrence impossible",
     ))
 
 
@@ -395,7 +395,7 @@ def api_update_block_instances():
         "cad/update_block_instances",
         req_data,
         timeout=180.0,
-        error_prefix="Mise Ã  jour groupÃ©e des occurrences impossible",
+        error_prefix="Mise à jour groupée des occurrences impossible",
     ))
 
 
@@ -406,7 +406,7 @@ def api_renumber_block_attributes():
         "cad/renumber_block_attributes",
         req_data,
         timeout=120.0,
-        error_prefix="NumÃ©rotation des attributs impossible",
+        error_prefix="Numérotation des attributs impossible",
     ))
 
 
@@ -417,7 +417,7 @@ def api_pick_renumber_polyline():
         "cad/pick_renumber_polyline",
         req_data,
         timeout=120.0,
-        error_prefix="SÃ©lection de polyligne impossible",
+        error_prefix="Sélection de polyligne impossible",
     ))
 
 
@@ -439,7 +439,7 @@ def api_realign_block_attributes():
         "cad/realign_block_attributes",
         req_data,
         timeout=120.0,
-        error_prefix="RÃ©alignement des attributs impossible",
+        error_prefix="Réalignement des attributs impossible",
     ))
 
 
@@ -450,7 +450,7 @@ def api_update_dynamic_properties():
         "cad/update_dynamic_properties",
         req_data,
         timeout=120.0,
-        error_prefix="Mise Ã  jour des propriÃ©tÃ©s dynamiques impossible",
+        error_prefix="Mise à jour des propriétés dynamiques impossible",
     ))
 
 
@@ -489,7 +489,7 @@ def api_clear_block_highlights():
 
 @cad_bp.route("/api/preview_purge_blocks", methods=["GET", "POST"])
 def api_preview_purge_blocks():
-    return jsonify(cad_proxy("cad/preview_purge_blocks", {}, error_prefix="Audit des blocs inutilisÃ©s impossible"))
+    return jsonify(cad_proxy("cad/preview_purge_blocks", {}, error_prefix="Audit des blocs inutilisés impossible"))
 
 
 @cad_bp.route("/api/purge_unused_blocks", methods=["POST"])
@@ -614,12 +614,12 @@ def api_export_layers_csv():
         with STATE_LOCK:
             rows = list(WATCHDOG_STATE.get("last_fetched_layers") or [])
     if not rows:
-        return api_error("Aucun calque Ã  exporter.", 404)
+        return api_error("Aucun calque à exporter.", 404)
     path = _layer_export_path()
     try:
         with open(path, 'w', encoding='utf-8-sig', newline='') as handle:
             writer = csv.writer(handle, delimiter=';')
-            writer.writerow(["Nom", "Couleur", "Type de ligne", "GelÃ©", "VerrouillÃ©", "Visible"])
+            writer.writerow(["Nom", "Couleur", "Type de ligne", "Gelé", "Verrouillé", "Visible"])
             for layer in rows:
                 writer.writerow([
                     layer.get("name", ""), layer.get("color", ""), layer.get("linetype", ""),
@@ -632,7 +632,7 @@ def api_export_layers_csv():
 
 @cad_bp.route("/api/import_layers", methods=["GET", "POST"])
 def api_import_layers():
-    return api_error("L'import de calques depuis un fichier n'est pas implÃ©mentÃ© dans ce bridge.", 501)
+    return api_error("L'import de calques depuis un fichier n'est pas implémenté dans ce bridge.", 501)
 
 
 # =========================================================================
@@ -670,7 +670,7 @@ def api_browse_files():
     except Exception:
         return api_error("Chemin invalide.", 400)
     if not is_safe_browse_path(path):
-        return api_error("AccÃ¨s refusÃ© Ã  ce dossier systÃ¨me.", 403)
+        return api_error("Accès refusé à ce dossier système.", 403)
     if not os.path.isdir(path):
         return api_error("Dossier introuvable.", 404)
 
@@ -723,7 +723,7 @@ def api_pick_file():
             path = filedialog.askopenfilename(
                 title=title,
                 initialdir=initial_dir or None,
-                filetypes=[("Fichiers supportÃ©s", " ".join(f"*.{ft}" for ft in file_types)), ("Tous les fichiers", "*.*")],
+                filetypes=[("Fichiers supportés", " ".join(f"*.{ft}" for ft in file_types)), ("Tous les fichiers", "*.*")],
             )
             root.destroy()
             if path:
@@ -795,7 +795,7 @@ def api_pick_save_path():
                     return jsonify({"success": True, "cancelled": True, "path": None})
                 raise
         except Exception as err:
-            return api_error(f"BoÃ®te d'enregistrement indisponible : {err}")
+            return api_error(f"Boîte d'enregistrement indisponible : {err}")
 
         if not chosen:
             return jsonify({"success": True, "cancelled": True, "path": None})
@@ -829,7 +829,7 @@ def api_pick_save_path():
 @cad_bp.route("/api/update_entities_live", methods=["GET", "POST"])
 def api_update_entities_live():
     req_data = request.json or {}
-    return jsonify(cad_proxy("cad/update_entities_live", req_data, error_prefix="Mise Ã  jour AutoCAD impossible"))
+    return jsonify(cad_proxy("cad/update_entities_live", req_data, error_prefix="Mise à jour AutoCAD impossible"))
 
 
 @cad_bp.route("/api/run_version_audit", methods=["GET", "POST"])
@@ -876,19 +876,19 @@ def api_update_asset():
         None,
     )
     if not record:
-        return api_error("Asset bibliothÃ¨que introuvable.", 404)
+        return api_error("Asset bibliothèque introuvable.", 404)
 
     source_path = record["fullPath"]
     return jsonify(cad_proxy(
         "cad/update_asset",
         {"blockName": record["name"], "sourcePath": source_path},
-        error_prefix="Mise Ã  jour du bloc impossible",
+        error_prefix="Mise à jour du bloc impossible",
     ))
 
 
 @cad_bp.route("/api/merge_assets", methods=["GET", "POST"])
 def api_merge_assets():
-    return api_error("La fusion d'assets n'est pas implÃ©mentÃ©e dans ce bridge.", 501)
+    return api_error("La fusion d'assets n'est pas implémentée dans ce bridge.", 501)
 
 
 @cad_bp.route("/api/scan_status", methods=["GET", "POST"])
@@ -905,7 +905,7 @@ def api_scan_definitions_status():
 
 @cad_bp.route("/api/scan_definitions_result", methods=["GET", "POST"])
 def api_scan_definitions_result():
-    return jsonify(cad_proxy("cad/scan_definitions_result", {}, method="GET", error_prefix="Lecture des rÃ©sultats impossible"))
+    return jsonify(cad_proxy("cad/scan_definitions_result", {}, method="GET", error_prefix="Lecture des résultats impossible"))
 
 
 def _safe_excel_text(value: Any) -> Any:
@@ -1358,7 +1358,7 @@ def api_export_to_excel():
 
 @cad_bp.route("/api/run_block_count_selection", methods=["GET", "POST"])
 def api_run_block_count_selection():
-    return jsonify(cad_proxy("cad/run_block_count_selection", {}, timeout=180.0, error_prefix="Comptage de la sÃ©lection impossible"))
+    return jsonify(cad_proxy("cad/run_block_count_selection", {}, timeout=180.0, error_prefix="Comptage de la sélection impossible"))
 
 
 @cad_bp.route("/api/colorize_selected_blocks", methods=["GET", "POST"])
@@ -1368,7 +1368,7 @@ def api_colorize_selected_blocks():
         "cad/colorize_selected_blocks",
         req_data,
         timeout=180.0,
-        error_prefix="Coloration des blocs sÃ©lectionnÃ©s impossible",
+        error_prefix="Coloration des blocs sélectionnés impossible",
     ))
 
 
@@ -1390,7 +1390,7 @@ def api_zoom_entity():
         "cad/zoom_entity",
         req_data,
         timeout=30.0,
-        error_prefix="Zoom automatique sur l'Ã©lÃ©ment impossible",
+        error_prefix="Zoom automatique sur l'élément impossible",
     ))
 
 
@@ -1412,7 +1412,7 @@ def api_create_implantation_table():
         "cad/create_implantation_table",
         req_data,
         timeout=125.0,
-        error_prefix="CrÃ©ation du tableau d'implantation impossible",
+        error_prefix="Création du tableau d'implantation impossible",
     ))
 
 
@@ -1434,7 +1434,7 @@ def api_get_layer_takeoff():
         "cad/get_layer_takeoff",
         req_data,
         timeout=60.0,
-        error_prefix="Calcul du mÃ©trÃ© par calque impossible",
+        error_prefix="Calcul du métré par calque impossible",
     ))
 
 
@@ -1445,7 +1445,7 @@ def api_place_takeoff_mleader():
         "cad/place_takeoff_mleader",
         req_data,
         timeout=125.0,
-        error_prefix="Placement du MLeader mÃ©trÃ© impossible",
+        error_prefix="Placement du MLeader métré impossible",
     ))
 
 
@@ -1456,7 +1456,7 @@ def api_sync_takeoff_mleaders():
         "cad/sync_takeoff_mleaders",
         req_data,
         timeout=60.0,
-        error_prefix="Synchronisation des MLeaders mÃ©trÃ© impossible",
+        error_prefix="Synchronisation des MLeaders métré impossible",
     ))
 
 
@@ -1467,7 +1467,7 @@ def api_delete_takeoff_mleaders():
         "cad/delete_takeoff_mleaders",
         req_data,
         timeout=60.0,
-        error_prefix="Suppression des MLeaders mÃ©trÃ© impossible",
+        error_prefix="Suppression des MLeaders métré impossible",
     ))
 
 
@@ -1592,37 +1592,37 @@ def api_fetch_mleader_styles():
 @cad_bp.route("/api/start_coordinate_labeling", methods=["GET", "POST"])
 def api_start_coordinate_labeling():
     req_data = request.json or {}
-    return jsonify(cad_proxy("cad/start_coordinate_labeling", req_data, error_prefix="Ã‰tiquetage des coordonnÃ©es impossible"))
+    return jsonify(cad_proxy("cad/start_coordinate_labeling", req_data, error_prefix="Étiquetage des coordonnées impossible"))
 
 
 @cad_bp.route("/api/update_label_live", methods=["GET", "POST"])
 def api_update_label_live():
     req_data = request.json or {}
-    return jsonify(cad_proxy("cad/update_label_live", req_data, error_prefix="Mise Ã  jour de l'Ã©tiquette impossible"))
+    return jsonify(cad_proxy("cad/update_label_live", req_data, error_prefix="Mise à jour de l'étiquette impossible"))
 
 
 @cad_bp.route("/api/get_block_label_set", methods=["POST"])
 def api_get_block_label_set():
     req_data = request.json or {}
-    return jsonify(cad_proxy("cad/get_block_label_set", req_data, error_prefix="Lecture des libellÃ©s de blocs impossible"))
+    return jsonify(cad_proxy("cad/get_block_label_set", req_data, error_prefix="Lecture des libellés de blocs impossible"))
 
 
 @cad_bp.route("/api/create_block_labels", methods=["POST"])
 def api_create_block_labels():
     req_data = request.json or {}
-    return jsonify(cad_proxy("cad/create_block_labels", req_data, timeout=120.0, error_prefix="CrÃ©ation des libellÃ©s impossible"))
+    return jsonify(cad_proxy("cad/create_block_labels", req_data, timeout=120.0, error_prefix="Création des libellés impossible"))
 
 
 @cad_bp.route("/api/update_block_labels_live", methods=["POST"])
 def api_update_block_labels_live():
     req_data = request.json or {}
-    return jsonify(cad_proxy("cad/update_block_labels_live", req_data, timeout=120.0, error_prefix="Mise Ã  jour des libellÃ©s impossible"))
+    return jsonify(cad_proxy("cad/update_block_labels_live", req_data, timeout=120.0, error_prefix="Mise à jour des libellés impossible"))
 
 
 @cad_bp.route("/api/delete_block_label_set", methods=["POST"])
 def api_delete_block_label_set():
     req_data = request.json or {}
-    return jsonify(cad_proxy("cad/delete_block_label_set", req_data, timeout=120.0, error_prefix="Suppression des libellÃ©s impossible"))
+    return jsonify(cad_proxy("cad/delete_block_label_set", req_data, timeout=120.0, error_prefix="Suppression des libellés impossible"))
 
 
 # =========================================================================
@@ -1718,7 +1718,7 @@ def api_choose_save_path():
                 return jsonify({"success": True, "cancelled": True, "path": None})
             raise
     except Exception as err:
-        return api_error(f"BoÃ®te d'enregistrement indisponible : {err}")
+        return api_error(f"Boîte d'enregistrement indisponible : {err}")
 
     if not chosen:
         return jsonify({"success": True, "cancelled": True, "path": None})
@@ -1766,7 +1766,7 @@ def api_choose_save_path_csv():
                 return jsonify({"success": True, "cancelled": True, "path": None})
             raise
     except Exception as err:
-        return api_error(f"BoÃ®te d'enregistrement indisponible : {err}")
+        return api_error(f"Boîte d'enregistrement indisponible : {err}")
 
     if not chosen:
         return jsonify({"success": True, "cancelled": True, "path": None})
@@ -1888,14 +1888,14 @@ def api_export_block_instances_xlsx():
     block_name = str(req_data.get("blockName") or "").strip()
     save_path = str(req_data.get("savePath") or "").strip()
     if not isinstance(rows, list) or not block_name:
-        return api_error("Type de bloc ou donnÃ©es d'export invalides.", 400)
+        return api_error("Type de bloc ou données d'export invalides.", 400)
     if not save_path or not save_path.lower().endswith(".xlsx"):
         return api_error("Choisissez un emplacement de fichier .xlsx.", 400)
     parent = os.path.dirname(os.path.abspath(save_path))
     if not os.path.isdir(parent):
         return api_error(f"Dossier d'enregistrement introuvable : {parent}", 400)
     if not is_safe_browse_path(parent):
-        return api_error("Enregistrement refusÃ© : dossier systÃ¨me protÃ©gÃ©.", 403)
+        return api_error("Enregistrement refusé : dossier système protégé.", 403)
 
     def safe_excel_text(value):
         text = str(value or "")
@@ -1958,8 +1958,8 @@ def api_export_block_instances_xlsx():
             parsed_rows.append((row, attr_map, dyn_map))
 
         headers = [
-            "Handle", "Bloc", "Calque", "X", "Y", "Z", "Rotation (degrÃ©s)",
-            "Ã‰chelle X", "Ã‰chelle Y", "Ã‰chelle Z",
+            "Handle", "Bloc", "Calque", "X", "Y", "Z", "Rotation (degrés)",
+            "Échelle X", "Échelle Y", "Échelle Z",
             *[f"ATTR:{tag}" for tag in attr_tags],
             *[f"DYN:{dname}" for dname in dyn_names],
         ]
@@ -2169,7 +2169,7 @@ def api_batch_export_wblocks():
     req_data = request.json or {}
     block_names = req_data.get("blockNames") or req_data.get("names") or []
     if not block_names:
-        return api_error("Aucun bloc Ã  exporter.", 400)
+        return api_error("Aucun bloc à exporter.", 400)
     export_dir = req_data.get("path") or req_data.get("exportPath")
     try:
         if export_dir:
@@ -2207,12 +2207,12 @@ def api_get_styles():
 
 @cad_bp.route("/api/select_polyline", methods=["GET", "POST"])
 def api_select_polyline():
-    return jsonify(cad_proxy("cad/select_polyline", {}, timeout=120.0, error_prefix="SÃ©lection de polyligne impossible"))
+    return jsonify(cad_proxy("cad/select_polyline", {}, timeout=120.0, error_prefix="Sélection de polyligne impossible"))
 
 
 @cad_bp.route("/api/check_polyline_modified", methods=["GET", "POST"])
 def api_check_polyline_modified():
-    return jsonify(cad_proxy("cad/check_polyline_modified", {}, error_prefix="VÃ©rification de polyligne impossible"))
+    return jsonify(cad_proxy("cad/check_polyline_modified", {}, error_prefix="Vérification de polyligne impossible"))
 
 
 @cad_bp.route("/api/get_tracked_polyline", methods=["GET", "POST"])
@@ -2255,13 +2255,13 @@ def api_draw_polyline():
         "cad/draw_polyline",
         req_data,
         timeout=45.0,
-        error_prefix="CrÃ©ation de la polyligne dans AutoCAD impossible",
+        error_prefix="Création de la polyligne dans AutoCAD impossible",
     ))
 
 
 @cad_bp.route("/api/batch_process_objects", methods=["POST"])
 def api_batch_process_objects():
-    """Applique des modifications Ã  plusieurs objets AutoCAD simultanÃ©ment."""
+    """Applique des modifications à plusieurs objets AutoCAD simultanément."""
     req_data = request.json or {}
     return jsonify(cad_proxy(
         "cad/batch_process_objects",
@@ -2273,24 +2273,24 @@ def api_batch_process_objects():
 
 @cad_bp.route("/api/select_batch_objects", methods=["POST"])
 def api_select_batch_objects():
-    """RÃ©cupÃ¨re les objets sÃ©lectionnÃ©s dans le viewport AutoCAD pour le Batch Processing."""
+    """Récupère les objets sélectionnés dans le viewport AutoCAD pour le Batch Processing."""
     return jsonify(cad_proxy(
         "cad/select_batch_objects",
         {},
         timeout=185.0,
-        error_prefix="SÃ©lection AutoCAD impossible",
+        error_prefix="Sélection AutoCAD impossible",
     ))
 
 
 @cad_bp.route("/api/query_batch_objects", methods=["POST"])
 def api_query_batch_objects():
-    """Filtre les entitÃ©s du dessin actif (calque, type, bloc) pour le Batch Processing."""
+    """Filtre les entités du dessin actif (calque, type, bloc) pour le Batch Processing."""
     req_data = request.json or {}
     return jsonify(cad_proxy(
         "cad/query_batch_objects",
         req_data,
         timeout=60.0,
-        error_prefix="Lecture des entitÃ©s AutoCAD impossible",
+        error_prefix="Lecture des entités AutoCAD impossible",
     ))
 
 
@@ -2320,19 +2320,19 @@ def api_highlight_selection():
 
 @cad_bp.route("/api/execute_cad_command", methods=["POST"])
 def api_execute_cad_command():
-    """ExÃ©cute une commande ou macro AutoCAD avec injection PickFirst et capture diffÃ©rentielle."""
+    """Exécute une commande ou macro AutoCAD avec injection PickFirst et capture différentielle."""
     req_data = request.json or {}
     return jsonify(cad_proxy(
         "cad/execute_cad_command",
         req_data,
         timeout=185.0,
-        error_prefix="ExÃ©cution de la commande AutoCAD impossible",
+        error_prefix="Exécution de la commande AutoCAD impossible",
     ))
 
 
 @cad_bp.route("/api/get_recent_commands", methods=["GET", "POST"])
 def api_get_recent_commands():
-    """RÃ©cupÃ¨re les derniÃ¨res commandes AutoCAD exÃ©cutÃ©es par l'utilisateur."""
+    """Récupère les dernières commandes AutoCAD exécutées par l'utilisateur."""
     return jsonify(cad_proxy(
         "cad/get_recent_commands",
         {},
@@ -2343,13 +2343,13 @@ def api_get_recent_commands():
 
 @cad_bp.route("/api/batch_edit_attributes", methods=["POST"])
 def api_batch_edit_attributes():
-    """Modifie ou renumÃ©rote en lot les attributs de blocs AutoCAD."""
+    """Modifie ou renumérote en lot les attributs de blocs AutoCAD."""
     req_data = request.json or {}
     return jsonify(cad_proxy(
         "cad/batch_edit_attributes",
         req_data,
         timeout=120.0,
-        error_prefix="Ã‰dition des attributs AutoCAD impossible",
+        error_prefix="Édition des attributs AutoCAD impossible",
     ))
 
 
@@ -2359,7 +2359,7 @@ def api_batch_edit_attributes():
 
 @cad_bp.route("/api/import_excel", methods=["POST"])
 def api_import_excel():
-    """Importe des donnÃ©es depuis Excel/CSV ou JSON vers AutoCAD."""
+    """Importe des données depuis Excel/CSV ou JSON vers AutoCAD."""
     import csv
     import io
     import openpyxl
@@ -2381,14 +2381,14 @@ def api_import_excel():
             import_data = {}
 
         if not isinstance(import_data, dict):
-            return api_error("Format de donnÃ©es JSON invalide.", 400)
+            return api_error("Format de données JSON invalide.", 400)
 
         has_manual_items = any(
             bool(import_data.get(k))
             for k in ('coordinates', 'layers', 'blocks', 'texts')
         )
 
-        # Si un fichier Excel/CSV est fourni sans payload prÃ©-parsÃ©, parser automatiquement
+        # Si un fichier Excel/CSV est fourni sans payload pré-parsé, parser automatiquement
         if uploaded_file and uploaded_file.filename and not has_manual_items:
             filename_lower = uploaded_file.filename.lower()
             parsed_rows = []
@@ -2439,7 +2439,7 @@ def api_import_excel():
                         'layer': layer_val,
                         'color': color_val,
                         'rotation': _num(('rotation', 'rot', 'angle')),
-                        'scale': _num(('scale', 'echelle', 'Ã©chelle'), 1.0),
+                        'scale': _num(('scale', 'echelle', 'échelle'), 1.0),
                     })
                 elif text_val and has_xy:
                     texts_auto.append({
@@ -2477,7 +2477,7 @@ def api_import_excel():
                 import_data['layers'] = layers_auto
 
         if not any(bool(import_data.get(k)) for k in ('coordinates', 'layers', 'blocks', 'texts')):
-            return api_error("Aucune donnÃ©e valide Ã  importer (coordinates, layers, blocks ou texts).", 400)
+            return api_error("Aucune donnée valide à importer (coordinates, layers, blocks ou texts).", 400)
 
         results = {
             'success': True,
@@ -2501,7 +2501,7 @@ def api_import_excel():
                 "cad/create_points",
                 {"coordinates": coords},
                 timeout=60.0,
-                error_prefix="CrÃ©ation des points AutoCAD impossible",
+                error_prefix="Création des points AutoCAD impossible",
             )
             results['imported'] += int(cad_result.get('created', len(coords)) if isinstance(cad_result, dict) else len(coords))
             results['details']['coordinates'] = cad_result
@@ -2523,7 +2523,7 @@ def api_import_excel():
                 "cad/create_texts",
                 {"texts": texts},
                 timeout=60.0,
-                error_prefix="CrÃ©ation des textes AutoCAD impossible",
+                error_prefix="Création des textes AutoCAD impossible",
             )
             results['imported'] += int(cad_result.get('created', len(texts)) if isinstance(cad_result, dict) else len(texts))
             results['details']['texts'] = cad_result
@@ -2537,19 +2537,19 @@ def api_import_excel():
 
 @cad_bp.route("/api/sync_excel_entities", methods=["POST"])
 def api_sync_excel_entities():
-    """Met Ã  jour en direct (Live Update) les blocs, textes et points implantÃ©s depuis Excel/CSV."""
+    """Met à jour en direct (Live Update) les blocs, textes et points implantés depuis Excel/CSV."""
     req_data = request.json or {}
     return jsonify(cad_proxy(
         "cad/sync_excel_entities",
         req_data,
         timeout=180.0,
-        error_prefix="Mise Ã  jour en direct AutoCAD impossible",
+        error_prefix="Mise à jour en direct AutoCAD impossible",
     ))
 
 
 @cad_bp.route("/api/delete_handles", methods=["POST"])
 def api_delete_handles():
-    """Supprime uniquement les entitÃ©s AutoCAD ciblÃ©es par leurs handles (Excel/CSV)."""
+    """Supprime uniquement les entités AutoCAD ciblées par leurs handles (Excel/CSV)."""
     req_data = request.json or {}
     return jsonify(cad_proxy(
         "cad/delete_handles",
@@ -2561,7 +2561,7 @@ def api_delete_handles():
 
 @cad_bp.route("/api/transform_handles", methods=["POST"])
 def api_transform_handles():
-    """Transforme des entitÃ©s AutoCAD (copy/move/mirror/erase/rotate/scale) via handles."""
+    """Transforme des entités AutoCAD (copy/move/mirror/erase/rotate/scale) via handles."""
     req_data = request.json or {}
     return jsonify(cad_proxy(
         "cad/transform_handles",
@@ -2794,8 +2794,8 @@ def api_delete_objects():
     req_data = request.json or {}
     entity_type = str(req_data.get("type") or "").strip().lower()
     if entity_type not in ("blocks", "texts", "mleaders", "dims"):
-        return api_error("Type d'entitÃ© inconnu.", 400)
-    return jsonify(cad_proxy("cad/delete_objects", {"type": entity_type}, error_prefix="Suppression des entitÃ©s impossible"))
+        return api_error("Type d'entité inconnu.", 400)
+    return jsonify(cad_proxy("cad/delete_objects", {"type": entity_type}, error_prefix="Suppression des entités impossible"))
 
 
 @cad_bp.route("/api/get_asset_geometry", methods=["GET", "POST"])
@@ -2825,16 +2825,16 @@ def api_get_asset_geometry():
             rel_source = record["relativePath"]
 
     if not full_path or not os.path.isfile(full_path):
-        return api_error("Asset CAO introuvable dans les bibliothÃ¨ques configurÃ©es.", 404)
+        return api_error("Asset CAO introuvable dans les bibliothèques configurées.", 404)
 
     ext = os.path.splitext(full_path)[1].lower()
     if ext not in ('.dwg', '.dxf'):
-        return api_error(f"L'aperÃ§u 3D supporte les fichiers .dwg et .dxf (reÃ§u : {ext or 'inconnu'}).", 400)
+        return api_error(f"L'aperçu 3D supporte les fichiers .dwg et .dxf (reçu : {ext or 'inconnu'}).", 400)
 
     return jsonify(cad_proxy(
         "cad/get_asset_geometry",
         {"fullPath": full_path, "source": rel_source},
-        error_prefix="Lecture gÃ©omÃ©trie AutoCAD impossible",
+        error_prefix="Lecture géométrie AutoCAD impossible",
     ))
 
 
@@ -2874,7 +2874,7 @@ def api_pick_cad_file():
                     return jsonify({"success": True, "cancelled": True, "path": None})
                 raise
         except Exception as err:
-            return api_error(f"BoÃ®te de sÃ©lection indisponible : {err}")
+            return api_error(f"Boîte de sélection indisponible : {err}")
 
         if not chosen:
             return jsonify({"success": True, "cancelled": True, "path": None})
@@ -2924,7 +2924,7 @@ def api_browse_fs():
     except Exception:
         return api_error("Chemin invalide.", 400)
     if not is_safe_browse_path(path):
-        return api_error("AccÃ¨s refusÃ© Ã  ce dossier systÃ¨me.", 403)
+        return api_error("Accès refusé à ce dossier système.", 403)
     if not os.path.isdir(path):
         return api_error("Dossier introuvable.", 404)
 
@@ -2963,7 +2963,7 @@ def api_browse_local_folder():
     except Exception:
         return api_error("Chemin invalide.", 400)
     if not is_safe_browse_path(path):
-        return api_error("AccÃ¨s refusÃ© Ã  ce dossier systÃ¨me.", 403)
+        return api_error("Accès refusé à ce dossier système.", 403)
     if not os.path.isdir(path):
         return api_error("Dossier introuvable.", 404)
 

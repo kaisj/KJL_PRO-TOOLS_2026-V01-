@@ -1,7 +1,11 @@
+const isViteDev =
+  typeof import.meta !== 'undefined' &&
+  Boolean((import.meta as { env?: { DEV?: boolean } }).env?.DEV);
+
 export const FLASK_HOST =
   typeof window !== 'undefined'
-    ? window.location.port === '3000'
-      ? '' // Vite dev: relative /api calls are proxied to Flask on port 5000
+    ? isViteDev
+      ? '' // Vite dev (any port): relative /api calls are proxied to Flask on port 5000
       : window.location.origin // Production: same origin as the Flask server
     : '';
 

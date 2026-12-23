@@ -6,18 +6,24 @@ import { WorkflowHotspotsOverlay, WorkflowSpotlightTour } from './WorkflowHelpSy
 import WorkflowInspector from './WorkflowInspector';
 import { analyzeWorkflowHealth } from './editor/WorkflowHealthAnalyzer';
 import { exportWorkflowToLisp } from './editor/WorkflowScriptExporter';
+import {
+  buildMacroWorkflowFromRows,
+  type MacroRecordedRow,
+} from './editor/MacroRecorderMapping';
 import { useHybridPromptOrchestrator } from './hooks/useHybridPromptOrchestrator';
 import { useWorkflowEditor } from './hooks/useWorkflowEditor';
-import { useWorkflowExecution } from './hooks/useWorkflowExecution';
+import { useWorkflowExecution, workflowCanModifyDrawing } from './hooks/useWorkflowExecution';
 import { downloadJsonBlob, useWorkflowLibrary } from './hooks/useWorkflowLibrary';
 import { promptMappingRepository } from './prompt/PromptMappingRepository';
 import { workflowRepository } from './repositories/WorkflowRepository';
+import { WorkflowBatchModal } from './ui/WorkflowBatchModal';
 import { WorkflowCommandPalette } from './ui/WorkflowCommandPalette';
 import {
   WorkflowDxfExplorerModal,
   type DxfExplorerApplyPayload,
 } from './ui/WorkflowDxfExplorerModal';
 import { WorkflowLogsDrawer } from './ui/WorkflowLogsDrawer';
+import { WorkflowMacroRecorderModal } from './ui/WorkflowMacroRecorderModal';
 import { WorkflowNodePalette } from './ui/WorkflowNodePalette';
 import { WorkflowPromptBar } from './ui/WorkflowPromptBar';
 import { WorkflowSaveAsModal } from './ui/WorkflowSaveAsModal';
@@ -52,6 +58,8 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
   const [variablesOpen, setVariablesOpen] = useState(false);
   const [dxfExplorerOpen, setDxfExplorerOpen] = useState(false);
   const [dxfExplorerInitialEntity, setDxfExplorerInitialEntity] = useState<string | undefined>(undefined);
+  const [batchModalOpen, setBatchModalOpen] = useState(false);
+  const [macroRecorderOpen, setMacroRecorderOpen] = useState(false);
   const [offlineBannerDismissed, setOfflineBannerDismissed] = useState(false);
   const toggleFullscreen = useCallback(() => setIsFullscreen((prev) => !prev), []);
 
@@ -116,6 +124,51 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
       }
     },
     [editor.commitChange, editor.setSelectedNodeId, addToast]
+  );
+
+  const handleGenerateMacro = useCallback(
+    (
+      rows: MacroRecordedRow[],
+      options: { mode: 'replace' | 'insert'; addPause: boolean }
+    ) => {
+      const timeLabel = new Date().toLocaleTimeString('fr-FR', {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      const snippet = buildMacroWorkflowFromRows(rows, {
+        name: `Macro AutoCAD ${timeLabel}`,
+        includePause: options.addPause,
+      });
+      if (snippet.nodes.length === 0) return;
+      const current = workflowRef.current;
+      if (options.mode === 'insert' && current.nodes.length > 0) {
+        const { updated, addedNodes } = workflowRepository.mergeSnippetIntoWorkflow(current, snippet);
+        editor.commitChange('Insérer macro enregistrée', () => updated);
+        if (addedNodes[0]) editor.setSelectedNodeId(addedNodes[0].id);
+        editor.setSelectedEdgeId(null);
+        addToast(
+          `Macro insérée (+${addedNodes.length} étape(s)). Complétez les arguments si besoin puis testez en Simulation.`,
+          'success'
+        );
+      } else {
+        editor.commitChange('Workflow généré depuis macro', () => snippet);
+        if (snippet.nodes[0]) editor.setSelectedNodeId(snippet.nodes[0].id);
+        editor.setSelectedEdgeId(null);
+        execution.resetExecutionState();
+        addToast(
+          `Workflow généré depuis la macro enregistrée (${snippet.nodes.length} étape(s)). Testez-le en Simulation avant exécution réelle.`,
+          'success'
+        );
+      }
+      setMacroRecorderOpen(false);
+    },
+    [
+      editor.commitChange,
+      editor.setSelectedNodeId,
+      editor.setSelectedEdgeId,
+      execution.resetExecutionState,
+      addToast,
+    ]
   );
 
   const library = useWorkflowLibrary({
@@ -401,6 +454,8 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
         onSetDryRun={execution.setDryRun}
         onRunPipeline={() => void execution.runPipeline(editor.workflow)}
         onStopPipeline={execution.stopPipeline}
+        onOpenBatchModal={() => setBatchModalOpen(true)}
+        onOpenMacroRecorder={() => setMacroRecorderOpen(true)}
         onToggleInspectHelp={() => {
           setTourActive(false);
           setInspectHelpActive((p) => !p);
@@ -472,7 +527,9 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
             <PauseCircle size={18} className="text-amber-600 dark:text-amber-400 shrink-0" />
             <div className="min-w-0">
               <p className="text-xs font-semibold text-amber-900 dark:text-amber-100">
-                Validation requise : {execution.pendingPause.node.label}
+                Validation requise
+                {execution.pendingPause.docName ? ` (${execution.pendingPause.docName})` : ''} :{' '}
+                {execution.pendingPause.node.label}
               </p>
               <p className="text-[11px] text-amber-700 dark:text-amber-300 truncate">
                 {execution.pendingPause.node.config.prompt} · {execution.pendingPause.input.count} élément(s) en attente
@@ -627,11 +684,14 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
             dryRun={execution.dryRun}
             revertRecords={execution.revertRecords}
             isReverting={execution.isReverting}
+            restorePoint={execution.restorePoint}
+            isRestoringBackup={execution.isRestoringBackup}
             runLogs={execution.runLogs}
             runHistory={execution.runHistory}
             totalDurationMs={execution.totalDurationMs}
             onToggleDrawer={() => setShowLogsDrawer((p) => !p)}
             onRevertChanges={() => void execution.revertChanges()}
+            onRestoreBackup={() => void execution.restoreBackup()}
             onFocusNode={editor.setSelectedNodeId}
           />
         </div>
@@ -728,6 +788,31 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
         onCreateNode={handleCreateNodeFromDxf}
         onTestPrompt={handleTestDxfPrompt}
         onClose={() => setDxfExplorerOpen(false)}
+      />
+
+      <WorkflowBatchModal
+        open={batchModalOpen}
+        workflowName={editor.workflow.name}
+        workflowNodeCount={editor.workflow.nodes.length}
+        canModifyDrawing={workflowCanModifyDrawing(editor.workflow)}
+        dryRun={execution.dryRun}
+        isConnected={isConnected}
+        isRunning={execution.isRunning}
+        batchState={execution.batchState}
+        pendingPause={execution.pendingPause}
+        onResolvePause={execution.resolvePendingPause}
+        onRun={(targets, options) => void execution.runBatch(editor.workflow, targets, options)}
+        onStop={execution.stopPipeline}
+        onRestoreTarget={(targetId) => void execution.restoreBatchBackup(targetId)}
+        onClose={() => setBatchModalOpen(false)}
+      />
+
+      <WorkflowMacroRecorderModal
+        open={macroRecorderOpen}
+        isConnected={isConnected}
+        existingNodeCount={editor.workflow.nodes.length}
+        onGenerate={handleGenerateMacro}
+        onClose={() => setMacroRecorderOpen(false)}
       />
     </div>
   );

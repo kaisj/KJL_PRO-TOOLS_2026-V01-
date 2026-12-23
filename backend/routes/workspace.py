@@ -127,7 +127,7 @@ def api_workspace_save():
     req_data = request.json or {}
     snapshot = req_data.get("snapshot")
     if not isinstance(snapshot, dict):
-        return api_error("InstantanÃ© de projet invalide.", 400)
+        return api_error("Instantané de projet invalide.", 400)
 
     cad_name = str(req_data.get("cadFileName") or snapshot.get("cadFileName") or "").strip()
     cad_path = str(req_data.get("cadFilePath") or snapshot.get("cadFilePath") or "").strip()
@@ -156,7 +156,7 @@ def api_workspace_save():
                 _atomic_write_json(target_path, snapshot)
             entry = _upsert_workspace_index(entry_id, snapshot, vault_path, target_path)
         except Exception as err:
-            return api_error(f"Ã‰chec de sauvegarde du projet CAD : {err}")
+            return api_error(f"Échec de sauvegarde du projet CAD : {err}")
 
     return jsonify({
         "success": True,
@@ -289,7 +289,7 @@ def api_workspace_choose_open():
                 return jsonify({"success": True, "cancelled": True})
             raise
     except Exception as err:
-        return api_error(f"BoÃ®te d'ouverture indisponible : {err}")
+        return api_error(f"Boîte d'ouverture indisponible : {err}")
 
     if not chosen:
         return jsonify({"success": True, "cancelled": True})
@@ -336,7 +336,7 @@ def api_workspace_choose_save_as():
                 return jsonify({"success": True, "cancelled": True, "path": None})
             raise
     except Exception as err:
-        return api_error(f"BoÃ®te d'enregistrement indisponible : {err}")
+        return api_error(f"Boîte d'enregistrement indisponible : {err}")
 
     if not chosen:
         return jsonify({"success": True, "cancelled": True, "path": None})

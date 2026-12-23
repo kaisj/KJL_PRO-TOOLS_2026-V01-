@@ -14,12 +14,14 @@ import {
   FolderOpen,
   GitBranch,
   Info,
+  Layers,
   Maximize2,
   Minimize2,
   PanelLeftClose,
   PanelLeftOpen,
   Play,
   Plus,
+  Radio,
   Redo2,
   Save,
   Search,
@@ -66,6 +68,8 @@ interface WorkflowToolbarProps {
   onSetDryRun: (dryRun: boolean) => void;
   onRunPipeline: () => void;
   onStopPipeline: () => void;
+  onOpenBatchModal?: () => void;
+  onOpenMacroRecorder?: () => void;
   onToggleInspectHelp: () => void;
   onStartTour: () => void;
   onToggleFullscreen?: () => void;
@@ -113,6 +117,8 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
   onSetDryRun,
   onRunPipeline,
   onStopPipeline,
+  onOpenBatchModal,
+  onOpenMacroRecorder,
   onToggleInspectHelp,
   onStartTour,
   onToggleFullscreen,
@@ -665,6 +671,34 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
             AutoCAD Réel
           </button>
         </div>
+
+        {/* Batch multi-DWG */}
+        {onOpenBatchModal && (
+          <button
+            type="button"
+            onClick={onOpenBatchModal}
+            disabled={workflow.nodes.length === 0 || isRunning}
+            title="Exécuter ce workflow sur plusieurs dessins ouverts dans AutoCAD"
+            className="px-3 py-1.5 rounded-lg border border-sky-300 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/30 text-sky-700 dark:text-sky-300 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap hover:bg-sky-100 dark:hover:bg-sky-900/40 disabled:opacity-50 transition-colors"
+          >
+            <Layers size={13} />
+            Lot…
+          </button>
+        )}
+
+        {/* Macro recorder */}
+        {onOpenMacroRecorder && (
+          <button
+            type="button"
+            onClick={onOpenMacroRecorder}
+            disabled={isRunning}
+            title="Enregistrer vos commandes AutoCAD pour les transformer en workflow"
+            className="px-3 py-1.5 rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300 text-xs font-medium flex items-center gap-1.5 whitespace-nowrap hover:bg-red-100 dark:hover:bg-red-900/40 disabled:opacity-50 transition-colors"
+          >
+            <Radio size={13} />
+            Macro…
+          </button>
+        )}
 
         {/* Primary Execute / Stop CTA */}
         <div data-wf-help="run-btn">

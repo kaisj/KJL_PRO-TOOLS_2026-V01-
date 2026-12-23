@@ -129,7 +129,7 @@ function launchAiServer() {
   if (!fs.existsSync(aiEntry)) return null;
   const tsxEntry = path.resolve('./node_modules/tsx/dist/cli.mjs');
   if (!fs.existsSync(tsxEntry)) {
-    console.warn('[WorkflowAI] tsx introuvable, service IA non démarré.');
+    console.warn('[WorkflowAI] Dépendance tsx introuvable (exécutez « npm install »). Service IA non démarré.');
     return null;
   }
   console.log('[WorkflowAI] Spawning Gemini NLP service on port 5001...');
@@ -149,20 +149,58 @@ function launchAiServer() {
   return proc;
 }
 
-function launchVite() {
+function canConnect(port, host) {
+  return new Promise((resolve) => {
+    const sock = net.connect({ port, host });
+    const done = (ok) => {
+      sock.destroy();
+      resolve(ok);
+    };
+    sock.setTimeout(400, () => done(false));
+    sock.once('connect', () => done(true));
+    sock.once('error', () => done(false));
+  });
+}
+
+async function isPortFree(port) {
+  const bindable = await new Promise((resolve) => {
+    const srv = net.createServer();
+    srv.once('error', () => resolve(false));
+    srv.once('listening', () => srv.close(() => resolve(true)));
+    srv.listen(port, '0.0.0.0');
+  });
+  if (!bindable) return false;
+  // Windows allows 0.0.0.0 to bind while another app listens on 127.0.0.1: same port.
+  if (await canConnect(port, '127.0.0.1')) return false;
+  if (await canConnect(port, '::1')) return false;
+  return true;
+}
+
+async function findFreePort(startPort = 3000, maxTries = 30) {
+  for (let port = startPort; port < startPort + maxTries; port++) {
+    if (await isPortFree(port)) return port;
+  }
+  return startPort;
+}
+
+async function launchVite() {
   if (viteProcess) return;
+  const port = await findFreePort(3000);
+  if (port !== 3000) {
+    console.log(`[Vite] Port 3000 occupé — le frontend bascule sur le port ${port}.`);
+  }
   const viteEntry = path.resolve('./node_modules/vite/bin/vite.js');
   const hasLocalVite = fs.existsSync(viteEntry);
   const viteCmd = hasLocalVite ? process.execPath : (isWin ? 'npx.cmd' : 'npx');
   const viteArgs = hasLocalVite
-    ? [viteEntry, '--host', '0.0.0.0', '--port', '3000']
-    : ['vite', '--host', '0.0.0.0', '--port', '3000'];
+    ? [viteEntry, '--host', '0.0.0.0', '--port', String(port)]
+    : ['vite', '--host', '0.0.0.0', '--port', String(port)];
 
   console.log(`[Vite] Spawning frontend server: ${viteCmd} ${viteArgs.join(' ')}`);
   viteProcess = spawn(viteCmd, viteArgs, {
     stdio: 'inherit',
     shell: !hasLocalVite && isWin,
-    env: { ...process.env, PORT: '3000' },
+    env: { ...process.env, PORT: String(port) },
   });
 
   viteProcess.on('error', (err) => {
@@ -190,8 +228,13 @@ async function launchTailwind() {
   const tailwindEntry = path.resolve('./node_modules/@tailwindcss/cli/dist/index.mjs');
   const inputPath = path.resolve('./tailwind.input.css');
   const outputPath = path.resolve('./tailwind.generated.css');
-  if (!fs.existsSync(tailwindEntry) || !fs.existsSync(inputPath)) {
-    throw new Error('Tailwind CLI ou tailwind.input.css introuvable. Réinstallez les dépendances du projet.');
+  if (!fs.existsSync(inputPath)) {
+    throw new Error(`Fichier introuvable : ${inputPath}. Vérifiez que le projet a été extrait complètement.`);
+  }
+  if (!fs.existsSync(tailwindEntry)) {
+    throw new Error(
+      'Dépendance @tailwindcss/cli introuvable dans node_modules. Exécutez « npm install » dans ce dossier puis relancez « npm run dev ».'
+    );
   }
 
   // Ensure Vite does not serve a stale generated stylesheet while Tailwind starts.
@@ -283,6 +326,27 @@ function watchPythonBackend() {
   }
 }
 
+function verifyFrontendPrerequisites() {
+  const missing = [];
+  if (!fs.existsSync(path.resolve('./node_modules/@tailwindcss/cli/dist/index.mjs'))) {
+    missing.push('@tailwindcss/cli');
+  }
+  if (!fs.existsSync(path.resolve('./node_modules/vite/bin/vite.js'))) {
+    missing.push('vite');
+  }
+  if (!fs.existsSync(path.resolve('./tailwind.input.css'))) {
+    console.error('[Startup] Fichier manquant : tailwind.input.css.');
+    process.exit(1);
+  }
+  if (missing.length > 0) {
+    console.error(
+      `[Startup] Dépendances Node manquantes (${missing.join(', ')}). Exécutez d'abord :\n  npm install\npuis relancez :\n  npm run dev`
+    );
+    process.exit(1);
+  }
+}
+
+verifyFrontendPrerequisites();
 launchAiServer();
 
 if (hasPythonDeps()) {
@@ -293,13 +357,13 @@ if (hasPythonDeps()) {
     waitForPort(5001, '127.0.0.1', 5000),
   ]);
   await launchTailwind();
-  launchVite();
+  await launchVite();
 } else {
   await installDepsAndLaunchFlask();
   watchPythonBackend();
   await waitForPort(5001, '127.0.0.1', 5000);
   await launchTailwind();
-  launchVite();
+  await launchVite();
 }
 
 const cleanup = () => {

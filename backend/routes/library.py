@@ -113,7 +113,7 @@ def api_save_library_config():
 def api_pick_library_folder():
     req_data = request.json or {}
     initial_dir = str(req_data.get("initialDir") or "")
-    title = str(req_data.get("title") or "Choisir le dossier de la bibliothÃ¨que")
+    title = str(req_data.get("title") or "Choisir le dossier de la bibliothèque")
     path = _pick_folder_native(initial_dir=initial_dir, title=title)
     if not path:
         return jsonify({"success": True, "cancelled": True, "path": None})
@@ -126,7 +126,7 @@ def api_add_library_folder():
     lib_id = str(req_data.get("libraryId") or "personal")
     folder_path = str(req_data.get("path") or "").strip()
     if not folder_path or not os.path.isdir(folder_path):
-        return api_error("Dossier de bibliothÃ¨que invalide.", 400)
+        return api_error("Dossier de bibliothèque invalide.", 400)
 
     libs = library_store.get_libraries()
     if lib_id not in libs:
@@ -195,7 +195,7 @@ def api_add_recent_item():
     req_data = request.json or {}
     filepath = str(req_data.get("filepath") or "").strip()
     if not filepath:
-        return api_error("Chemin rÃ©cent manquant.", 400)
+        return api_error("Chemin récent manquant.", 400)
     recent = load_json_file(".kjl_recent.json", [])
     if not isinstance(recent, list):
         recent = []
@@ -364,13 +364,13 @@ def api_import_library_assets():
     paths = req_data.get("paths") or []
     lib_id = str(req_data.get("libraryId") or "personal")
     if not isinstance(paths, list) or not paths:
-        return api_error("Aucun fichier Ã  importer.", 400)
+        return api_error("Aucun fichier à importer.", 400)
 
     libs = library_store.get_libraries()
     lib_cfg = libs.get(lib_id) or libs.get("personal")
     dest_root = lib_cfg.get("local_path") or ""
     if not dest_root or not os.path.isdir(dest_root):
-        return api_error("BibliothÃ¨que cible non configurÃ©e.", 400)
+        return api_error("Bibliothèque cible non configurée.", 400)
 
     imported = []
     errors = []
@@ -399,7 +399,7 @@ def api_export_library_assets():
     paths = req_data.get("paths") or []
     dest_dir = str(req_data.get("destDir") or "").strip()
     if not isinstance(paths, list) or not paths:
-        return api_error("Aucun fichier Ã  exporter.", 400)
+        return api_error("Aucun fichier à exporter.", 400)
     if not dest_dir or not os.path.isdir(dest_dir):
         return api_error("Dossier de destination invalide.", 400)
 
@@ -474,7 +474,7 @@ def api_restore_from_trash():
         dest_path = os.path.abspath(info["original_path"])
 
         if not is_safe_browse_path(dest_path):
-            errors.append(f"Restauration refusÃ©e : destination systÃ¨me protÃ©gÃ©e pour {info['filename']}")
+            errors.append(f"Restauration refusée : destination système protégée pour {info['filename']}")
             continue
 
         os.makedirs(os.path.dirname(dest_path), exist_ok=True)
@@ -560,7 +560,7 @@ def api_create_virtual_collection():
         colls = {}
     colls.setdefault(name, [])
     if not save_json_file(".kjl_collections.json", colls):
-        return api_error("Ã‰criture des collections impossible.")
+        return api_error("Écriture des collections impossible.")
     return jsonify(colls)
 
 
@@ -583,7 +583,7 @@ def api_add_to_virtual_collection():
             colls[coll_name].append(key)
 
     if not save_json_file(".kjl_collections.json", colls):
-        return api_error("Ã‰criture des collections impossible.")
+        return api_error("Écriture des collections impossible.")
     return jsonify(colls)
 
 
@@ -663,7 +663,7 @@ def api_insert_cad_block():
         error_prefix="Insertion AutoCAD impossible",
     )
     payload["path"] = abs_path
-    cad_logger.success("NET", f"Bloc '{payload.get('blockName', '')}' insÃ©rÃ© ({payload.get('strategy', '')}).", insert=True)
+    cad_logger.success("NET", f"Bloc '{payload.get('blockName', '')}' inséré ({payload.get('strategy', '')}).", insert=True)
     return jsonify(payload)
 
 
@@ -697,7 +697,7 @@ def api_library_folders_add():
 
     abs_path = os.path.abspath(raw_path)
     if not os.path.isdir(abs_path):
-        return api_error(f"Le dossier spÃ©cifiÃ© est introuvable sur ce PC : {abs_path}", 404)
+        return api_error(f"Le dossier spécifié est introuvable sur ce PC : {abs_path}", 404)
     if not is_safe_browse_path(abs_path):
         return api_error("Impossible d'ajouter un dossier système protégé comme bibliothèque.", 403)
 
@@ -727,7 +727,7 @@ def api_library_folders_add():
     if activate:
         cfg["activeLibraryId"] = lib_id
     if not save_library_config(cfg):
-        return api_error("Impossible de sauvegarder la configuration des bibliothÃ¨ques.", 500)
+        return api_error("Impossible de sauvegarder la configuration des bibliothèques.", 500)
     return jsonify({**library_config_payload(), "addedId": lib_id, "alreadyExists": False})
 
 
@@ -736,10 +736,10 @@ def api_library_folders_activate():
     req_data = request.json or {}
     lib_id = str(req_data.get("id") or "").strip()
     if not lib_id:
-        return api_error("Identifiant de bibliothÃ¨que manquant.", 400)
+        return api_error("Identifiant de bibliothèque manquant.", 400)
     cfg = load_library_config()
     if not any(item["id"] == lib_id for item in cfg["libraries"]):
-        return api_error("BibliothÃ¨que introuvable dans la configuration.", 404)
+        return api_error("Bibliothèque introuvable dans la configuration.", 404)
     cfg["activeLibraryId"] = lib_id
     save_library_config(cfg)
     return jsonify(library_config_payload())
@@ -752,18 +752,18 @@ def api_library_folders_update():
     new_path_raw = req_data.get("path")
     new_name = req_data.get("name")
     if not lib_id:
-        return api_error("Identifiant de bibliothÃ¨que manquant.", 400)
+        return api_error("Identifiant de bibliothèque manquant.", 400)
 
     cfg = load_library_config()
     target = next((item for item in cfg["libraries"] if item["id"] == lib_id), None)
     if not target:
-        return api_error("BibliothÃ¨que introuvable dans la configuration.", 404)
+        return api_error("Bibliothèque introuvable dans la configuration.", 404)
 
     remapped_count = 0
     if new_path_raw is not None:
         new_path_str = str(new_path_raw).strip()
         if not new_path_str:
-            return api_error("Le nouveau chemin ne peut pas Ãªtre vide.", 400)
+            return api_error("Le nouveau chemin ne peut pas être vide.", 400)
         new_abs = os.path.abspath(new_path_str)
         if not os.path.isdir(new_abs):
             return api_error(f"Le nouveau dossier est introuvable : {new_abs}", 404)
@@ -781,7 +781,7 @@ def api_library_folders_update():
 
     target["updatedAt"] = datetime.now().isoformat()
     if not save_library_config(cfg):
-        return api_error("Impossible de sauvegarder la configuration mise Ã  jour.", 500)
+        return api_error("Impossible de sauvegarder la configuration mise à jour.", 500)
     return jsonify({**library_config_payload(), "remappedCount": remapped_count})
 
 
@@ -790,15 +790,15 @@ def api_library_folders_remove():
     req_data = request.json or {}
     lib_id = str(req_data.get("id") or "").strip()
     if not lib_id:
-        return api_error("Identifiant de bibliothÃ¨que manquant.", 400)
+        return api_error("Identifiant de bibliothèque manquant.", 400)
 
     cfg = load_library_config()
     if len(cfg["libraries"]) <= 1:
-        return api_error("Au moins un dossier bibliothÃ¨que doit rester configurÃ©.", 400)
+        return api_error("Au moins un dossier bibliothèque doit rester configuré.", 400)
 
     remaining = [item for item in cfg["libraries"] if item["id"] != lib_id]
     if len(remaining) == len(cfg["libraries"]):
-        return api_error("BibliothÃ¨que introuvable.", 404)
+        return api_error("Bibliothèque introuvable.", 404)
 
     cfg["libraries"] = remaining
     if cfg["activeLibraryId"] == lib_id:
@@ -1017,9 +1017,9 @@ def api_batch_add_tags():
     filepaths = req_data.get("filepaths") or []
     tags = req_data.get("tags") or []
     if not isinstance(filepaths, list) or not filepaths:
-        return api_error("Aucun fichier spÃ©cifiÃ©.", 400)
+        return api_error("Aucun fichier spécifié.", 400)
     if not isinstance(tags, list) or not tags:
-        return api_error("Aucun tag spÃ©cifiÃ©.", 400)
+        return api_error("Aucun tag spécifié.", 400)
 
     tag_data = load_json_file(".kjl_tags.json", {})
     if not isinstance(tag_data, dict):
@@ -1043,7 +1043,7 @@ def api_batch_set_tags():
     filepaths = req_data.get("filepaths") or []
     tags = req_data.get("tags") or []
     if not isinstance(filepaths, list) or not filepaths:
-        return api_error("Aucun fichier spÃ©cifiÃ©.", 400)
+        return api_error("Aucun fichier spécifié.", 400)
 
     tag_data = load_json_file(".kjl_tags.json", {})
     if not isinstance(tag_data, dict):

@@ -22,4 +22,4 @@ def serve_react_app(path):
             return send_from_directory(dist_dir, path)
         else:
             return send_from_directory(dist_dir, "index.html")
-    return api_error("Application non compilÃ©e. ExÃ©cutez 'npm run build' d'abord.", 503)
+    return api_error("Application non compilée. Exécutez 'npm run build' d'abord.", 503)
