@@ -11,7 +11,7 @@ from backend.state import BASE_DIR
 
 
 @static_bp.route('/', defaults={'path': ''})
-@static_bp.route('/<path:path>', methods=['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'])
+@static_bp.route('/<path:path>', methods=['GET'])
 def serve_react_app(path):
     """Serve compiled React SPA static assets or index.html for router deep paths."""
     if path == 'api' or path.startswith('api/'):

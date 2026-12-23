@@ -1,5 +1,6 @@
 import { CADService } from '../bridge.ts';
 import type { InstalledAutoCADVersion } from '../bridge.ts';
+import { fetchWithApiToken } from '../bridge/HttpTransportClient';
 
 function getApiBase(): string {
   if (typeof window === 'undefined') return '';
@@ -13,7 +14,7 @@ async function postJson<T>(endpoint: string, payload: Record<string, unknown>, t
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(`${getApiBase()}/api/${endpoint}`, {
+    const res = await fetchWithApiToken(`${getApiBase()}/api/${endpoint}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),

@@ -192,9 +192,10 @@ async function launchVite() {
   const viteEntry = path.resolve('./node_modules/vite/bin/vite.js');
   const hasLocalVite = fs.existsSync(viteEntry);
   const viteCmd = hasLocalVite ? process.execPath : (isWin ? 'npx.cmd' : 'npx');
+  const viteHost = process.env.KJL_LAN === '1' ? '0.0.0.0' : '127.0.0.1';
   const viteArgs = hasLocalVite
-    ? [viteEntry, '--host', '0.0.0.0', '--port', String(port)]
-    : ['vite', '--host', '0.0.0.0', '--port', String(port)];
+    ? [viteEntry, '--host', viteHost, '--port', String(port)]
+    : ['vite', '--host', viteHost, '--port', String(port)];
 
   console.log(`[Vite] Spawning frontend server: ${viteCmd} ${viteArgs.join(' ')}`);
   viteProcess = spawn(viteCmd, viteArgs, {

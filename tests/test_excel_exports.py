@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import csv
-import importlib
 import io
 import json
 import os
@@ -276,7 +275,7 @@ class TestExcelExports(unittest.TestCase):
         cls._added_shims = _install_shims_if_needed()
         # Import routes cleanly after ensuring flask is importable
         import backend.routes.cad as cad_routes
-        cls.cad_routes = importlib.reload(cad_routes)
+        cls.cad_routes = cad_routes
         import flask
         cls.flask = flask
         has_real_flask = hasattr(flask, 'Flask') and hasattr(flask.Flask, 'test_request_context')

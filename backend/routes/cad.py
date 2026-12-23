@@ -36,7 +36,7 @@ from cad_plugin_client import CADPluginError
 # CAD LOGGING & DIAGNOSTIC ENDPOINTS
 # =========================================================================
 
-@cad_bp.route("/api/get_cad_logs", methods=["GET", "POST"])
+@cad_bp.route("/api/get_cad_logs", methods=["POST"])
 def api_get_cad_logs():
     req_data = request.json or {} if request.is_json else {}
     limit = int(request.args.get("limit", req_data.get("limit", 150)))
@@ -45,13 +45,13 @@ def api_get_cad_logs():
     return jsonify({"success": True, "logs": logs, "total": len(logs)})
 
 
-@cad_bp.route("/api/clear_cad_logs", methods=["GET", "POST"])
+@cad_bp.route("/api/clear_cad_logs", methods=["POST"])
 def api_clear_cad_logs():
     cad_logger.clear()
     return jsonify({"success": True, "message": "CAD logs cleared successfully."})
 
 
-@cad_bp.route("/api/run_connection_test", methods=["GET", "POST"])
+@cad_bp.route("/api/run_connection_test", methods=["POST"])
 def api_run_connection_test():
     try:
         from connection_test import run_all_diagnostics
@@ -77,7 +77,7 @@ def api_run_connection_test():
 # BLOCK OPERATIONS
 # =========================================================================
 
-@cad_bp.route("/api/scan_blocks", methods=["GET", "POST"])
+@cad_bp.route("/api/scan_blocks", methods=["POST"])
 def api_scan_blocks():
     req_data = request.get_json(silent=True) or {}
     blocks = cad_proxy("cad/scan_blocks", req_data, timeout=120.0, error_prefix="Comptage des blocs impossible")
@@ -90,7 +90,7 @@ def api_scan_blocks():
     return jsonify(blocks)
 
 
-@cad_bp.route("/api/scan_block_definitions", methods=["GET", "POST"])
+@cad_bp.route("/api/scan_block_definitions", methods=["POST"])
 def api_scan_block_definitions():
     """Runs the in-memory .NET block-definition scan directly (completes in milliseconds)."""
     req_data = request.get_json(silent=True) or {}
@@ -112,7 +112,7 @@ def api_scan_block_definitions():
     return jsonify(blocks)
 
 
-@cad_bp.route("/api/scan_block_xray", methods=["GET", "POST"])
+@cad_bp.route("/api/scan_block_xray", methods=["POST"])
 def api_scan_block_xray():
     return jsonify(cad_proxy(
         "cad/scan_block_xray",
@@ -122,7 +122,7 @@ def api_scan_block_xray():
     ))
 
 
-@cad_bp.route("/api/get_block_heatmap", methods=["GET", "POST"])
+@cad_bp.route("/api/get_block_heatmap", methods=["POST"])
 def api_get_block_heatmap():
     return jsonify(cad_proxy(
         "cad/get_block_heatmap",
@@ -365,7 +365,7 @@ def api_get_asset_previews():
     return jsonify({"success": True, "previews": previews_out})
 
 
-@cad_bp.route("/api/get_block_details", methods=["GET", "POST"])
+@cad_bp.route("/api/get_block_details", methods=["POST"])
 def api_get_block_details():
     req_data = request.json or {}
     return jsonify(cad_proxy("cad/get_block_details", req_data, error_prefix="Lecture des détails du bloc impossible"))
@@ -475,19 +475,19 @@ def api_color_block_instance():
     ))
 
 
-@cad_bp.route("/api/highlight_blocks", methods=["GET", "POST"])
+@cad_bp.route("/api/highlight_blocks", methods=["POST"])
 def api_highlight_blocks():
     req_data = request.json or {}
     return jsonify(cad_proxy("cad/highlight_blocks", req_data, timeout=120.0, error_prefix="Surlignage des blocs impossible"))
 
 
-@cad_bp.route("/api/clear_block_highlights", methods=["GET", "POST"])
+@cad_bp.route("/api/clear_block_highlights", methods=["POST"])
 def api_clear_block_highlights():
     req_data = request.json or {}
     return jsonify(cad_proxy("cad/clear_block_highlights", req_data, error_prefix="Effacement des cadres impossible"))
 
 
-@cad_bp.route("/api/preview_purge_blocks", methods=["GET", "POST"])
+@cad_bp.route("/api/preview_purge_blocks", methods=["POST"])
 def api_preview_purge_blocks():
     return jsonify(cad_proxy("cad/preview_purge_blocks", {}, error_prefix="Audit des blocs inutilisés impossible"))
 
@@ -500,13 +500,13 @@ def api_purge_unused_blocks():
     return jsonify(res)
 
 
-@cad_bp.route("/api/rename_block", methods=["GET", "POST"])
+@cad_bp.route("/api/rename_block", methods=["POST"])
 def api_rename_block():
     req_data = request.json or {}
     return jsonify(cad_proxy("cad/rename_block", req_data, error_prefix="Renommage du bloc impossible"))
 
 
-@cad_bp.route("/api/batch_rename_blocks", methods=["GET", "POST"])
+@cad_bp.route("/api/batch_rename_blocks", methods=["POST"])
 def api_batch_rename_blocks():
     req_data = request.json or {}
     return jsonify(cad_proxy("cad/batch_rename_blocks", req_data, error_prefix="Renommage par lot impossible"))
@@ -541,7 +541,7 @@ def api_replace_blocks():
     return jsonify(res)
 
 
-@cad_bp.route("/api/analyze_duplicates", methods=["GET", "POST"])
+@cad_bp.route("/api/analyze_duplicates", methods=["POST"])
 def api_analyze_duplicates():
     req_data = request.json or {}
     blocks = req_data.get("blocks") or []
@@ -581,7 +581,7 @@ def api_run_drawing_cleanup():
 # LAYER OPERATIONS
 # =========================================================================
 
-@cad_bp.route("/api/fetch_layers", methods=["GET", "POST"])
+@cad_bp.route("/api/fetch_layers", methods=["POST"])
 def api_fetch_layers():
     layers = cad_proxy("cad/fetch_layers", {}, error_prefix="Lecture des calques impossible")
     with STATE_LOCK:
@@ -589,12 +589,12 @@ def api_fetch_layers():
     return jsonify(layers)
 
 
-@cad_bp.route("/api/get_linetypes", methods=["GET", "POST"])
+@cad_bp.route("/api/get_linetypes", methods=["POST"])
 def api_get_linetypes():
     return jsonify(cad_proxy("cad/get_linetypes", {}, error_prefix="Lecture des types de ligne impossible"))
 
 
-@cad_bp.route("/api/apply_layers", methods=["GET", "POST"])
+@cad_bp.route("/api/apply_layers", methods=["POST"])
 def api_apply_layers():
     req_data = request.json or {}
     return jsonify(cad_proxy("cad/apply_layers", req_data, error_prefix="Application des calques impossible"))
@@ -606,7 +606,7 @@ def _layer_export_path():
     return os.path.join(export_dir, f"layers_{datetime.now():%Y%m%d_%H%M%S}.csv")
 
 
-@cad_bp.route("/api/export_layers_csv", methods=["GET", "POST"])
+@cad_bp.route("/api/export_layers_csv", methods=["POST"])
 def api_export_layers_csv():
     req_data = request.json or {}
     rows = req_data.get("layers") or []
@@ -630,7 +630,7 @@ def api_export_layers_csv():
     return jsonify({"success": True, "path": path})
 
 
-@cad_bp.route("/api/import_layers", methods=["GET", "POST"])
+@cad_bp.route("/api/import_layers", methods=["POST"])
 def api_import_layers():
     return api_error("L'import de calques depuis un fichier n'est pas implémenté dans ce bridge.", 501)
 
@@ -659,7 +659,7 @@ def api_download_document():
     return send_file(filepath, as_attachment=True)
 
 
-@cad_bp.route("/api/browse_files", methods=["GET", "POST"])
+@cad_bp.route("/api/browse_files", methods=["POST"])
 def api_browse_files():
     req_data = request.json or {}
     path = str(req_data.get("path") or "").strip()
@@ -697,7 +697,7 @@ def api_browse_files():
     return jsonify({"success": True, "path": path, "entries": entries})
 
 
-@cad_bp.route("/api/pick_file", methods=["GET", "POST"])
+@cad_bp.route("/api/pick_file", methods=["POST"])
 def api_pick_file():
     req_data = request.json or {}
     initial_dir = str(req_data.get("initialDir") or "")
@@ -750,7 +750,7 @@ def api_pick_file():
         return jsonify({"success": True, "cancelled": True, "path": None})
 
 
-@cad_bp.route("/api/pick_folder", methods=["GET", "POST"])
+@cad_bp.route("/api/pick_folder", methods=["POST"])
 def api_pick_folder():
     req_data = request.json or {}
     initial_dir = str(req_data.get("initialDir") or "")
@@ -761,7 +761,7 @@ def api_pick_folder():
     return jsonify({"success": True, "cancelled": False, "path": os.path.abspath(path)})
 
 
-@cad_bp.route("/api/pick_save_path", methods=["GET", "POST"])
+@cad_bp.route("/api/pick_save_path", methods=["POST"])
 def api_pick_save_path():
     req_data = request.json or {}
     default_name = str(req_data.get("defaultName") or "export.xlsx")
@@ -826,13 +826,13 @@ def api_pick_save_path():
 # CAD GEOMETRY & EXPORT OPERATIONS
 # =========================================================================
 
-@cad_bp.route("/api/update_entities_live", methods=["GET", "POST"])
+@cad_bp.route("/api/update_entities_live", methods=["POST"])
 def api_update_entities_live():
     req_data = request.json or {}
     return jsonify(cad_proxy("cad/update_entities_live", req_data, error_prefix="Mise à jour AutoCAD impossible"))
 
 
-@cad_bp.route("/api/run_version_audit", methods=["GET", "POST"])
+@cad_bp.route("/api/run_version_audit", methods=["POST"])
 def api_run_version_audit():
     """Compares the source hash stored on each block definition with the configured library files."""
     records = library_asset_records(all_libraries=True)
@@ -865,7 +865,7 @@ def api_run_version_audit():
     return jsonify(result)
 
 
-@cad_bp.route("/api/update_asset", methods=["GET", "POST"])
+@cad_bp.route("/api/update_asset", methods=["POST"])
 def api_update_asset():
     """Replaces real block occurrences in the active drawing with the library DWG."""
     req_data = request.json or {}
@@ -886,24 +886,24 @@ def api_update_asset():
     ))
 
 
-@cad_bp.route("/api/merge_assets", methods=["GET", "POST"])
+@cad_bp.route("/api/merge_assets", methods=["POST"])
 def api_merge_assets():
     return api_error("La fusion d'assets n'est pas implémentée dans ce bridge.", 501)
 
 
-@cad_bp.route("/api/scan_status", methods=["GET", "POST"])
+@cad_bp.route("/api/scan_status", methods=["POST"])
 def api_scan_status():
     from backend.helpers import scan_status_payload
     return jsonify(scan_status_payload())
 
 
-@cad_bp.route("/api/scan_definitions_status", methods=["GET", "POST"])
+@cad_bp.route("/api/scan_definitions_status", methods=["POST"])
 def api_scan_definitions_status():
     from backend.helpers import definition_scan_status_payload
     return jsonify(definition_scan_status_payload())
 
 
-@cad_bp.route("/api/scan_definitions_result", methods=["GET", "POST"])
+@cad_bp.route("/api/scan_definitions_result", methods=["POST"])
 def api_scan_definitions_result():
     return jsonify(cad_proxy("cad/scan_definitions_result", {}, method="GET", error_prefix="Lecture des résultats impossible"))
 
@@ -1177,7 +1177,7 @@ def _autofit_openpyxl_sheet(ws: Any) -> None:
         ws.column_dimensions[column_letter].width = min(max(max_len + 2, 12), 44)
 
 
-@cad_bp.route("/api/export_to_excel", methods=["GET", "POST"])
+@cad_bp.route("/api/export_to_excel", methods=["POST"])
 def api_export_to_excel():
     req_data = request.json or {}
     rows = req_data.get("data")
@@ -1356,12 +1356,12 @@ def api_export_to_excel():
     return jsonify({"success": True, "path": filepath, "rows": len(out_rows)})
 
 
-@cad_bp.route("/api/run_block_count_selection", methods=["GET", "POST"])
+@cad_bp.route("/api/run_block_count_selection", methods=["POST"])
 def api_run_block_count_selection():
     return jsonify(cad_proxy("cad/run_block_count_selection", {}, timeout=180.0, error_prefix="Comptage de la sélection impossible"))
 
 
-@cad_bp.route("/api/colorize_selected_blocks", methods=["GET", "POST"])
+@cad_bp.route("/api/colorize_selected_blocks", methods=["POST"])
 def api_colorize_selected_blocks():
     req_data = request.json or {}
     return jsonify(cad_proxy(
@@ -1394,7 +1394,7 @@ def api_zoom_entity():
     ))
 
 
-@cad_bp.route("/api/create_cad_table", methods=["GET", "POST"])
+@cad_bp.route("/api/create_cad_table", methods=["POST"])
 def api_create_cad_table():
     req_data = request.json or {}
     return jsonify(cad_proxy(
@@ -1427,7 +1427,7 @@ def api_distribute_blocks_polyline():
     ))
 
 
-@cad_bp.route("/api/get_layer_takeoff", methods=["GET", "POST"])
+@cad_bp.route("/api/get_layer_takeoff", methods=["POST"])
 def api_get_layer_takeoff():
     req_data = request.json or {}
     return jsonify(cad_proxy(
@@ -1471,7 +1471,7 @@ def api_delete_takeoff_mleaders():
     ))
 
 
-@cad_bp.route("/api/export_counter_excel", methods=["GET", "POST"])
+@cad_bp.route("/api/export_counter_excel", methods=["POST"])
 def api_export_counter_excel():
     req_data = request.json or {}
     counts_data = req_data.get("data") or req_data.get("rows") or []
@@ -1498,6 +1498,8 @@ def api_export_counter_excel():
     try:
         if save_path:
             filepath = os.path.abspath(save_path)
+            if os.path.splitext(filepath)[1].lower() not in {".csv", ".xlsx"}:
+                return api_error("Extension d'export non autorisée (utilisez .xlsx ou .csv).", 400)
             expo_dir = os.path.dirname(filepath)
         else:
             home_dir = os.path.expanduser('~')
@@ -1584,18 +1586,18 @@ def api_export_counter_excel():
 # LABEL & ANNOTATION OPERATIONS
 # =========================================================================
 
-@cad_bp.route("/api/fetch_mleader_styles", methods=["GET", "POST"])
+@cad_bp.route("/api/fetch_mleader_styles", methods=["POST"])
 def api_fetch_mleader_styles():
     return jsonify(cad_proxy("cad/fetch_mleader_styles", {}, error_prefix="Lecture des styles MLeader impossible"))
 
 
-@cad_bp.route("/api/start_coordinate_labeling", methods=["GET", "POST"])
+@cad_bp.route("/api/start_coordinate_labeling", methods=["POST"])
 def api_start_coordinate_labeling():
     req_data = request.json or {}
     return jsonify(cad_proxy("cad/start_coordinate_labeling", req_data, error_prefix="Étiquetage des coordonnées impossible"))
 
 
-@cad_bp.route("/api/update_label_live", methods=["GET", "POST"])
+@cad_bp.route("/api/update_label_live", methods=["POST"])
 def api_update_label_live():
     req_data = request.json or {}
     return jsonify(cad_proxy("cad/update_label_live", req_data, error_prefix="Mise à jour de l'étiquette impossible"))
@@ -1629,19 +1631,19 @@ def api_delete_block_label_set():
 # DOCUMENT MANAGEMENT
 # =========================================================================
 
-@cad_bp.route("/api/get_block_insertion_points", methods=["GET", "POST"])
+@cad_bp.route("/api/get_block_insertion_points", methods=["POST"])
 def api_get_block_insertion_points():
     req_data = request.get_json(silent=True) or {}
     return jsonify(cad_proxy("cad/get_block_insertion_points", req_data, error_prefix="Lecture des points d'insertion impossible"))
 
 
-@cad_bp.route("/api/get_open_documents", methods=["GET", "POST"])
+@cad_bp.route("/api/get_open_documents", methods=["POST"])
 def api_get_open_documents():
     with STATE_LOCK:
         return jsonify(list(WATCHDOG_STATE.get("open_documents") or []))
 
 
-@cad_bp.route("/api/activate_document", methods=["GET", "POST"])
+@cad_bp.route("/api/activate_document", methods=["POST"])
 def api_activate_document():
     req_data = request.json or {}
     target = str(req_data.get("file", "")).strip()
@@ -1671,7 +1673,7 @@ def api_activate_document():
     return jsonify(res)
 
 
-@cad_bp.route("/api/get_drawing_stats", methods=["GET", "POST"])
+@cad_bp.route("/api/get_drawing_stats", methods=["POST"])
 def api_get_drawing_stats():
     return jsonify(cad_proxy("cad/get_drawing_stats", {}, error_prefix="Statistiques du dessin impossibles"))
 
@@ -1680,7 +1682,7 @@ def api_get_drawing_stats():
 # XLSX EXPORT OPERATIONS
 # =========================================================================
 
-@cad_bp.route("/api/choose_save_path", methods=["GET", "POST"])
+@cad_bp.route("/api/choose_save_path", methods=["POST"])
 def api_choose_save_path():
     """Native Windows 'Save as' dialog. Cancellation is explicit, never a fallback."""
     req_data = request.json or {}
@@ -1728,7 +1730,7 @@ def api_choose_save_path():
     return jsonify({"success": True, "cancelled": False, "path": os.path.abspath(chosen)})
 
 
-@cad_bp.route("/api/choose_save_path_csv", methods=["GET", "POST"])
+@cad_bp.route("/api/choose_save_path_csv", methods=["POST"])
 def api_choose_save_path_csv():
     """Native Windows 'Save as' dialog for CSV files."""
     req_data = request.json or {}
@@ -1776,7 +1778,7 @@ def api_choose_save_path_csv():
     return jsonify({"success": True, "cancelled": False, "path": os.path.abspath(chosen)})
 
 
-@cad_bp.route("/api/export_blocks_xlsx", methods=["GET", "POST"])
+@cad_bp.route("/api/export_blocks_xlsx", methods=["POST"])
 def api_export_blocks_xlsx():
     """Writes the real block inventory with X, Y, Z insertion coordinates to an explicitly chosen .xlsx file."""
     req_data = request.json or {}
@@ -2019,7 +2021,7 @@ def api_export_block_instances_xlsx():
         return api_error(f"Export des occurrences impossible : {err}")
 
 
-@cad_bp.route("/api/export_counter_xlsx", methods=["GET", "POST"])
+@cad_bp.route("/api/export_counter_xlsx", methods=["POST"])
 def api_export_counter_xlsx():
     """Builds the Block Counter workbook with X, Y, Z insertion coordinates and returns it as a downloadable file."""
     req_data = request.json or {}
@@ -2147,7 +2149,7 @@ def _wblock_export_path(block_name, export_dir=None):
     return os.path.join(export_dir, f"{safe_name}.dwg")
 
 
-@cad_bp.route("/api/export_wblock", methods=["GET", "POST"])
+@cad_bp.route("/api/export_wblock", methods=["POST"])
 def api_export_wblock():
     req_data = request.json or {}
     block_name = str(req_data.get("blockName") or req_data.get("name") or "").strip()
@@ -2164,7 +2166,7 @@ def api_export_wblock():
     ))
 
 
-@cad_bp.route("/api/batch_export_wblocks", methods=["GET", "POST"])
+@cad_bp.route("/api/batch_export_wblocks", methods=["POST"])
 def api_batch_export_wblocks():
     req_data = request.json or {}
     block_names = req_data.get("blockNames") or req_data.get("names") or []
@@ -2198,24 +2200,24 @@ def api_batch_export_wblocks():
 # POLYLINE & OBJECT OPERATIONS
 # =========================================================================
 
-@cad_bp.route("/api/get_styles", methods=["GET", "POST"])
+@cad_bp.route("/api/get_styles", methods=["POST"])
 def api_get_styles():
     req_data = request.json or {}
     style_type = str(req_data.get("type", "texts")).lower()
     return jsonify(cad_proxy("cad/get_styles", {"type": style_type}, error_prefix="Lecture des styles AutoCAD impossible"))
 
 
-@cad_bp.route("/api/select_polyline", methods=["GET", "POST"])
+@cad_bp.route("/api/select_polyline", methods=["POST"])
 def api_select_polyline():
     return jsonify(cad_proxy("cad/select_polyline", {}, timeout=120.0, error_prefix="Sélection de polyligne impossible"))
 
 
-@cad_bp.route("/api/check_polyline_modified", methods=["GET", "POST"])
+@cad_bp.route("/api/check_polyline_modified", methods=["POST"])
 def api_check_polyline_modified():
     return jsonify(cad_proxy("cad/check_polyline_modified", {}, error_prefix="Vérification de polyligne impossible"))
 
 
-@cad_bp.route("/api/get_tracked_polyline", methods=["GET", "POST"])
+@cad_bp.route("/api/get_tracked_polyline", methods=["POST"])
 def api_get_tracked_polyline():
     req_data = request.json or {}
     return jsonify(cad_proxy(
@@ -2330,7 +2332,7 @@ def api_execute_cad_command():
     ))
 
 
-@cad_bp.route("/api/get_recent_commands", methods=["GET", "POST"])
+@cad_bp.route("/api/get_recent_commands", methods=["POST"])
 def api_get_recent_commands():
     """Récupère les dernières commandes AutoCAD exécutées par l'utilisateur."""
     return jsonify(cad_proxy(
@@ -2784,7 +2786,7 @@ def api_export_excel():
 # OBJECT MANAGEMENT
 # =========================================================================
 
-@cad_bp.route("/api/check_objects", methods=["GET", "POST"])
+@cad_bp.route("/api/check_objects", methods=["POST"])
 def api_check_objects():
     return jsonify(cad_proxy("cad/check_objects", {}, error_prefix="Comptage des objets AutoCAD impossible"))
 
@@ -2798,7 +2800,7 @@ def api_delete_objects():
     return jsonify(cad_proxy("cad/delete_objects", {"type": entity_type}, error_prefix="Suppression des entités impossible"))
 
 
-@cad_bp.route("/api/get_asset_geometry", methods=["GET", "POST"])
+@cad_bp.route("/api/get_asset_geometry", methods=["POST"])
 def api_get_asset_geometry():
     """Extracts real geometry from a library DWG/DXF via the in-process .NET plugin side-database reader."""
     req_data = request.json or {}
@@ -2842,7 +2844,7 @@ def api_get_asset_geometry():
 # FILE PICKERS & BROWSING
 # =========================================================================
 
-@cad_bp.route("/api/pick_cad_file", methods=["GET", "POST"])
+@cad_bp.route("/api/pick_cad_file", methods=["POST"])
 def api_pick_cad_file():
     """Opens a native file picker for CAD files."""
     req_data = request.get_json(silent=True) or {}
@@ -2900,7 +2902,7 @@ def api_pick_cad_file():
         return jsonify({"success": True, "cancelled": True, "path": None})
 
 
-@cad_bp.route("/api/pick_local_folder", methods=["GET", "POST"])
+@cad_bp.route("/api/pick_local_folder", methods=["POST"])
 def api_pick_local_folder():
     """Opens a native folder picker."""
     req_data = request.get_json(silent=True) or {}
@@ -2941,7 +2943,7 @@ def _browse_drives() -> list[dict[str, str]]:
     return [{"name": "/", "path": "/"}] if is_safe_browse_path("/") else []
 
 
-@cad_bp.route("/api/browse_fs", methods=["GET", "POST"])
+@cad_bp.route("/api/browse_fs", methods=["POST"])
 def api_browse_fs():
     """Browses the filesystem."""
     req_data = request.get_json(silent=True) or {}
@@ -3021,7 +3023,7 @@ def api_browse_fs():
     })
 
 
-@cad_bp.route("/api/browse_local_folder", methods=["GET", "POST"])
+@cad_bp.route("/api/browse_local_folder", methods=["POST"])
 def api_browse_local_folder():
     """Browses a local folder for library content."""
     req_data = request.json or {}

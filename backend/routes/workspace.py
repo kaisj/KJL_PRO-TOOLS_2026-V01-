@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import threading
 from datetime import datetime
 from typing import Any
@@ -11,7 +12,7 @@ from typing import Any
 from flask import jsonify, request
 
 from backend.routes import workspace_bp
-from backend.helpers import api_error
+from backend.helpers import api_error, is_safe_browse_path, is_within_root
 from backend.state import BASE_DIR
 
 _workspace_lock = threading.Lock()
@@ -25,6 +26,63 @@ def _workspace_dir():
 
 def _workspace_index_path():
     return os.path.join(_workspace_dir(), "_index.json")
+
+
+_WORKSPACE_ID_RE = re.compile(r"^[\w-]{1,80}$", re.UNICODE)
+_WORKSPACE_ALLOWED_EXTENSIONS = {".kjlproj", ".json"}
+
+
+def _is_valid_workspace_id(value):
+    return isinstance(value, str) and bool(_WORKSPACE_ID_RE.fullmatch(value))
+
+
+def _has_control_chars(value):
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
+
+
+def _safe_vault_path(entry_id):
+    if not _is_valid_workspace_id(entry_id):
+        raise ValueError("Identifiant de projet invalide.")
+    base = _workspace_dir()
+    path = os.path.join(base, f"{entry_id}.kjlproj")
+    if not is_within_root(os.path.realpath(path), os.path.realpath(base)):
+        raise ValueError("Chemin de projet invalide.")
+    return path
+
+
+def _validate_workspace_target(target_path):
+    raw = str(target_path or "").strip()
+    if not raw:
+        return ""
+    if _has_control_chars(raw):
+        raise ValueError("Chemin de destination invalide.")
+    abs_path = os.path.abspath(raw)
+    ext = os.path.splitext(abs_path)[1].lower()
+    if ext not in _WORKSPACE_ALLOWED_EXTENSIONS:
+        raise ValueError("L'extension du projet doit être .kjlproj.")
+    parent = os.path.dirname(abs_path)
+    if not os.path.isdir(parent):
+        raise ValueError("Dossier de destination introuvable.")
+    if not is_safe_browse_path(parent) or not is_safe_browse_path(abs_path):
+        raise ValueError("Dossier système protégé.")
+    return abs_path
+
+
+def _validate_workspace_file(file_path):
+    raw = str(file_path or "").strip()
+    if not raw:
+        raise ValueError("Chemin de projet manquant.")
+    if _has_control_chars(raw):
+        raise ValueError("Chemin de projet invalide.")
+    abs_path = os.path.abspath(raw)
+    ext = os.path.splitext(abs_path)[1].lower()
+    if ext not in _WORKSPACE_ALLOWED_EXTENSIONS:
+        raise ValueError("Extension de projet non autorisée.")
+    if not is_safe_browse_path(abs_path):
+        raise ValueError("Dossier système protégé.")
+    if not os.path.isfile(abs_path):
+        raise FileNotFoundError(f"Fichier projet introuvable : {raw}")
+    return abs_path
 
 
 def _normalize_cad_path(path_str):
@@ -133,6 +191,8 @@ def api_workspace_save():
     cad_path = str(req_data.get("cadFilePath") or snapshot.get("cadFilePath") or "").strip()
     target_path = str(req_data.get("targetPath") or snapshot.get("projectFilePath") or "").strip()
     explicit_id = str(req_data.get("id") or snapshot.get("workspaceId") or "").strip()
+    if explicit_id and not _is_valid_workspace_id(explicit_id):
+        return api_error("Identifiant de projet invalide.", 400)
     entry_id = explicit_id or _build_workspace_id(cad_path, cad_name or str(snapshot.get("projectName") or "workspace"))
 
     saved_at = datetime.now().isoformat()
@@ -147,7 +207,11 @@ def api_workspace_save():
         if not snapshot.get("projectName") or snapshot.get("projectName") == "Projet sans titre":
             snapshot["projectName"] = os.path.basename(target_path)
 
-    vault_path = os.path.join(_workspace_dir(), f"{entry_id}.kjlproj")
+    try:
+        target_path = _validate_workspace_target(target_path)
+        vault_path = _safe_vault_path(entry_id)
+    except (ValueError, OSError) as err:
+        return api_error(f"Chemin de projet invalide : {err}", 400)
 
     with _workspace_lock:
         try:
@@ -180,25 +244,32 @@ def api_workspace_load():
 
     with _workspace_lock:
         if file_path:
-            if not os.path.isfile(file_path):
-                return api_error(f"Fichier projet introuvable : {file_path}", 404)
             try:
-                with open(file_path, "r", encoding="utf-8") as fh:
+                validated_path = _validate_workspace_file(file_path)
+            except FileNotFoundError as err:
+                return api_error(str(err), 404)
+            except ValueError as err:
+                return api_error(f"Chemin de projet invalide : {err}", 400)
+            try:
+                with open(validated_path, "r", encoding="utf-8") as fh:
                     snapshot = json.load(fh)
                 if not isinstance(snapshot, dict) or not isinstance(snapshot.get("data"), dict):
                     return api_error("Ce fichier n'est pas un projet KJL Pro Tools valide.", 400)
-                entry_id = str(snapshot.get("workspaceId") or _build_workspace_id(
+                raw_id = str(snapshot.get("workspaceId") or "").strip()
+                entry_id = raw_id if _is_valid_workspace_id(raw_id) else _build_workspace_id(
                     snapshot.get("cadFilePath") or "",
-                    snapshot.get("cadFileName") or os.path.basename(file_path),
-                ))
+                    snapshot.get("cadFileName") or os.path.basename(validated_path),
+                )
                 snapshot["workspaceId"] = entry_id
-                snapshot["projectFilePath"] = os.path.abspath(file_path)
+                snapshot["projectFilePath"] = validated_path
                 if not snapshot.get("projectName"):
-                    snapshot["projectName"] = os.path.basename(file_path)
-                vault_path = os.path.join(_workspace_dir(), f"{entry_id}.kjlproj")
+                    snapshot["projectName"] = os.path.basename(validated_path)
+                vault_path = _safe_vault_path(entry_id)
                 _atomic_write_json(vault_path, snapshot)
-                entry = _upsert_workspace_index(entry_id, snapshot, vault_path, os.path.abspath(file_path))
+                entry = _upsert_workspace_index(entry_id, snapshot, vault_path, validated_path)
                 return jsonify({"success": True, "exists": True, "id": entry_id, "snapshot": snapshot, "entry": entry})
+            except ValueError as err:
+                return api_error(f"Chemin de projet invalide : {err}", 400)
             except Exception as err:
                 return api_error(f"Lecture du projet impossible : {err}")
 
@@ -243,12 +314,17 @@ def api_workspace_delete():
     entry_id = str(req_data.get("id") or "").strip()
     if not entry_id:
         return api_error("Identifiant du projet requis.", 400)
+    if not _is_valid_workspace_id(entry_id):
+        return api_error("Identifiant de projet invalide.", 400)
 
     with _workspace_lock:
+        try:
+            vpath = _safe_vault_path(entry_id)
+        except ValueError as err:
+            return api_error(str(err), 400)
         entries = _read_workspace_index()
         kept = [e for e in entries if e.get("id") != entry_id]
         _write_workspace_index(kept)
-        vpath = os.path.join(_workspace_dir(), f"{entry_id}.kjlproj")
         if os.path.isfile(vpath):
             try:
                 os.remove(vpath)

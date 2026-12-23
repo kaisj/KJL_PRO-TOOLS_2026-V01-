@@ -51,7 +51,28 @@ from backend.services import cad_proxy
 from backend.state import BASE_DIR, STATE_LOCK, WATCHDOG_STATE, cad_logger, library_store, preview_cache
 
 
-@library_bp.route("/api/get_library_status", methods=["GET", "POST"])
+def _is_inside_library_root(path):
+    if not path:
+        return False
+    try:
+        abs_path = os.path.abspath(str(path))
+        real_path = os.path.realpath(abs_path)
+    except Exception:
+        return False
+    try:
+        cfg = load_library_config()
+        for entry in cfg.get("libraries", []):
+            root = str(entry.get("path") or "").strip()
+            if not root or not os.path.isdir(root):
+                continue
+            if is_within_root(abs_path, root) and is_within_root(real_path, os.path.realpath(root)):
+                return True
+    except Exception:
+        return False
+    return False
+
+
+@library_bp.route("/api/get_library_status", methods=["POST"])
 def api_get_library_status():
     libs = library_store.get_libraries()
     personal_path = libs.get("personal", {}).get("local_path") or ""
@@ -75,7 +96,7 @@ def api_get_library_status():
     })
 
 
-@library_bp.route("/api/reload_library_status", methods=["GET", "POST"])
+@library_bp.route("/api/reload_library_status", methods=["POST"])
 def api_reload_library_status():
     cad_state = probe_cad_library_state()
     index = ensure_library_index(force=True)
@@ -89,7 +110,7 @@ def api_reload_library_status():
     })
 
 
-@library_bp.route("/api/get_library_config", methods=["GET", "POST"])
+@library_bp.route("/api/get_library_config", methods=["POST"])
 def api_get_library_config():
     return jsonify({
         "success": True,
@@ -98,7 +119,7 @@ def api_get_library_config():
     })
 
 
-@library_bp.route("/api/save_library_config", methods=["GET", "POST"])
+@library_bp.route("/api/save_library_config", methods=["POST"])
 def api_save_library_config():
     req_data = request.json or {}
     libraries = req_data.get("libraries")
@@ -110,7 +131,7 @@ def api_save_library_config():
     return jsonify({"success": True, "libraries": library_store.get_libraries(), "prefs": load_user_library_prefs()})
 
 
-@library_bp.route("/api/pick_library_folder", methods=["GET", "POST"])
+@library_bp.route("/api/pick_library_folder", methods=["POST"])
 def api_pick_library_folder():
     req_data = request.json or {}
     initial_dir = str(req_data.get("initialDir") or "")
@@ -121,7 +142,7 @@ def api_pick_library_folder():
     return jsonify({"success": True, "cancelled": False, "path": os.path.abspath(path)})
 
 
-@library_bp.route("/api/add_library_folder", methods=["GET", "POST"])
+@library_bp.route("/api/add_library_folder", methods=["POST"])
 def api_add_library_folder():
     req_data = request.json or {}
     lib_id = str(req_data.get("libraryId") or "personal")
@@ -139,7 +160,7 @@ def api_add_library_folder():
     return jsonify({"success": True, "libraries": library_store.get_libraries()})
 
 
-@library_bp.route("/api/remove_library_folder", methods=["GET", "POST"])
+@library_bp.route("/api/remove_library_folder", methods=["POST"])
 def api_remove_library_folder():
     req_data = request.json or {}
     lib_id = str(req_data.get("libraryId") or "personal")
@@ -152,12 +173,12 @@ def api_remove_library_folder():
     return jsonify({"success": True, "libraries": library_store.get_libraries()})
 
 
-@library_bp.route("/api/get_favorites", methods=["GET", "POST"])
+@library_bp.route("/api/get_favorites", methods=["POST"])
 def api_get_favorites():
     return jsonify(load_json_file(".kjl_favorites.json", {}))
 
 
-@library_bp.route("/api/add_favorite", methods=["GET", "POST"])
+@library_bp.route("/api/add_favorite", methods=["POST"])
 def api_add_favorite():
     req_data = request.json or {}
     filepath = str(req_data.get("filepath") or "").strip()
@@ -175,7 +196,7 @@ def api_add_favorite():
     return jsonify(favs)
 
 
-@library_bp.route("/api/remove_favorite", methods=["GET", "POST"])
+@library_bp.route("/api/remove_favorite", methods=["POST"])
 def api_remove_favorite():
     req_data = request.json or {}
     filepath = str(req_data.get("filepath") or "").strip()
@@ -186,12 +207,12 @@ def api_remove_favorite():
     return jsonify(favs if isinstance(favs, dict) else {})
 
 
-@library_bp.route("/api/get_recent_items", methods=["GET", "POST"])
+@library_bp.route("/api/get_recent_items", methods=["POST"])
 def api_get_recent_items():
     return jsonify(load_json_file(".kjl_recent.json", []))
 
 
-@library_bp.route("/api/add_recent_item", methods=["GET", "POST"])
+@library_bp.route("/api/add_recent_item", methods=["POST"])
 def api_add_recent_item():
     req_data = request.json or {}
     filepath = str(req_data.get("filepath") or "").strip()
@@ -212,12 +233,12 @@ def api_add_recent_item():
     return jsonify(recent)
 
 
-@library_bp.route("/api/get_collections", methods=["GET", "POST"])
+@library_bp.route("/api/get_collections", methods=["POST"])
 def api_get_collections():
     return jsonify(load_json_file(".kjl_collections.json", {}))
 
 
-@library_bp.route("/api/create_collection", methods=["GET", "POST"])
+@library_bp.route("/api/create_collection", methods=["POST"])
 def api_create_collection():
     req_data = request.json or {}
     name = str(req_data.get("name") or "").strip()
@@ -231,7 +252,7 @@ def api_create_collection():
     return jsonify(colls)
 
 
-@library_bp.route("/api/delete_collection", methods=["GET", "POST"])
+@library_bp.route("/api/delete_collection", methods=["POST"])
 def api_delete_collection():
     req_data = request.json or {}
     name = str(req_data.get("name") or "").strip()
@@ -242,7 +263,7 @@ def api_delete_collection():
     return jsonify(colls if isinstance(colls, dict) else {})
 
 
-@library_bp.route("/api/add_to_collection", methods=["GET", "POST"])
+@library_bp.route("/api/add_to_collection", methods=["POST"])
 def api_add_to_collection():
     req_data = request.json or {}
     coll_name = str(req_data.get("collName") or "").strip()
@@ -261,7 +282,7 @@ def api_add_to_collection():
     return jsonify(colls)
 
 
-@library_bp.route("/api/remove_from_collection", methods=["GET", "POST"])
+@library_bp.route("/api/remove_from_collection", methods=["POST"])
 def api_remove_from_collection():
     req_data = request.json or {}
     coll_name = str(req_data.get("collName") or "").strip()
@@ -280,12 +301,12 @@ def api_remove_from_collection():
     return jsonify(colls if isinstance(colls, dict) else {})
 
 
-@library_bp.route("/api/get_tags", methods=["GET", "POST"])
+@library_bp.route("/api/get_tags", methods=["POST"])
 def api_get_tags():
     return jsonify(load_json_file(".kjl_tags.json", {}))
 
 
-@library_bp.route("/api/add_tag", methods=["GET", "POST"])
+@library_bp.route("/api/add_tag", methods=["POST"])
 def api_add_tag():
     req_data = request.json or {}
     filepath = str(req_data.get("filepath") or "").strip()
@@ -302,7 +323,7 @@ def api_add_tag():
     return jsonify(tags)
 
 
-@library_bp.route("/api/remove_tag", methods=["GET", "POST"])
+@library_bp.route("/api/remove_tag", methods=["POST"])
 def api_remove_tag():
     req_data = request.json or {}
     filepath = str(req_data.get("filepath") or "").strip()
@@ -318,19 +339,19 @@ def api_remove_tag():
     return jsonify(tags if isinstance(tags, dict) else {})
 
 
-@library_bp.route("/api/get_library_index", methods=["GET", "POST"])
+@library_bp.route("/api/get_library_index", methods=["POST"])
 def api_get_library_index():
     index = ensure_library_index()
     return jsonify({"success": True, "libraries": index})
 
 
-@library_bp.route("/api/refresh_library_index", methods=["GET", "POST"])
+@library_bp.route("/api/refresh_library_index", methods=["POST"])
 def api_refresh_library_index():
     index = ensure_library_index(force=True)
     return jsonify({"success": True, "libraries": index})
 
 
-@library_bp.route("/api/get_library_asset", methods=["GET", "POST"])
+@library_bp.route("/api/get_library_asset", methods=["POST"])
 def api_get_library_asset():
     req_data = request.json or {}
     asset_id = str(req_data.get("id") or "").strip()
@@ -342,7 +363,7 @@ def api_get_library_asset():
     return api_error("Asset introuvable.", 404)
 
 
-@library_bp.route("/api/delete_library_asset", methods=["GET", "POST"])
+@library_bp.route("/api/delete_library_asset", methods=["POST"])
 def api_delete_library_asset():
     req_data = request.json or {}
     asset_id = str(req_data.get("id") or "").strip()
@@ -359,7 +380,7 @@ def api_delete_library_asset():
     return api_error("Asset introuvable.", 404)
 
 
-@library_bp.route("/api/import_library_assets", methods=["GET", "POST"])
+@library_bp.route("/api/import_library_assets", methods=["POST"])
 def api_import_library_assets():
     req_data = request.json or {}
     paths = req_data.get("paths") or []
@@ -394,7 +415,7 @@ def api_import_library_assets():
     return jsonify({"success": len(imported) > 0, "imported": imported, "errors": errors})
 
 
-@library_bp.route("/api/export_library_assets", methods=["GET", "POST"])
+@library_bp.route("/api/export_library_assets", methods=["POST"])
 def api_export_library_assets():
     req_data = request.json or {}
     paths = req_data.get("paths") or []
@@ -403,6 +424,8 @@ def api_export_library_assets():
         return api_error("Aucun fichier à exporter.", 400)
     if not dest_dir or not os.path.isdir(dest_dir):
         return api_error("Dossier de destination invalide.", 400)
+    if not is_safe_browse_path(dest_dir):
+        return api_error("Export refusé : dossier système protégé.", 403)
 
     exported = []
     errors = []
@@ -410,6 +433,9 @@ def api_export_library_assets():
         src = str(src).strip()
         if not src or not os.path.isfile(src):
             errors.append(f"Fichier introuvable : {src}")
+            continue
+        if not _is_inside_library_root(src):
+            errors.append(f"Fichier hors bibliothèque refusé : {src}")
             continue
         try:
             dest = os.path.join(dest_dir, os.path.basename(src))
@@ -457,7 +483,7 @@ def _next_trash_filename(trash_dir: str, trash_index: dict, filename: str) -> st
     return candidate
 
 
-@library_bp.route("/api/get_trash_items", methods=["GET", "POST"])
+@library_bp.route("/api/get_trash_items", methods=["POST"])
 def api_get_trash_items():
     trash_index = load_json_file(".kjl_trash/trash_index.json", {})
     result = []
@@ -489,7 +515,7 @@ def api_get_trash_items():
     return jsonify(result)
 
 
-@library_bp.route("/api/restore_from_trash", methods=["GET", "POST"])
+@library_bp.route("/api/restore_from_trash", methods=["POST"])
 def api_restore_from_trash():
     req_data = request.json or {}
     trash_filenames = req_data.get("trashFilenames", [])
@@ -528,7 +554,7 @@ def api_restore_from_trash():
     return jsonify({"success": success_count > 0, "count": success_count, "errors": errors})
 
 
-@library_bp.route("/api/empty_trash", methods=["GET", "POST"])
+@library_bp.route("/api/empty_trash", methods=["POST"])
 def api_empty_trash():
     trash_dir = os.path.join(BASE_DIR, "library_source", ".kjl_trash")
     try:
@@ -541,7 +567,7 @@ def api_empty_trash():
     return jsonify({"success": saved})
 
 
-@library_bp.route("/api/smart_trash", methods=["GET", "POST"])
+@library_bp.route("/api/smart_trash", methods=["POST"])
 def api_smart_trash():
     req_data = request.json or {}
     filepaths = req_data.get("filepaths") or []
@@ -559,6 +585,9 @@ def api_smart_trash():
         fp = str(fp).strip()
         if not fp or not os.path.isfile(fp):
             errors.append(f"Fichier introuvable : {fp}")
+            continue
+        if not _is_inside_library_root(fp):
+            errors.append(f"Fichier hors bibliothèque refusé : {fp}")
             continue
 
         filename = os.path.basename(fp)
@@ -582,12 +611,12 @@ def api_smart_trash():
     return jsonify({"success": success_count > 0, "count": success_count, "errors": errors})
 
 
-@library_bp.route("/api/get_virtual_collections", methods=["GET", "POST"])
+@library_bp.route("/api/get_virtual_collections", methods=["POST"])
 def api_get_virtual_collections():
     return jsonify(load_json_file(".kjl_collections.json", {}))
 
 
-@library_bp.route("/api/create_virtual_collection", methods=["GET", "POST"])
+@library_bp.route("/api/create_virtual_collection", methods=["POST"])
 def api_create_virtual_collection():
     req_data = request.json or {}
     name = str(req_data.get("name") or "").strip()
@@ -602,7 +631,7 @@ def api_create_virtual_collection():
     return jsonify(colls)
 
 
-@library_bp.route("/api/add_to_virtual_collection", methods=["GET", "POST"])
+@library_bp.route("/api/add_to_virtual_collection", methods=["POST"])
 def api_add_to_virtual_collection():
     req_data = request.json or {}
     coll_name = req_data.get("collName", "")
@@ -625,7 +654,7 @@ def api_add_to_virtual_collection():
     return jsonify(colls)
 
 
-@library_bp.route("/api/remove_from_virtual_collection", methods=["GET", "POST"])
+@library_bp.route("/api/remove_from_virtual_collection", methods=["POST"])
 def api_remove_from_virtual_collection():
     req_data = request.json or {}
     coll_name = req_data.get("collName", "")
@@ -643,7 +672,7 @@ def api_remove_from_virtual_collection():
     return jsonify(colls)
 
 
-@library_bp.route("/api/delete_virtual_collection", methods=["GET", "POST"])
+@library_bp.route("/api/delete_virtual_collection", methods=["POST"])
 def api_delete_virtual_collection():
     req_data = request.json or {}
     name = req_data.get("name", "")
@@ -675,7 +704,7 @@ def api_open_file_default():
         return jsonify({"success": False, "error": str(e)})
 
 
-@library_bp.route("/api/insert_cad_block", methods=["GET", "POST"])
+@library_bp.route("/api/insert_cad_block", methods=["POST"])
 def api_insert_cad_block():
     req_data = request.json or {}
     cad_logger.serialize("api_insert_cad_block received payload", req_data)
@@ -705,7 +734,7 @@ def api_insert_cad_block():
     return jsonify(payload)
 
 
-@library_bp.route("/api/insert_entities_with_handles", methods=["GET", "POST"])
+@library_bp.route("/api/insert_entities_with_handles", methods=["POST"])
 def api_insert_entities_with_handles():
     """Creates real AutoCAD entities via the in-process .NET plugin."""
     req_data = request.json or {}
@@ -719,7 +748,7 @@ def api_insert_entities_with_handles():
 # LIBRARY FOLDERS (multi-folder library system)
 # =========================================================================
 
-@library_bp.route("/api/library_folders", methods=["GET", "POST"])
+@library_bp.route("/api/library_folders", methods=["POST"])
 def api_library_folders():
     return jsonify(library_config_payload())
 
@@ -849,7 +878,7 @@ def api_library_folders_remove():
 # LIBRARY ASSETS & METADATA
 # =========================================================================
 
-@library_bp.route("/api/get_library_assets", methods=["GET", "POST"])
+@library_bp.route("/api/get_library_assets", methods=["POST"])
 def api_get_library_assets():
     req_data = request.json or {}
     lib_id = str(req_data.get("libraryId") or "").strip()
@@ -896,7 +925,7 @@ def api_get_library_assets():
     return jsonify({"success": True, "assets": assets, "library": entry})
 
 
-@library_bp.route("/api/get_frequent_assets", methods=["GET", "POST"])
+@library_bp.route("/api/get_frequent_assets", methods=["POST"])
 def api_get_frequent_assets():
     """Returns frequently used assets based on insertion history."""
     history = load_json_file(".kjl_insertion_history.json", [])
@@ -921,7 +950,7 @@ def api_get_frequent_assets():
     return jsonify({"success": True, "assets": result})
 
 
-@library_bp.route("/api/get_contextual_suggestions", methods=["GET", "POST"])
+@library_bp.route("/api/get_contextual_suggestions", methods=["POST"])
 def api_get_contextual_suggestions():
     """Returns contextual suggestions based on current selection/context."""
     req_data = request.json or {}
@@ -930,7 +959,7 @@ def api_get_contextual_suggestions():
     return jsonify({"success": True, "suggestions": []})
 
 
-@library_bp.route("/api/get_insertion_history", methods=["GET", "POST"])
+@library_bp.route("/api/get_insertion_history", methods=["POST"])
 def api_get_insertion_history():
     """Returns the insertion history."""
     history = load_json_file(".kjl_insertion_history.json", [])
@@ -939,7 +968,7 @@ def api_get_insertion_history():
     return jsonify({"success": True, "history": history[-100:]})
 
 
-@library_bp.route("/api/log_insertion", methods=["GET", "POST"])
+@library_bp.route("/api/log_insertion", methods=["POST"])
 def api_log_insertion():
     """Logs an insertion event."""
     req_data = request.json or {}
@@ -965,7 +994,7 @@ def api_log_insertion():
     return jsonify({"success": True})
 
 
-@library_bp.route("/api/toggle_favorite", methods=["GET", "POST"])
+@library_bp.route("/api/toggle_favorite", methods=["POST"])
 def api_toggle_favorite():
     """Toggles a file's favorite status."""
     req_data = request.json or {}
@@ -988,13 +1017,13 @@ def api_toggle_favorite():
     return jsonify({"success": True, "isFavorite": is_fav, "favorites": favs})
 
 
-@library_bp.route("/api/get_styles", methods=["GET", "POST"])
+@library_bp.route("/api/get_styles", methods=["POST"])
 def api_get_styles():
     """Returns available styles."""
     return jsonify({"success": True, "styles": []})
 
 
-@library_bp.route("/api/get_local_library_content", methods=["GET", "POST"])
+@library_bp.route("/api/get_local_library_content", methods=["POST"])
 def api_get_local_library_content():
     """Returns content of a folder (active library by default, or an explicit safe path)."""
     req_data = request.json or {}
@@ -1071,7 +1100,7 @@ def api_get_local_library_content():
     return jsonify({"success": True, "content": content, "library": entry})
 
 
-@library_bp.route("/api/get_all_duplicates", methods=["GET", "POST"])
+@library_bp.route("/api/get_all_duplicates", methods=["POST"])
 def api_get_all_duplicates():
     """Returns duplicate asset groups grouped by binary hash (sha256 or md5)."""
     req_data = request.json or {}
@@ -1110,7 +1139,7 @@ def api_get_all_duplicates():
     return jsonify({"success": True, "algorithm": algorithm, "duplicates": duplicates})
 
 
-@library_bp.route("/api/batch_add_tags", methods=["GET", "POST"])
+@library_bp.route("/api/batch_add_tags", methods=["POST"])
 def api_batch_add_tags():
     """Adds tags to multiple files."""
     req_data = request.json or {}
@@ -1136,7 +1165,7 @@ def api_batch_add_tags():
     return jsonify({"success": True, "tags": tag_data})
 
 
-@library_bp.route("/api/batch_set_tags", methods=["GET", "POST"])
+@library_bp.route("/api/batch_set_tags", methods=["POST"])
 def api_batch_set_tags():
     """Sets tags for multiple files (replaces existing)."""
     req_data = request.json or {}
@@ -1157,7 +1186,7 @@ def api_batch_set_tags():
     return jsonify({"success": True, "tags": tag_data})
 
 
-@library_bp.route("/api/move_to_trash", methods=["GET", "POST"])
+@library_bp.route("/api/move_to_trash", methods=["POST"])
 def api_move_to_trash():
     """Moves files to trash."""
     req_data = request.json or {}
@@ -1176,6 +1205,9 @@ def api_move_to_trash():
         fp = str(fp).strip()
         if not fp or not os.path.isfile(fp):
             errors.append(f"Fichier introuvable : {fp}")
+            continue
+        if not _is_inside_library_root(fp):
+            errors.append(f"Fichier hors bibliothèque refusé : {fp}")
             continue
 
         filename = os.path.basename(fp)

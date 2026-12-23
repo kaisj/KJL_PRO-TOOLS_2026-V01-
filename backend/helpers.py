@@ -31,7 +31,9 @@ LIBRARY_IMPORT_EXTENSIONS = {".dwg", ".dxf", ".jpeg", ".jpg", ".png", ".pdf", ".
 
 def is_within_root(path: str, root: str) -> bool:
     try:
-        return os.path.commonpath([os.path.abspath(path), os.path.abspath(root)]) == os.path.abspath(root)
+        target = os.path.normcase(os.path.abspath(path))
+        base = os.path.normcase(os.path.abspath(root))
+        return os.path.commonpath([target, base]) == base
     except Exception:
         return False
 
@@ -120,9 +122,13 @@ def resolve_document_path(filepath: str, allowed_extensions: set | None = None) 
             continue
         if not any(is_within_root(candidate, root) for root in allowed_roots):
             continue
+        if not validate_file_extension(candidate, allowed_extensions):
+            continue
         try:
-            validate_file_extension(candidate, allowed_extensions)
-        except ValueError:
+            real_candidate = os.path.realpath(candidate)
+            if not any(is_within_root(real_candidate, os.path.realpath(root)) for root in allowed_roots):
+                continue
+        except Exception:
             continue
         return candidate
 
@@ -208,20 +214,43 @@ def asset_storage_key(raw_path: str) -> str:
 
 
 def is_safe_browse_path(path: str) -> bool:
+    if path is None:
+        return False
     try:
-        p = os.path.abspath(path).lower()
-        if sys.platform == "win32" and len(p) >= 2 and p[1] == ":":
-            # Check if path is within any blocked Windows path
-            for blocked in BLOCKED_BROWSE_PATHS:
-                if blocked.startswith("c:\\") and p.startswith(blocked):
-                    return False
-        else:
-            parts = p.strip("/").split("/")
-            if parts and parts[0] in {"windows", "system", "usr", "etc", "bin", "sbin", "lib", "lib64", "proc", "sys", "dev"}:
-                return False
-        return True
+        raw = os.path.abspath(str(path))
     except Exception:
         return False
+    if not raw:
+        return False
+
+    if sys.platform == "win32":
+        blocked_paths = set(BLOCKED_BROWSE_PATHS)
+        system_drive = (os.environ.get("SystemDrive") or "").strip()
+        if system_drive:
+            for folder in ("Windows", "Program Files", "Program Files (x86)", "ProgramData"):
+                blocked_paths.add(os.path.join(system_drive + os.sep, folder))
+        for env_name in ("SystemRoot", "windir", "ProgramFiles", "ProgramFiles(x86)", "ProgramData"):
+            env_val = (os.environ.get(env_name) or "").strip()
+            if env_val:
+                blocked_paths.add(env_val)
+        for blocked in blocked_paths:
+            if blocked and is_within_root(raw, blocked):
+                return False
+        _, tail = os.path.splitdrive(raw)
+        parts = [seg for seg in tail.strip("\\/").split("\\") if seg]
+        if parts and parts[0].lower() in {
+            "windows", "program files", "program files (x86)", "programdata",
+            "$recycle.bin", "system volume information",
+        }:
+            return False
+        return True
+
+    parts = [seg for seg in raw.replace("\\", "/").strip("/").split("/") if seg]
+    if parts and parts[0].lower() in {
+        "windows", "system", "usr", "etc", "bin", "sbin", "lib", "lib64", "proc", "sys", "dev",
+    }:
+        return False
+    return True
 
 
 def is_hidden_entry(name: str) -> bool:

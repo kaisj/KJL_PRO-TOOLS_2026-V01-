@@ -4,10 +4,11 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig(({ mode }) => {
     const env = loadEnv(mode, '.', '');
+    const lanEnabled = process.env.KJL_LAN === '1' || env.KJL_LAN === '1';
     return {
       server: {
         port: 3000,
-        host: '0.0.0.0',
+        host: lanEnabled ? '0.0.0.0' : '127.0.0.1',
         proxy: {
           '/api/workflow/': {
             target: 'http://127.0.0.1:5001',
