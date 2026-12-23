@@ -87,6 +87,8 @@ export class CadBlocksClient {
       headerName?: string;
       headerCount?: string;
       headerType?: string;
+      includePreview?: boolean;
+      headerPreview?: string;
       layer?: string;
       textHeight?: number;
       placementMode?: 'interactive' | 'coordinates' | 'view_center';

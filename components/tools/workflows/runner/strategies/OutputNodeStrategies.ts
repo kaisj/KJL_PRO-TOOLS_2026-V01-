@@ -28,16 +28,22 @@ export class CadTableStrategy implements INodeStrategy {
             ? input.layers
             : input.entities;
 
-    const normalizedRows = rawRows.slice(0, 500).map((r: any, idx: number) => ({
-      name: String(
-        r?.name ??
-          r?.blockName ??
-          (r?.handle ? `${r?.entityType || 'Entité'} (${r.handle})` : r?.layer) ??
-          `Ligne ${idx + 1}`
-      ),
-      count: String(r?.count ?? r?.total ?? r?.entityType ?? r?.totalLength ?? '1'),
-      type: String(r?.type ?? r?.layer ?? r?.color ?? 'Entité'),
-    }));
+    const normalizedRows = rawRows.slice(0, 500).map((r: any, idx: number) => {
+      const blockNameCandidate = r?.name ?? r?.blockName;
+      const rawType = String(r?.type ?? r?.layer ?? r?.color ?? 'Entité');
+      const displayType =
+        rawType === 'Static' ? 'Simple' : rawType === 'Dynamic' ? 'Dynamique' : rawType;
+      return {
+        name: String(
+          blockNameCandidate ??
+            (r?.handle ? `${r?.entityType || 'Entité'} (${r.handle})` : r?.layer) ??
+            `Ligne ${idx + 1}`
+        ),
+        ...(blockNameCandidate ? { previewName: String(blockNameCandidate) } : {}),
+        count: String(r?.count ?? r?.total ?? r?.entityType ?? r?.totalLength ?? '1'),
+        type: displayType,
+      };
+    });
 
     const title = PayloadUtils.interpolateVars(
       String(cfg.title || 'Synthèse Workflow KJL'),
@@ -92,7 +98,7 @@ export class CadTableStrategy implements INodeStrategy {
     return {
       output: input,
       branchTaken: 'out',
-      message: `[Simulation] Insérerait un Tableau AutoCAD « ${title} » (${normalizedRows.length} ligne(s), calque ${layer}) ${posLabel}.`,
+      message: `[Simulation] Insérerait un Tableau AutoCAD « ${title} » (${normalizedRows.length} ligne(s), calque ${layer}${cfg.includePreview ? ', avec colonne Aperçu' : ''}) ${posLabel}.`,
       processedCount: normalizedRows.length,
     };
   }
@@ -117,11 +123,14 @@ export class CadTableStrategy implements INodeStrategy {
     const { placementMode, insertionPoint, layer, textHeight, zoomAfterInsert } =
       this.resolvePlacement(cfg);
 
+    const includePreview = Boolean(cfg.includePreview);
     const res = await this.cadGateway.createCADTable(normalizedRows, {
       title,
       headerName: String(cfg.headerName || 'Élément / Calque'),
       headerCount: String(cfg.headerCount || 'Valeur / Qté'),
       headerType: String(cfg.headerType || 'Détail / Type'),
+      includePreview,
+      headerPreview: String(cfg.headerPreview || 'Aperçu').trim() || 'Aperçu',
       layer,
       textHeight,
       placementMode,
@@ -161,7 +170,7 @@ export class CadTableStrategy implements INodeStrategy {
           }
         : input,
       branchTaken: 'out',
-      message: `Tableau AutoCAD « ${title} » inséré (${res?.rowCount ?? normalizedRows.length} ligne(s)${handleStr}${layerStr}${spaceStr}${coordStr}).`,
+      message: `Tableau AutoCAD « ${title} » inséré (${res?.rowCount ?? normalizedRows.length} ligne(s)${includePreview ? ', avec aperçu' : ''}${handleStr}${layerStr}${spaceStr}${coordStr}).`,
       processedCount: res?.rowCount ?? normalizedRows.length,
     };
   }

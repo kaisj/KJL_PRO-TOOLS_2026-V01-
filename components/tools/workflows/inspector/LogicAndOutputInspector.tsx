@@ -319,6 +319,31 @@ export const LogicAndOutputInspector: React.FC<InspectorSectionProps> = ({
               />
             </div>
           </div>
+          <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+            <input
+              type="checkbox"
+              checked={Boolean(cfg.includePreview)}
+              onChange={(e) => setCfg('includePreview', e.target.checked)}
+            />
+            Colonne « Aperçu » avec miniature du bloc (métré de blocs)
+          </label>
+          {Boolean(cfg.includePreview) && (
+            <>
+              <div>
+                <label className="block text-[11px] text-slate-500 mb-1">
+                  En-tête colonne Aperçu
+                </label>
+                <input
+                  value={String(cfg.headerPreview || 'Aperçu')}
+                  onChange={(e) => setCfg('headerPreview', e.target.value)}
+                  className={INSPECTOR_INPUT_CLASS}
+                />
+              </div>
+              <p className="text-[10px] text-slate-400">
+                Insère la définition native de chaque bloc dans la 1ʳᵉ colonne (plugin AutoCAD à jour requis). Les colonnes Nom, Quantité et Type suivent.
+              </p>
+            </>
+          )}
         </>
       );
     }

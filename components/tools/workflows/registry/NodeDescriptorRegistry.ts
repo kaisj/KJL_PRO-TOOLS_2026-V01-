@@ -136,20 +136,24 @@ const DEFAULT_DESCRIPTORS: WorkflowNodeDescriptor[] = [
     type: 'source_scan_blocks',
     category: 'source',
     label: 'Scanner les Blocs',
-    shortDesc: 'Inventaire complet des blocs et comptage du dessin',
+    shortDesc: 'Métré des blocs : tout le dessin ou sélection AutoCAD, tous / liste / un bloc',
     hasInput: false,
     outputs: [{ id: 'out', label: 'Blocs' }],
     defaultConfig: {
       includeXrefs: false,
+      scope: 'drawing',
+      blockFilterMode: 'all',
+      blockFilterText: '',
     },
     flowContract: {
       inputs: 'Aucune entrée requise (point de départ).',
-      operation: 'Scanne toutes les définitions et occurrences de blocs du dessin actif.',
-      outputs: 'Transmet blocks, blockNames, lignes de synthèse et total d’occurrences.',
-      tip: 'Enchaînez avec « Filtrer Contexte » pour isoler uniquement une famille de blocs (ex. PT_*).',
-      recommendedNext: ['logic_filter', 'output_export_excel'],
+      operation: 'Scanne les occurrences de blocs du dessin actif (ou d’une sélection AutoCAD) et compte chaque bloc ; filtrage optionnel sur tous les blocs, une liste ou un bloc unique.',
+      outputs: 'Transmet blocks, blockNames, lignes de synthèse (nom, quantité, type) et total d’occurrences.',
+      tip: 'Pour un métré ciblé : Portée=Sélection AutoCAD + Bloc à compter=Un seul bloc ou Liste de blocs. Enchaînez avec Tableau AutoCAD (colonne Aperçu) et Export Excel.',
+      recommendedNext: ['logic_filter', 'output_cad_table', 'output_export_excel'],
     },
-    aiConfigHint: 'inventaire complet des blocs du dessin. Config: includeXrefs (boolean)',
+    aiConfigHint:
+      'inventaire des blocs du dessin ou d’une sélection AutoCAD. Config: includeXrefs (boolean), scope ("drawing"|"selection"), blockFilterMode ("all"|"list"|"single"), blockFilterText (string, noms ou jokers séparés par virgule)',
     promptIntent: {
       value: 'source_scan_blocks',
       label: 'Source: Scanner les blocs',
@@ -773,6 +777,8 @@ const DEFAULT_DESCRIPTORS: WorkflowNodeDescriptor[] = [
       headerName: 'Élément / Calque',
       headerCount: 'Valeur / Qté',
       headerType: 'Détail / Type',
+      includePreview: false,
+      headerPreview: 'Aperçu',
       placementMode: 'interactive',
       insertX: 0,
       insertY: 0,
@@ -789,7 +795,7 @@ const DEFAULT_DESCRIPTORS: WorkflowNodeDescriptor[] = [
       recommendedNext: [],
     },
     aiConfigHint:
-      'insérer un tableau natif AutoCAD. Config: title (string), headerName (string), headerCount (string), headerType (string), placementMode ("interactive"|"coordinates"|"view_center"), insertX (number), insertY (number), insertZ (number), layer (string), textHeight (number), zoomAfterInsert (boolean)',
+      'insérer un tableau natif AutoCAD. Config: title (string), headerName (string), headerCount (string), headerType (string), includePreview (boolean, colonne Aperçu avec miniature du bloc), headerPreview (string), placementMode ("interactive"|"coordinates"|"view_center"), insertX (number), insertY (number), insertZ (number), layer (string), textHeight (number), zoomAfterInsert (boolean)',
     promptIntent: {
       value: 'cad_table',
       label: 'Sortie: Tableau AutoCAD',

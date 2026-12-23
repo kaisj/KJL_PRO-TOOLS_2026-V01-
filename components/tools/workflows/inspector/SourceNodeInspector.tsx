@@ -410,18 +410,95 @@ export const SourceNodeInspector: React.FC<InspectorSectionProps> = ({
         />
       );
 
-    case 'source_scan_blocks':
+    case 'source_scan_blocks': {
+      const scope = String(cfg.scope || 'drawing');
+      const filterMode = String(cfg.blockFilterMode || 'all');
+      const filterText = String(cfg.blockFilterText || '');
       return (
-        <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={Boolean(cfg.includeXrefs)}
-            onChange={(e) => setCfg('includeXrefs', e.target.checked)}
-            className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
-          />
-          Inclure les références externes (XRefs)
-        </label>
+        <>
+          <div>
+            <label className="block text-[11px] text-slate-500 mb-1">
+              Portée du métré
+            </label>
+            <select
+              value={scope}
+              onChange={(e) => setCfg('scope', e.target.value)}
+              className={INSPECTOR_INPUT_CLASS}
+            >
+              <option value="drawing">Tout le dessin</option>
+              <option value="selection">Sélection lancée dans AutoCAD</option>
+            </select>
+            {scope === 'selection' && (
+              <p className="mt-1 text-[10px] text-slate-400">
+                AutoCAD demandera de sélectionner les blocs (ou utilise la présélection active).
+              </p>
+            )}
+          </div>
+          <div>
+            <label className="block text-[11px] text-slate-500 mb-1">
+              Blocs à compter
+            </label>
+            <select
+              value={filterMode}
+              onChange={(e) => {
+                const nextMode = e.target.value;
+                setCfg('blockFilterMode', nextMode);
+                if (nextMode === 'all') setCfg('blockFilterText', '');
+              }}
+              className={INSPECTOR_INPUT_CLASS}
+            >
+              <option value="all">Tous les blocs</option>
+              <option value="list">Liste de blocs</option>
+              <option value="single">Un seul bloc</option>
+            </select>
+          </div>
+          {filterMode === 'single' && (
+            <div>
+              <label className="block text-[11px] text-slate-500 mb-1">
+                Nom du bloc
+              </label>
+              <BlockNameSelector
+                value={filterText}
+                onChange={(v) => setCfg('blockFilterText', v)}
+                blocks={drawingBlocks}
+                onRefresh={onRefreshBlocks}
+                isRefreshing={isRefreshingContext}
+                inputClassName={INSPECTOR_INPUT_CLASS}
+                placeholder="Choisir ou saisir un bloc..."
+              />
+            </div>
+          )}
+          {filterMode === 'list' && (
+            <div>
+              <label className="block text-[11px] text-slate-500 mb-1">
+                Liste de blocs (virgules, jokers acceptés)
+              </label>
+              <textarea
+                rows={2}
+                value={filterText}
+                onChange={(e) => setCfg('blockFilterText', e.target.value)}
+                placeholder="Ex: PORTE_90, FENETRE_*, PT_*"
+                className={`${INSPECTOR_INPUT_CLASS} font-mono`}
+              />
+            </div>
+          )}
+          <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={Boolean(cfg.includeXrefs)}
+              onChange={(e) => setCfg('includeXrefs', e.target.checked)}
+              className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+            />
+            Inclure les références externes (XRefs)
+          </label>
+          {scope === 'selection' && (
+            <p className="text-[10px] text-slate-400">
+              Les XRefs ne sont pas incluses lors d’une sélection manuelle.
+            </p>
+          )}
+        </>
       );
+    }
 
     case 'source_fetch_layers':
       return (

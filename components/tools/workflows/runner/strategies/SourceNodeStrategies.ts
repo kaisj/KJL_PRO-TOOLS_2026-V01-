@@ -856,10 +856,45 @@ export class SelectCadStrategy implements INodeStrategy {
   }
 }
 
+type ScanScope = 'drawing' | 'selection';
+type BlockFilterMode = 'all' | 'list' | 'single';
+
 export class ScanBlocksStrategy implements INodeStrategy {
   public readonly nodeType = 'source_scan_blocks' as const;
 
   constructor(private readonly cadGateway: ICadGateway = CADService) {}
+
+  private resolveScope(cfg: Record<string, any>): ScanScope {
+    return String(cfg.scope || 'drawing').trim().toLowerCase() === 'selection' ? 'selection' : 'drawing';
+  }
+
+  private resolveFilter(cfg: Record<string, any>): { mode: BlockFilterMode; pattern: string } {
+    const rawMode = String(cfg.blockFilterMode || 'all').trim().toLowerCase();
+    const mode: BlockFilterMode = rawMode === 'list' || rawMode === 'single' ? rawMode : 'all';
+    return { mode, pattern: String(cfg.blockFilterText ?? '').trim() };
+  }
+
+  private filterBlocks(blocks: any[], mode: BlockFilterMode, pattern: string): any[] {
+    if (mode === 'all' || !pattern) return blocks;
+    const options = {
+      exactWithoutWildcard: true,
+      multiPattern: mode !== 'single',
+      allowOrKeyword: mode !== 'single',
+    };
+    return blocks.filter((b) => {
+      const name = String(b?.name ?? b?.blockName ?? '').trim();
+      const displayName = String(b?.displayName ?? '').trim();
+      return (
+        (name !== '' && matchesWildcard(name, pattern, options)) ||
+        (displayName !== '' && matchesWildcard(displayName, pattern, options))
+      );
+    });
+  }
+
+  private describeFilter(mode: BlockFilterMode, pattern: string): string {
+    if (mode === 'all' || !pattern) return 'tous les blocs';
+    return `${mode === 'single' ? 'bloc' : 'liste'} « ${pattern} »`;
+  }
 
   public async simulate(
     node: WorkflowNode,
@@ -867,11 +902,18 @@ export class ScanBlocksStrategy implements INodeStrategy {
     callbacks: RunWorkflowCallbacks
   ): Promise<NodeExecutionResult> {
     const cfg = node.config || {};
-    const blocks = SimulationDataFactory.buildBlocks(callbacks.simulationContext);
+    const scope = this.resolveScope(cfg);
+    const { mode, pattern } = this.resolveFilter(cfg);
+    const blocks = this.filterBlocks(
+      SimulationDataFactory.buildBlocks(callbacks.simulationContext),
+      mode,
+      pattern
+    );
     const blockNames = Array.from(
       new Set(blocks.map((b) => String(b.name || '')).filter(Boolean))
     );
     const totalInstances = blocks.reduce((acc, b) => acc + Number(b.count ?? 1), 0);
+    const scopeLabel = scope === 'selection' ? 'sélection AutoCAD' : 'dessin complet';
     return {
       output: {
         ...PayloadUtils.empty(),
@@ -879,10 +921,17 @@ export class ScanBlocksStrategy implements INodeStrategy {
         blockNames,
         summaryRows: blocks,
         count: totalInstances || blockNames.length,
-        meta: { ...input.meta, simulated: true, includeXrefs: Boolean(cfg.includeXrefs) },
+        meta: {
+          ...input.meta,
+          simulated: true,
+          includeXrefs: Boolean(cfg.includeXrefs),
+          scope,
+          blockFilterMode: mode,
+          blockFilterText: pattern,
+        },
       },
       branchTaken: 'out',
-      message: `[Simulation] ${blockNames.length} définition(s) · ${totalInstances} occurrence(s) virtuelle(s)${cfg.includeXrefs ? ' (XRefs incluses)' : ''}.`,
+      message: `[Simulation] ${blockNames.length} définition(s) · ${totalInstances} occurrence(s) virtuelle(s) (${scopeLabel} · ${this.describeFilter(mode, pattern)}${cfg.includeXrefs && scope === 'drawing' ? ' · XRefs incluses' : ''}).`,
       processedCount: totalInstances || blockNames.length,
     };
   }
@@ -890,8 +939,17 @@ export class ScanBlocksStrategy implements INodeStrategy {
   public async executeLive(node: WorkflowNode): Promise<NodeExecutionResult> {
     const cfg = node.config || {};
     const includeXrefs = Boolean(cfg.includeXrefs);
-    const raw = await this.cadGateway.scanBlocks({ includeXrefs });
-    const blocks = Array.isArray(raw) ? raw : Array.isArray(raw?.blocks) ? raw.blocks : [];
+    const scope = this.resolveScope(cfg);
+    const { mode, pattern } = this.resolveFilter(cfg);
+    const raw =
+      scope === 'selection'
+        ? await this.cadGateway.runBlockCountSelection()
+        : await this.cadGateway.scanBlocks({ includeXrefs });
+    const scanned = Array.isArray(raw) ? raw : Array.isArray(raw?.blocks) ? raw.blocks : [];
+    const blocks = this.filterBlocks(scanned, mode, pattern).map((b: any) => ({
+      ...b,
+      displayName: b?.displayName ?? b?.name ?? b?.blockName ?? '',
+    }));
     const blockNames = Array.from(
       new Set(
         blocks.map((b: any) => String(b?.name || b?.blockName || '').trim()).filter(Boolean)
@@ -901,6 +959,9 @@ export class ScanBlocksStrategy implements INodeStrategy {
       (acc: number, b: any) => acc + Number(b?.count ?? b?.total ?? 1),
       0
     );
+    const scopeLabel = scope === 'selection' ? 'sélection AutoCAD' : 'dessin';
+    const filterLabel =
+      mode !== 'all' && pattern ? ` · filtre ${this.describeFilter(mode, pattern)}` : '';
 
     return {
       output: {
@@ -909,10 +970,10 @@ export class ScanBlocksStrategy implements INodeStrategy {
         blockNames,
         summaryRows: blocks,
         count: totalInstances || blockNames.length,
-        meta: { includeXrefs },
+        meta: { includeXrefs, scope, blockFilterMode: mode, blockFilterText: pattern },
       },
       branchTaken: 'out',
-      message: `${blockNames.length} définition(s) · ${totalInstances} occurrence(s) détectée(s).`,
+      message: `${blockNames.length} définition(s) · ${totalInstances} occurrence(s) détectée(s) (${scopeLabel}${filterLabel}).`,
       processedCount: totalInstances || blockNames.length,
     };
   }

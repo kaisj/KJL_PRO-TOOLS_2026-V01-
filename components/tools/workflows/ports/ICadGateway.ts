@@ -10,6 +10,8 @@ export interface ICadGateway {
 
   scanBlocks(options?: { includeXrefs?: boolean }): Promise<any>;
 
+  runBlockCountSelection(): Promise<any>;
+
   fetchLayers(): Promise<any>;
 
   getLinetypes(): Promise<any>;
@@ -170,6 +172,8 @@ export interface ICadGateway {
       headerName?: string;
       headerCount?: string;
       headerType?: string;
+      includePreview?: boolean;
+      headerPreview?: string;
       layer?: string;
       textHeight?: number;
       placementMode?: 'interactive' | 'coordinates' | 'view_center';

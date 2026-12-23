@@ -56,6 +56,9 @@ Le bouton **Lot…** de la barre supérieure ouvre une fenêtre pour exécuter l
 ### 7) Enregistreur de macro → workflow (NOUVEAU)
 Le bouton **Macro…** de la barre supérieure capture les commandes exécutées dans AutoCAD pendant un enregistrement et les transforme en étapes **Commande AutoCAD** chaînées, prêtes à être ajustées. Voir §11.
 
+### 8) Template « Métré Blocs avec Aperçu » (NOUVEAU)
+Nouveau modèle prêt à l'emploi **Métré Blocs avec Aperçu (Tableau CAD + Excel)** : compte les blocs (tout le dessin ou sélection AutoCAD ; tous, une liste ou un seul bloc), insère un tableau AutoCAD **Rapport de Comptage de Blocs** avec **colonne Aperçu** (miniature native du bloc), Nom, Quantité et Type, et exporte le métré en Excel. Voir §12.
+
 ---
 
 ## 1. Vue d'ensemble de l'interface
@@ -170,7 +173,7 @@ L'espace de travail est organisé en 6 zones :
 ### A. Sources & Lecture
 - **Requête Entités DWG** : lit les entités du dessin (calque/type/nom bloc/limite)
 - **Sélection AutoCAD** : récupère la sélection courante
-- **Scanner les Blocs** : inventaire des blocs (et xrefs en option)
+- **Scanner les Blocs** : inventaire/métré des blocs — portée *tout le dessin* ou *sélection lancée dans AutoCAD*, filtre *tous les blocs*, *liste de blocs* (noms séparés par des virgules, jokers `*` acceptés) ou *un seul bloc* (xrefs en option)
 - **Lire Calques & Métré** : calques + métrés (option)
 - **Handles Manuels** : injecte une liste de handles
 
@@ -197,7 +200,7 @@ L'espace de travail est organisé en 6 zones :
 
 ### D. Sorties & Livrables
 - **Zoom AutoCAD** : cadre la vue sur le premier handle
-- **Tableau AutoCAD** : table native dans le DWG
+- **Tableau AutoCAD** : table native dans le DWG (option **colonne Aperçu** avec miniatures des blocs)
 - **Export Excel / CSV** : export du contexte (dont mode coordonnées)
 - **Bilan & Synthèse** : résumé final dans le journal
 
@@ -376,7 +379,36 @@ Repères affichés par ligne : **recette reconnue** (arguments préremplis), **A
 
 ---
 
-## 12. Dépannage rapide
+## 12. Template « Métré Blocs avec Aperçu »
+
+Le modèle **Métré Blocs avec Aperçu (Tableau CAD + Excel)** (catégorie *Métré & Livrables*, menu `Modèles prêts à l'emploi` ou barre de commandes) produit le métré des blocs et deux livrables : un tableau AutoCAD avec aperçu et un fichier Excel.
+
+### Ce que fait le modèle
+1. **Scanner les Blocs** : lit et compte les occurrences de blocs.
+2. **Filtrer Contexte** : ne garde que les blocs présents au moins une fois.
+3. **Tableau AutoCAD** : insère le tableau **Rapport de Comptage de Blocs** avec les colonnes **Aperçu** (miniature native du bloc), **Nom du Bloc**, **Quantité** et **Type** (*Simple* / *Dynamique*).
+4. **Export Excel** : génère le métré `.xlsx` (colonnes Bloc, Quantite, Type) ; le tableau et l'Excel peuvent être utilisés ensemble ou séparément (désactiver un nœud pour ne garder que l'autre).
+
+### Choisir la portée et les blocs (inspecteur du nœud Scanner les Blocs)
+- **Portée du métré** :
+  - *Tout le dessin* : scan global de tous les calques/espaces ;
+  - *Sélection lancée dans AutoCAD* : AutoCAD demande de sélectionner les blocs (ou utilise la présélection active). Les XRefs ne sont pas incluses dans ce mode.
+- **Blocs à compter** :
+  - *Tous les blocs* ;
+  - *Liste de blocs* : noms séparés par des virgules, jokers acceptés (ex. `PORTE_90, FENETRE_*, PT_*`) ;
+  - *Un seul bloc* : choisir le bloc dans la liste déroulante ou saisir son nom exact.
+
+### Colonne Aperçu du tableau AutoCAD
+Dans l'inspecteur du nœud **Tableau AutoCAD**, cocher **Colonne « Aperçu » avec miniature du bloc** (activée dans le modèle) et personnaliser au besoin l'en-tête (*Aperçu*). La miniature est la définition native du bloc du dessin, ajustée automatiquement à la cellule. Si un bloc ne peut pas être affiché (ex. nom introuvable, XRef), la cellule affiche `—` sans bloquer l'insertion. Le plugin AutoCAD (`KJLProToolsBridge`) doit être à jour.
+
+### Bon usage
+- Le tableau est inséré par **pointage manuel** dans AutoCAD par défaut (ou en choisissant une position dans l'inspecteur).
+- Vérifier le résultat en **Simulation** avant l'exécution réelle ; en cas de doute sur un gros dessin, commencer par *Un seul bloc* ou une *Liste de blocs*.
+- Pour n'avoir que l'Excel, désactiver le nœud **Tableau AutoCAD** ; pour n'avoir que le tableau, désactiver le nœud **Export Excel**.
+
+---
+
+## 13. Dépannage rapide
 
 - **Le prompt génère un workflow incomplet** : cliquer **Aperçu**, lire les avertissements, puis compléter dans l'inspecteur.
 - **Le scroll du menu « Chaîner une étape » zoomait la vue** : corrigé (le menu capture la molette).
@@ -385,3 +417,5 @@ Repères affichés par ligne : **recette reconnue** (arguments préremplis), **A
 - **L’export coordonnées n’a pas toutes les XYZ** : dépend des données disponibles dans le flux/source et du contexte DWG (enrichissement best-effort).
 - **Le lot ne trouve aucun dessin** : vérifier qu'AutoCAD est connecté et que les dessins sont ouverts ; sinon ajouter les noms manuellement (Simulation) ou actualiser la liste.
 - **L’enregistreur de macro ne capte rien** : vérifier que le pont AutoCAD est connecté, que l'enregistrement est bien en cours, et que des commandes ont été exécutées entre Démarrer et Arrêter (hors commandes internes KJL).
+- **La colonne Aperçu affiche « — »** : vérifier que le plugin AutoCAD a été redéployé (`npm run deploy:plugin`) puis relancé AutoCAD ; les blocs XRef et les définitions introuvables n'ont pas de miniature.
+- **Le métré ne trouve aucun bloc** : en mode *Sélection*, vérifier que la sélection contient bien des blocs (INSERT) ; en mode *Liste/Un seul bloc*, vérifier l'orthographe exacte ou utiliser un joker (`*`).

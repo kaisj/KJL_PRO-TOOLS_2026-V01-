@@ -266,8 +266,16 @@ function summarizeNodeConfig(node: WorkflowNode): { text: string; swatch?: strin
     }
     case 'source_select_cad':
       return { text: 'Sélection manuelle dans AutoCAD' };
-    case 'source_scan_blocks':
-      return { text: c.includeXrefs ? 'Blocs + XRefs du DWG' : 'Blocs hôte du DWG' };
+    case 'source_scan_blocks': {
+      const scopeLabel = c.scope === 'selection' ? 'Sélection AutoCAD' : 'DWG';
+      const modeLabel =
+        c.blockFilterMode === 'single'
+          ? `Bloc ${c.blockFilterText || '?'}`
+          : c.blockFilterMode === 'list'
+            ? 'Liste de blocs'
+            : 'Tous blocs';
+      return { text: `${scopeLabel} · ${modeLabel}${c.includeXrefs && c.scope !== 'selection' ? ' + XRefs' : ''}` };
+    }
     case 'source_fetch_layers':
       return {
         text: c.includeTakeoff ? `Calques + Métré (×${c.unitScale ?? 1})` : 'Liste des calques',
@@ -375,7 +383,7 @@ function summarizeNodeConfig(node: WorkflowNode): { text: string; swatch?: strin
     case 'output_zoom_entities':
       return { text: 'Cadrage AutoCAD sur le résultat' };
     case 'output_cad_table':
-      return { text: c.title || 'Tableau AutoCAD' };
+      return { text: `${c.title || 'Tableau AutoCAD'}${c.includePreview ? ' · avec aperçu' : ''}` };
     case 'output_export_excel':
       return {
         text: `${c.filePrefix || 'Export'}.${c.format === 'csv' ? 'csv' : 'xlsx'}`,
