@@ -12,6 +12,12 @@ import {
   type InspectorSectionProps,
 } from './InspectorShared';
 
+type SelectionColorFilter =
+  | { mode: 'aci'; value: number }
+  | { mode: 'rgb'; r: number; g: number; b: number }
+  | { mode: 'bylayer' }
+  | { mode: 'byblock' };
+
 export const SourceNodeInspector: React.FC<InspectorSectionProps> = ({
   node,
   cfg,
@@ -551,9 +557,9 @@ export const SourceNodeInspector: React.FC<InspectorSectionProps> = ({
 // ==================== SearchNativeChainPanel ====================
 
 interface SearchNativeChainPanelProps {
-  cfg: Record<string, any>;
-  setCfg: (key: string, value: any) => void;
-  drawingLayers: Array<{ name: string; [key: string]: any }>;
+  cfg: Record<string, unknown>;
+  setCfg: (key: string, value: unknown) => void;
+  drawingLayers: Array<{ name: string }>;
   isRefreshingContext: boolean;
   onRefreshLayers: () => void;
 }
@@ -722,9 +728,9 @@ const SearchNativeChainPanel: React.FC<SearchNativeChainPanelProps> = ({
 // ==================== SelectCadInspector (V1) ====================
 
 interface SelectCadInspectorProps {
-  cfg: Record<string, any>;
-  setCfg: (key: string, value: any) => void;
-  drawingLayers: Array<{ name: string; [key: string]: any }>;
+  cfg: Record<string, unknown>;
+  setCfg: (key: string, value: unknown) => void;
+  drawingLayers: Array<{ name: string }>;
   isRefreshingContext: boolean;
   onRefreshLayers: () => void;
 }
@@ -750,10 +756,15 @@ const SelectCadInspector: React.FC<SelectCadInspectorProps> = ({
 
   const source = String(cfg.source || 'manual');
   const operation = String(cfg.operation || 'none');
-  const filters = cfg.filters || {};
-  const entityTypes = Array.isArray(filters.entityTypes) ? filters.entityTypes : [];
-  const layers = Array.isArray(filters.layers) ? filters.layers : [];
-  const colors = Array.isArray(filters.colors) ? filters.colors : [];
+  const filters: Record<string, unknown> =
+    cfg.filters && typeof cfg.filters === 'object'
+      ? (cfg.filters as Record<string, unknown>)
+      : {};
+  const entityTypes: string[] = Array.isArray(filters.entityTypes) ? filters.entityTypes : [];
+  const layers: string[] = Array.isArray(filters.layers) ? filters.layers : [];
+  const colors: SelectionColorFilter[] = Array.isArray(filters.colors)
+    ? (filters.colors as SelectionColorFilter[])
+    : [];
 
   const entityTypeOptions = [
     { value: 'ALL', label: 'Tous les types' },
@@ -786,7 +797,7 @@ const SelectCadInspector: React.FC<SelectCadInspectorProps> = ({
     { value: 'clear', label: 'Effacer la sélection' },
   ];
 
-  const updateFilters = (key: string, value: any) => {
+  const updateFilters = (key: string, value: unknown) => {
     setCfg('filters', { ...filters, [key]: value });
   };
 
@@ -804,12 +815,12 @@ const SelectCadInspector: React.FC<SelectCadInspectorProps> = ({
     updateFilters('layers', newLayers);
   };
 
-  const addColor = (color: any) => {
+  const addColor = (color: SelectionColorFilter) => {
     updateFilters('colors', [...colors, color]);
   };
 
   const removeColor = (index: number) => {
-    updateFilters('colors', colors.filter((_: any, i: number) => i !== index));
+    updateFilters('colors', colors.filter((_, i) => i !== index));
   };
 
   return (
@@ -966,7 +977,7 @@ const SelectCadInspector: React.FC<SelectCadInspectorProps> = ({
                 Couleurs
               </label>
               <div className="space-y-2">
-                {colors.map((color: any, idx: number) => (
+                {colors.map((color, idx) => (
                   <div
                     key={idx}
                     className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400"
@@ -1037,7 +1048,7 @@ const SelectCadInspector: React.FC<SelectCadInspectorProps> = ({
                 type="number"
                 min={10}
                 max={2000}
-                value={Number(filters.maxResults || 500)}
+                value={Number(filters.maxResults) || 500}
                 onChange={(e) => updateFilters('maxResults', Number(e.target.value) || 500)}
                 className={`${INSPECTOR_INPUT_CLASS} font-mono tabular-nums`}
               />

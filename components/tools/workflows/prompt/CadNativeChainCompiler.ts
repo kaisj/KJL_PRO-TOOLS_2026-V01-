@@ -77,7 +77,7 @@ function resolveDxfEntityType(searchTarget: string, entityType?: string): string
   return TARGET_TO_DXF_TYPE[t] || '*';
 }
 
-export function buildSsgetFilterExpression(cfg: Record<string, any>): string {
+export function buildSsgetFilterExpression(cfg: Record<string, unknown>): string {
   const searchTarget = String(cfg.searchTarget || 'block').toLowerCase();
   const query = String(cfg.query || '').trim();
   const matchMode = String(cfg.matchMode || 'contains');
@@ -128,7 +128,7 @@ export function extractPreferredNativeTools(rawText: string): NativeSearchTool[]
 }
 
 export function compileSearchNodeToNativeChain(
-  cfg: Record<string, any>,
+  cfg: Record<string, unknown>,
   options: {
     downstreamNodes?: WorkflowNode[];
     includeHighlight?: boolean;
@@ -142,7 +142,7 @@ export function compileSearchNodeToNativeChain(
   const nativeTargetLayer = String(cfg.nativeTargetLayer || '').trim();
   const nativeColor = String(cfg.nativeColor || '').trim();
   const preferred: NativeSearchTool[] = Array.isArray(cfg.preferredNativeTools)
-    ? cfg.preferredNativeTools
+    ? (cfg.preferredNativeTools as NativeSearchTool[])
     : [];
   const executionMode = (String(cfg.nativeExecutionMode || 'hybrid') as NativeExecutionMode);
   const pattern = buildWildcardFilter(query, matchMode);

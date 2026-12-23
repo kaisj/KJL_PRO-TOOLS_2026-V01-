@@ -251,7 +251,7 @@ const BatchProcessor: React.FC<BatchProcessorProps> = ({
     try {
       const res = await CADService.selectBatchObjects();
       const items: BatchTargetEntity[] = Array.isArray(res?.items)
-        ? res.items.map((it: any) => ({
+        ? res.items.map((it: Record<string, unknown>) => ({
             handle: String(it.handle || ''),
             selected: true,
             entityType: String(it.entityType || 'Entity'),
@@ -260,7 +260,7 @@ const BatchProcessor: React.FC<BatchProcessorProps> = ({
             linetype: String(it.linetype || 'ByLayer'),
             lineweight: String(it.lineweight || 'ByLayer'),
             linetypeScale: typeof it.linetypeScale === 'number' ? it.linetypeScale : 1,
-            blockName: it.blockName || null,
+            blockName: typeof it.blockName === 'string' && it.blockName ? it.blockName : null,
           }))
         : [];
       if (items.length === 0) {
@@ -288,7 +288,7 @@ const BatchProcessor: React.FC<BatchProcessorProps> = ({
         maxResults: 500,
       });
       const items: BatchTargetEntity[] = Array.isArray(res?.items)
-        ? res.items.map((it: any) => ({
+        ? res.items.map((it: Record<string, unknown>) => ({
             handle: String(it.handle || ''),
             selected: true,
             entityType: String(it.entityType || 'Entity'),
@@ -297,7 +297,7 @@ const BatchProcessor: React.FC<BatchProcessorProps> = ({
             linetype: String(it.linetype || 'ByLayer'),
             lineweight: String(it.lineweight || 'ByLayer'),
             linetypeScale: typeof it.linetypeScale === 'number' ? it.linetypeScale : 1,
-            blockName: it.blockName || null,
+            blockName: typeof it.blockName === 'string' && it.blockName ? it.blockName : null,
           }))
         : [];
       if (items.length === 0) {

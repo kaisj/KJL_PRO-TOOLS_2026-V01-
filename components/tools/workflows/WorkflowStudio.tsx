@@ -83,7 +83,13 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
     drawingBlocks: ReturnType<typeof useWorkflowLibrary>['drawingBlocks'];
   }>({ drawingLayers: [], drawingBlocks: [] });
 
-  const getSimulationContext = useCallback(() => libraryRef.current, []);
+  const getSimulationContext = useCallback(
+    () => ({
+      layers: libraryRef.current.drawingLayers,
+      blocks: libraryRef.current.drawingBlocks,
+    }),
+    []
+  );
 
   const execution = useWorkflowExecution({
     activeFile,
@@ -541,7 +547,7 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
                 {execution.pendingPause.node.label}
               </p>
               <p className="text-[11px] text-amber-700 dark:text-amber-300 truncate">
-                {execution.pendingPause.node.config.prompt} · {execution.pendingPause.input.count} élément(s) en attente
+                {String(execution.pendingPause.node.config.prompt ?? '')} · {execution.pendingPause.input.count} élément(s) en attente
               </p>
             </div>
           </div>

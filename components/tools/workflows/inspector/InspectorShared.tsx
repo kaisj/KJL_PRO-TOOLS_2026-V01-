@@ -5,9 +5,9 @@ import type { WorkflowNode } from '../workflowTypes';
 
 export interface InspectorSectionProps {
   node: WorkflowNode;
-  cfg: Record<string, any>;
-  setCfg: (key: string, value: any) => void;
-  onUpdateConfig: (nodeId: string, configPatch: Record<string, any>) => void;
+  cfg: Record<string, unknown>;
+  setCfg: (key: string, value: unknown) => void;
+  onUpdateConfig: (nodeId: string, configPatch: Record<string, unknown>) => void;
   drawingLayers: SelectableLayerItem[];
   drawingBlocks: SelectableBlockItem[];
   linetypes: string[];

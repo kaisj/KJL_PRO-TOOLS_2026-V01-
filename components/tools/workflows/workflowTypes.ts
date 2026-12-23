@@ -40,7 +40,7 @@ export interface WorkflowNode {
   y: number;
   disabled?: boolean;
   onError?: 'stop' | 'continue';
-  config: Record<string, any>;
+  config: Record<string, unknown>;
 }
 
 export interface WorkflowEdge {
@@ -86,7 +86,7 @@ export type NodeRunStatus =
   | 'skipped'
   | 'error';
 
-export interface WorkflowEntitySnapshot {
+export interface WorkflowEntitySnapshot extends Record<string, unknown> {
   handle: string;
   entityType?: string;
   layer?: string;
@@ -104,12 +104,12 @@ export interface WorkflowPayload {
   handles: string[];
   entities: WorkflowEntitySnapshot[];
   blockNames: string[];
-  blocks: Array<Record<string, any>>;
-  layers: Array<Record<string, any>>;
-  cleanupReport?: Record<string, any> | null;
-  summaryRows: Array<Record<string, any>>;
+  blocks: Array<Record<string, unknown>>;
+  layers: Array<Record<string, unknown>>;
+  cleanupReport?: Record<string, unknown> | null;
+  summaryRows: Array<Record<string, unknown>>;
   count: number;
-  meta: Record<string, any>;
+  meta: Record<string, unknown>;
 }
 
 export interface WorkflowRevertRecord {
@@ -216,5 +216,5 @@ export interface WorkflowCatalogItem {
   shortDesc: string;
   hasInput: boolean;
   outputs: Array<{ id: 'out' | 'true' | 'false'; label: string }>;
-  defaultConfig: Record<string, any>;
+  defaultConfig: Record<string, unknown>;
 }

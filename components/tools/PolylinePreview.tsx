@@ -1,3 +1,4 @@
+import { getErrorMessage } from '../../utils/errors';
 
 import React, { useRef, useEffect, useState, useMemo } from 'react';
 import { Maximize2, ZoomIn, ZoomOut, Ruler, RefreshCw, GripVertical, Layers, AlertOctagon, X } from 'lucide-react';
@@ -51,13 +52,14 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
 
   const cacheKeyPolyline = useMemo(() => `kjl_opt_polyline_${activeFile || 'default'}`, [activeFile]);
 
-  const applySyncedPayload = (parsed: any) => {
-    if (!parsed) return;
+  const applySyncedPayload = (rawParsed: unknown) => {
+    if (!rawParsed || typeof rawParsed !== 'object') return;
+    const parsed = rawParsed as Record<string, unknown>;
     if (Array.isArray(parsed.coords)) {
-      setCoords(parsed.coords);
+      setCoords(parsed.coords as Point[]);
     }
     if (Array.isArray(parsed.sampledPoints)) {
-      setSampledPoints(parsed.sampledPoints);
+      setSampledPoints(parsed.sampledPoints as SampledCurvePoint[]);
     }
     if (typeof parsed.entityType === 'string') {
       setEntityType(parsed.entityType || 'Polyline');
@@ -80,8 +82,13 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
     if (typeof parsed.isClosed === 'boolean') {
       setIsClosed(parsed.isClosed);
     }
+    const rawStatus = parsed.syncStatus;
     const nextStatus: 'synced' | 'modified' | 'none' =
-      parsed.syncStatus || (parsed.polylineHandle ? 'synced' : 'none');
+      rawStatus === 'modified' || rawStatus === 'none' || rawStatus === 'synced'
+        ? rawStatus
+        : parsed.polylineHandle
+          ? 'synced'
+          : 'none';
     setSyncStatus(nextStatus);
     if (nextStatus === 'synced') {
       modifiedAlertShownRef.current = false;
@@ -89,8 +96,8 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
     }
   };
 
-  const persistAndBroadcast = (overrides: Record<string, any>) => {
-    const existing = readCachedJSON<any>(cacheKeyPolyline) || {};
+  const persistAndBroadcast = (overrides: Record<string, unknown>) => {
+    const existing = readCachedJSON<Record<string, unknown>>(cacheKeyPolyline) || {};
     const dataToSave = {
       ...existing,
       coords,
@@ -166,7 +173,7 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
         !activeFile || wsState.cadFileName === activeFile
           ? workspaceStore.getSection('polyline')
           : undefined;
-      const parsed = wsPoly ?? readCachedJSON<any>(cacheKeyPolyline);
+      const parsed = wsPoly ?? readCachedJSON<Record<string, unknown>>(cacheKeyPolyline);
       if (parsed && Array.isArray(parsed.coords)) {
         applySyncedPayload(parsed);
       }
@@ -226,16 +233,27 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
     return recalculatePolylineMetrics(coords, isClosed).totalLength;
   }, [coords, isClosed, trueLength]);
 
-  const applyCadSnapshotAndBroadcast = (data: any) => {
-    const coordsList = Array.isArray(data) ? data : (data?.coords || []);
-    const closedStatus = Array.isArray(data) ? false : !!data.isClosed;
-    const sampled = Array.isArray(data?.sampledPoints) ? data.sampledPoints : [];
-    const handle = data?.handle || '';
-    const layer = data?.layer || '0';
-    const sig = data?.signature || '';
-    const eType = data?.entityType || 'Polyline';
-    const len = typeof data?.trueLength === 'number' ? data.trueLength : 0;
-    const area = typeof data?.trueArea === 'number' ? data.trueArea : 0;
+  const applyCadSnapshotAndBroadcast = (rawData: unknown) => {
+    const data: Record<string, unknown> = Array.isArray(rawData)
+      ? {}
+      : rawData && typeof rawData === 'object'
+        ? (rawData as Record<string, unknown>)
+        : {};
+    const coordsList: Point[] = Array.isArray(rawData)
+      ? (rawData as Point[])
+      : Array.isArray(data.coords)
+        ? (data.coords as Point[])
+        : [];
+    const closedStatus = Array.isArray(rawData) ? false : Boolean(data.isClosed);
+    const sampled: SampledCurvePoint[] = Array.isArray(data.sampledPoints)
+      ? (data.sampledPoints as SampledCurvePoint[])
+      : [];
+    const handle = typeof data.handle === 'string' ? data.handle : '';
+    const layer = typeof data.layer === 'string' ? data.layer : '0';
+    const sig = typeof data.signature === 'string' ? data.signature : '';
+    const eType = typeof data.entityType === 'string' ? data.entityType : 'Polyline';
+    const len = typeof data.trueLength === 'number' ? data.trueLength : 0;
+    const area = typeof data.trueArea === 'number' ? data.trueArea : 0;
 
     modifiedAlertShownRef.current = false;
     isDeletedInCadRef.current = false;
@@ -271,11 +289,15 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
     setIsSyncing(true);
     try {
       const data = await CADService.selectPolyline();
-      if (data?.error) {
+      if (!Array.isArray(data) && data?.error) {
         addToast(`Lecture de la polyligne impossible : ${data.error}`, "error");
         return;
       }
-      const coordsList = Array.isArray(data) ? data : (data?.coords || []);
+      const coordsList: Point[] = Array.isArray(data)
+        ? (data as Point[])
+        : Array.isArray(data?.coords)
+          ? (data.coords as Point[])
+          : [];
       if (!Array.isArray(coordsList) || coordsList.length === 0) {
         setCoords([]);
         setSampledPoints([]);
@@ -300,13 +322,13 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
       }
 
       const { coordsList: appliedCoords, closedStatus } = applyCadSnapshotAndBroadcast(data);
-      const arcCount = appliedCoords.filter((c: Point) => Math.abs(c.bulge || 0) > 1e-7).length;
+      const arcCount = appliedCoords.filter((c) => Math.abs(c.bulge || 0) > 1e-7).length;
       addToast(
         `Geometry Preview synchronisée (${appliedCoords.length} sommets${arcCount > 0 ? `, ${arcCount} arc(s)` : ''} • ${closedStatus ? 'Fermée' : 'Ouverte'}).`,
         "success"
       );
-    } catch (e: any) {
-      addToast(`Lecture de la polyligne impossible : ${e?.message || String(e)}`, "error");
+    } catch (e) {
+      addToast(`Lecture de la polyligne impossible : ${getErrorMessage(e)}`, "error");
     } finally {
       setIsSyncing(false);
     }
@@ -318,7 +340,7 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
       !activeFile || wsState.cadFileName === activeFile
         ? workspaceStore.getSection('polyline')
         : undefined;
-    const parsed = wsPoly ?? readCachedJSON<any>(cacheKeyPolyline);
+    const parsed = wsPoly ?? readCachedJSON<Record<string, unknown>>(cacheKeyPolyline);
     if (parsed && Array.isArray(parsed.coords)) {
       applySyncedPayload(parsed);
       return;
@@ -730,8 +752,8 @@ const PolylinePreview: React.FC<PolylinePreviewProps> = ({ activeFile = '', isAc
           return;
         }
         isDeletedInCadRef.current = true;
-      } catch (e: any) {
-        addToast(`Mise à jour impossible : ${e?.message || String(e)}`, 'error');
+      } catch (e) {
+        addToast(`Mise à jour impossible : ${getErrorMessage(e)}`, 'error');
         return;
       } finally {
         setIsSyncing(false);

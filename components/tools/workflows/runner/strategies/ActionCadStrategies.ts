@@ -79,7 +79,7 @@ export class BatchModifyStrategy implements INodeStrategy {
 
   constructor(private readonly cadGateway: ICadGateway = CADService) {}
 
-  private prepareParams(cfg: Record<string, any>, input: WorkflowPayload) {
+  private prepareParams(cfg: Record<string, unknown>, input: WorkflowPayload) {
     const targetLayer = String(cfg.layer || '').trim() || undefined;
     const targetColor = String(cfg.color || '').trim() || undefined;
     const targetLinetype = String(cfg.linetype || '').trim() || undefined;
@@ -211,7 +211,7 @@ export class ColorizeBlocksStrategy implements INodeStrategy {
 
   constructor(private readonly cadGateway: ICadGateway = CADService) {}
 
-  private resolveNames(cfg: Record<string, any>, input: WorkflowPayload): string[] {
+  private resolveNames(cfg: Record<string, unknown>, input: WorkflowPayload): string[] {
     const explicitNames = PayloadUtils.parseListInput(cfg.blockNamesText);
     return explicitNames.length > 0 ? explicitNames : input.blockNames;
   }
@@ -260,7 +260,7 @@ export class HighlightBlocksStrategy implements INodeStrategy {
 
   constructor(private readonly cadGateway: ICadGateway = CADService) {}
 
-  private resolveNames(cfg: Record<string, any>, input: WorkflowPayload): string[] {
+  private resolveNames(cfg: Record<string, unknown>, input: WorkflowPayload): string[] {
     const explicitNames = PayloadUtils.parseListInput(cfg.blockNamesText);
     return explicitNames.length > 0 ? explicitNames : input.blockNames;
   }
@@ -298,7 +298,7 @@ export class HighlightBlocksStrategy implements INodeStrategy {
       output: input,
       branchTaken: 'out',
       message: `Surbrillance générée pour ${names.length} définition(s) de bloc.`,
-      processedCount: Number(res?.highlightedCount ?? names.length),
+      processedCount: Number(res?.framed ?? names.length),
     };
   }
 }
@@ -329,8 +329,8 @@ export class ClearHighlightsStrategy implements INodeStrategy {
     return {
       output: input,
       branchTaken: 'out',
-      message: `Halos supprimés (${res?.deletedCount ?? 0} entité(s)).`,
-      processedCount: Number(res?.deletedCount ?? 0),
+      message: `Halos supprimés (${res?.removed ?? 0} entité(s)).`,
+      processedCount: Number(res?.removed ?? 0),
     };
   }
 }
@@ -394,20 +394,25 @@ export class DrawingCleanupStrategy implements INodeStrategy {
       ignoreColor: Boolean(cfg.ignoreColor),
       tolerance: Number(cfg.tolerance || 0.001),
     });
-    if (!res?.success) throw new Error(res?.error || 'Échec du nettoyage DWG.');
+    if (!res?.success) throw new Error(PayloadUtils.resolveError(res, 'Échec du nettoyage DWG.'));
+    const num = (value: unknown): number => {
+      const n = Number(value);
+      return Number.isFinite(n) ? n : 0;
+    };
+    const totalPurged = num(res.totalPurged ?? res.purged);
+    const duplicatesRemoved = num(res.duplicatesRemoved);
+    const linesMerged = num(res.linesMerged);
+    const emptyRemoved = num(res.emptyRemoved);
+    const verticesCleaned = num(res.verticesCleaned);
     const total =
-      (res.totalPurged ?? res.purged ?? 0) +
-      (res.duplicatesRemoved ?? 0) +
-      (res.linesMerged ?? 0) +
-      (res.emptyRemoved ?? 0) +
-      (res.verticesCleaned ?? 0);
+      totalPurged + duplicatesRemoved + linesMerged + emptyRemoved + verticesCleaned;
 
     const reportRows = [
-      { Metrique: 'Doublons supprimés', Valeur: res.duplicatesRemoved ?? 0 },
-      { Metrique: 'Lignes fusionnées', Valeur: res.linesMerged ?? 0 },
-      { Metrique: 'Objets vides supprimés', Valeur: res.emptyRemoved ?? 0 },
-      { Metrique: 'Sommets nettoyés', Valeur: res.verticesCleaned ?? 0 },
-      { Metrique: 'Éléments purgés', Valeur: res.totalPurged ?? res.purged ?? 0 },
+      { Metrique: 'Doublons supprimés', Valeur: duplicatesRemoved },
+      { Metrique: 'Lignes fusionnées', Valeur: linesMerged },
+      { Metrique: 'Objets vides supprimés', Valeur: emptyRemoved },
+      { Metrique: 'Sommets nettoyés', Valeur: verticesCleaned },
+      { Metrique: 'Éléments purgés', Valeur: totalPurged },
     ];
 
     return {
@@ -476,7 +481,7 @@ export class TransformHandlesStrategy implements INodeStrategy {
 
   constructor(private readonly cadGateway: ICadGateway = CADService) {}
 
-  private resolveMode(cfg: Record<string, any>): 'erase' | 'move' | 'copy' | 'mirror' {
+  private resolveMode(cfg: Record<string, unknown>): 'erase' | 'move' | 'copy' | 'mirror' {
     const mode = String(cfg.transformMode || 'copy').trim().toLowerCase();
     const allowed = new Set(['erase', 'move', 'copy', 'mirror']);
     return (allowed.has(mode) ? mode : 'copy') as 'erase' | 'move' | 'copy' | 'mirror';
@@ -567,7 +572,7 @@ export class TransformHandlesStrategy implements INodeStrategy {
     });
 
     if (!res?.success) {
-      throw new Error(res?.error || 'Transformation AutoCAD impossible.');
+      throw new Error(PayloadUtils.resolveError(res, 'Transformation AutoCAD impossible.'));
     }
 
     const outEntities = PayloadUtils.mapApiItemsToSnapshots(res.items);
@@ -648,7 +653,7 @@ export class ReplaceBlocksStrategy implements INodeStrategy {
 
   constructor(private readonly cadGateway: ICadGateway = CADService) {}
 
-  private resolveParams(cfg: Record<string, any>, input: WorkflowPayload) {
+  private resolveParams(cfg: Record<string, unknown>, input: WorkflowPayload) {
     const explicitSources = PayloadUtils.parseListInput(cfg.sourceBlockNamesText);
     const sourceBlockNames = explicitSources.length > 0 ? explicitSources : input.blockNames;
     const targetBlockName = String(cfg.targetBlockName || '').trim();
@@ -690,11 +695,11 @@ export class ReplaceBlocksStrategy implements INodeStrategy {
       preserveAttributes: cfg.preserveAttributes !== false,
       purgeOldBlocks: Boolean(cfg.purgeOldBlocks),
     });
-    if (!res?.success) throw new Error(res?.error || 'Échec du remplacement de blocs.');
+    if (!res?.success) throw new Error(PayloadUtils.resolveError(res, 'Échec du remplacement de blocs.'));
     return {
       output: input,
       branchTaken: 'out',
-      message: `${res.replacedCount ?? 0} occurrence(s) remplacée(s) par « ${targetBlockName} ».`,
+      message: `${Number(res.replacedCount ?? 0)} occurrence(s) remplacée(s) par « ${targetBlockName} ».`,
       processedCount: Number(res.replacedCount ?? 0),
     };
   }

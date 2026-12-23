@@ -1,3 +1,4 @@
+import { getErrorMessage } from '../../utils/errors';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Search, Grid, List as ListIcon, Star, Folder,
@@ -40,6 +41,14 @@ interface Asset {
   isFavorite?: boolean;
   relativeDir?: string;
   hash?: string;
+}
+
+interface AuditItem {
+  name: string;
+  status?: string;
+  current_version?: string;
+  library_version?: string;
+  count?: number | string;
 }
 
 interface DuplicateGroup {
@@ -120,7 +129,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
   const [selectedTrashIds, setSelectedTrashIds] = useState<string[]>([]);
 
   // Version Control & Audits
-  const [auditItems, setAuditItems] = useState<any[]>([]);
+  const [auditItems, setAuditItems] = useState<AuditItem[]>([]);
 
   // Batch action popover inputs
   const [batchTagsInput, setBatchTagsInput] = useState('');
@@ -158,10 +167,10 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       }
       setFoldersInitialized(true);
       return state;
-    } catch (e: any) {
+    } catch (e) {
       console.warn(e);
       setFoldersInitialized(true);
-      addToast(`Impossible de charger la configuration des bibliothèques : ${e?.message || String(e)}`, 'error');
+      addToast(`Impossible de charger la configuration des bibliothèques : ${getErrorMessage(e)}`, 'error');
       return null;
     }
   };
@@ -208,9 +217,9 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
           ? data.content
           : [];
       setLocalItems(list);
-    } catch (e: any) {
+    } catch (e) {
       console.warn(e);
-      const msg = e?.message || `Échec de lecture du dossier "${targetPath}".`;
+      const msg = getErrorMessage(e) || `Échec de lecture du dossier "${targetPath}".`;
       setLocalItems([]);
       setLocalError(msg);
     } finally {
@@ -223,7 +232,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
     beginLoading();
     try {
       const data = await CADService.runVersionAudit();
-      setAuditItems(Array.isArray(data) ? data : []);
+      setAuditItems(Array.isArray(data) ? (data as AuditItem[]) : []);
     } catch (e) {
       console.warn(e);
     } finally {
@@ -245,11 +254,11 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       } else {
         setSelectedDuplicateHash(null);
       }
-    } catch (e: any) {
+    } catch (e) {
       console.warn(e);
       setDuplicateGroups([]);
       setSelectedDuplicateHash(null);
-      setDuplicatesError(e?.message || "Erreur lors de l'analyse des doublons.");
+      setDuplicatesError(getErrorMessage(e, "Erreur lors de l'analyse des doublons."));
     } finally {
       endLoading();
     }
@@ -314,8 +323,8 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       if (state.activeLibrary && !state.activeLibrary.exists) {
         addToast(`Dossier introuvable : "${state.activeLibrary.path}". Vous pouvez modifier son chemin.`, 'error');
       }
-    } catch (e: any) {
-      addToast(`Impossible d'activer ce dossier : ${e?.message || String(e)}`, 'error');
+    } catch (e) {
+      addToast(`Impossible d'activer ce dossier : ${getErrorMessage(e)}`, 'error');
     }
   };
 
@@ -334,7 +343,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
     try {
       const res = await CADService.browseFileSystem(pathToOpen);
       setFsBrowser(res);
-    } catch (e: any) {
+    } catch (e) {
       setFsError(formatFolderApiError(e, 'Impossible de lister ce dossier.'));
     } finally {
       setFsLoading(false);
@@ -373,7 +382,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
         }
         loadFsDirectory(res.path);
       }
-    } catch (e: any) {
+    } catch (e) {
       setModalError(formatFolderApiError(e, 'Erreur lors de la sélection du dossier.'));
     } finally {
       setModalPickingNative(false);
@@ -417,7 +426,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
         const migratedNote = res.remappedCount ? ` (${res.remappedCount} tag(s)/collection(s) migré(s))` : '';
         addToast(`Chemin mis à jour et sauvegardé${migratedNote}.`, 'success');
       }
-    } catch (e: any) {
+    } catch (e) {
       setModalError(formatFolderApiError(e, 'Impossible de valider ce dossier.'));
     } finally {
       setModalSaving(false);
@@ -463,7 +472,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       }
     } catch (e) {
       console.warn(e);
-      addToast(`Insertion AutoCAD impossible : ${e instanceof Error ? e.message : String(e)}`, 'error');
+      addToast(`Insertion AutoCAD impossible : ${getErrorMessage(e)}`, 'error');
     } finally {
       endLoading();
     }
@@ -479,9 +488,9 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       } else {
         addToast(`Erreur système : ${res.error || 'Fichier inaccessible'}`, 'error');
       }
-    } catch (e: any) {
+    } catch (e) {
       console.warn(e);
-      addToast(`Ouverture impossible : ${e?.message || String(e)}`, 'error');
+      addToast(`Ouverture impossible : ${getErrorMessage(e)}`, 'error');
     } finally {
       endLoading();
     }
@@ -498,9 +507,9 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       } else {
         addToast(`Mise à jour impossible : ${res.error || 'réponse inattendue du bridge AutoCAD'}`, 'error');
       }
-    } catch (e: any) {
+    } catch (e) {
       console.warn(e);
-      addToast(`Mise à jour impossible : ${e?.message || String(e)}`, 'error');
+      addToast(`Mise à jour impossible : ${getErrorMessage(e)}`, 'error');
     } finally {
       endLoading();
     }
@@ -516,8 +525,8 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       setNewCollectionName('');
       setCollectionModalOpen(false);
       addToast(`Collection virtuelle "${trimmed}" créée.`, 'success');
-    } catch (e: any) {
-      addToast(`Création impossible : ${e?.message || String(e)}`, 'error');
+    } catch (e) {
+      addToast(`Création impossible : ${getErrorMessage(e)}`, 'error');
     }
   };
 
@@ -581,8 +590,8 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
           }
           addToast('La corbeille a été vidée définitivement.', 'success');
           syncAllData();
-        } catch (e: any) {
-          addToast(`Vidage impossible : ${e?.message || String(e)}`, 'error');
+        } catch (e) {
+          addToast(`Vidage impossible : ${getErrorMessage(e)}`, 'error');
         } finally {
           endLoading();
         }
@@ -601,8 +610,8 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       } else {
         addToast(res.errors?.[0] || 'Erreur de restauration.', 'error');
       }
-    } catch (e: any) {
-      addToast(`Restauration impossible : ${e?.message || String(e)}`, 'error');
+    } catch (e) {
+      addToast(`Restauration impossible : ${getErrorMessage(e)}`, 'error');
     } finally {
       endLoading();
     }
@@ -630,8 +639,8 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       } else {
         addToast(res.error || "Erreur lors de l'attribution des tags.", 'error');
       }
-    } catch (e: any) {
-      addToast(`Erreur tags : ${e?.message || String(e)}`, 'error');
+    } catch (e) {
+      addToast(`Erreur tags : ${getErrorMessage(e)}`, 'error');
     } finally {
       endLoading();
     }
@@ -648,8 +657,8 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       setBatchCollAssign('');
       setSelectedLocalIds([]);
       syncAllData();
-    } catch (e: any) {
-      addToast(`Erreur collection : ${e?.message || String(e)}`, 'error');
+    } catch (e) {
+      addToast(`Erreur collection : ${getErrorMessage(e)}`, 'error');
     } finally {
       endLoading();
     }
@@ -695,8 +704,8 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       } else {
         addToast(res.error || "Impossible d'ajouter le tag.", 'error');
       }
-    } catch (e: any) {
-      addToast(`Erreur tag : ${e?.message || String(e)}`, 'error');
+    } catch (e) {
+      addToast(`Erreur tag : ${getErrorMessage(e)}`, 'error');
     }
   };
 
@@ -708,7 +717,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
     }
   };
 
-  const toggleSelectLocalId = (id: string, e: React.MouseEvent) => {
+  const toggleSelectLocalId = (id: string, e: React.SyntheticEvent) => {
     e.stopPropagation();
     if (selectedLocalIds.includes(id)) {
       setSelectedLocalIds(selectedLocalIds.filter((item) => item !== id));
@@ -1503,7 +1512,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
                                     <input
                                       type="checkbox"
                                       checked={isChecked}
-                                      onChange={(e) => toggleSelectLocalId(asset.id, e as any)}
+                                      onChange={(e) => toggleSelectLocalId(asset.id, e)}
                                       className="rounded border-slate-300 text-emerald-500 focus:ring-emerald-500 h-3 w-3 accent-emerald-500 cursor-pointer"
                                     />
                                   )}
@@ -1821,8 +1830,8 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
                                             addToast(res.errors?.[0] || 'Erreur de restauration.', 'error');
                                           }
                                           syncAllData();
-                                        } catch (e: any) {
-                                          addToast(`Restauration impossible : ${e?.message || String(e)}`, 'error');
+                                        } catch (e) {
+                                          addToast(`Restauration impossible : ${getErrorMessage(e)}`, 'error');
                                         } finally {
                                           endLoading();
                                         }
@@ -2379,8 +2388,8 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
                   setConfirmDialog(null);
                   try {
                     await fn();
-                  } catch (e: any) {
-                    addToast(e?.message || 'Erreur lors de la confirmation.', 'error');
+                  } catch (e) {
+                    addToast(getErrorMessage(e, 'Erreur lors de la confirmation.'), 'error');
                   }
                 }}
                 className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase text-white ${confirmDialog.danger ? 'bg-rose-600 hover:bg-rose-700' : 'bg-emerald-500 hover:bg-emerald-600'}`}

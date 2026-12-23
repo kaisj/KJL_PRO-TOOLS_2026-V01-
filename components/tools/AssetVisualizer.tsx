@@ -1,3 +1,4 @@
+import { getErrorMessage } from '../../utils/errors';
 import React, { useRef, useEffect, useState, useMemo } from 'react';
 import {
   Rotate3D, ZoomIn, ZoomOut,
@@ -53,9 +54,9 @@ const AssetVisualizer: React.FC<AssetVisualizerProps> = ({
         } else {
           setSelectedState('Standard');
         }
-      } catch (e: any) {
+      } catch (e) {
         if (!alive) return;
-        const msg = e instanceof Error ? e.message : String(e);
+        const msg = getErrorMessage(e);
         setError(msg || "Impossible de lire la géométrie CAO.");
       } finally {
         if (alive) setLoading(false);
@@ -95,13 +96,15 @@ const AssetVisualizer: React.FC<AssetVisualizerProps> = ({
 
   // Auto-rotation effect
   useEffect(() => {
-    let interval: any;
+    let interval: ReturnType<typeof setInterval> | undefined;
     if (autoRotate && !isDragging && geometry) {
       interval = setInterval(() => {
         setRotation((prev) => ({ ...prev, y: prev.y + 0.01 }));
       }, 16);
     }
-    return () => clearInterval(interval);
+    return () => {
+      if (interval !== undefined) clearInterval(interval);
+    };
   }, [autoRotate, isDragging, geometry]);
 
   const project = (p: Point3D, width: number, height: number) => {

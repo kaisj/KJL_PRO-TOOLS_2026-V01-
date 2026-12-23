@@ -256,7 +256,7 @@ export const WorkflowBatchModal: React.FC<WorkflowBatchModalProps> = ({
                   {pendingPause.node.label}
                 </p>
                 <p className="text-[11px] text-amber-700 dark:text-amber-300 truncate">
-                  {pendingPause.node.config.prompt}
+                  {String(pendingPause.node.config.prompt ?? '')}
                 </p>
               </div>
             </div>

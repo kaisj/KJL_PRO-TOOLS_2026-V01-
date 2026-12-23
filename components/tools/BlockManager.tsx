@@ -1,3 +1,4 @@
+import { getErrorMessage } from '../../utils/errors';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   Package, Download, Edit3, Trash2, FolderSync, Box, Search, Filter, RefreshCw, Loader2, 
@@ -17,18 +18,15 @@ import BlockReplacePanel from './BlockReplacePanel';
 import BlockThumbnail from '../BlockThumbnail';
 import { invalidateBlockPreviewMemory } from '../../utils/blockPreviewLoader';
 import { matchesWildcard } from '../../utils/wildcardMatch';
+import type {
+  BlockDefinitionInfo,
+  BlockDetailsInfo,
+  BlockHighlightResult,
+  BlockInsertionPoint,
+  BlockInstanceInfo,
+} from '../../bridge/types';
 
-interface BlockDefinition {
-  name: string;
-  displayName?: string;
-  type: 'Static' | 'Dynamic';
-  count: number;
-  isUsed: boolean;
-  isXRef: boolean;
-  isXrefContent?: boolean;
-  xrefName?: string;
-  path: string;
-}
+type BlockDefinition = BlockDefinitionInfo;
 
 const INCLUDE_XREFS_STORAGE_KEY = 'kjl.blockManager.includeXrefs';
 const readIncludeXrefsPreference = (): boolean => {
@@ -98,10 +96,10 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
   const [defsProgress, setDefsProgress] = useState({ running: false, phase: '', processed: 0, total: 0, elapsedMs: 0 });
   const defsTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const defsStartedAt = useRef<number>(0);
-  const [blockDetails, setBlockDetails] = useState<any>(null);
+  const [blockDetails, setBlockDetails] = useState<BlockDetailsInfo | null>(null);
   const [detailsLoading, setDetailsLoading] = useState(false);
   const [instanceEditorBlock, setInstanceEditorBlock] = useState<string | null>(null);
-  const [highlightInfo, setHighlightInfo] = useState<any>(null);
+  const [highlightInfo, setHighlightInfo] = useState<BlockHighlightResult | null>(null);
   const [purgeCandidates, setPurgeCandidates] = useState<string[]>([]);
   const [selectedPurgeNames, setSelectedPurgeNames] = useState<string[]>([]);
   const [renamePreview, setRenamePreview] = useState<Array<{ oldName: string; newName: string }> | null>(null);
@@ -199,7 +197,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
         elapsedMs: Math.round(performance.now() - defsStartedAt.current)
       }));
       CADService.getDefinitionScanStatus()
-        .then((status: any) => {
+        .then((status) => {
           if (status && typeof status.processed === 'number') {
             setDefsProgress(prev => ({
               ...prev,
@@ -231,14 +229,14 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
           "success"
         );
       } else {
-        addToast(`Échec de la récupération des définitions : ${(data as any)?.error || 'réponse inattendue'}`, "error");
+        addToast(`Échec de la récupération des définitions : ${(data as unknown as { error?: string })?.error || 'réponse inattendue'}`, "error");
       }
     }
-    catch (e: any) {
+    catch (e) {
       console.warn(e);
       setDefinitionsFile('');
       setDefinitionsReady(false);
-      addToast(`Échec de la récupération des définitions de blocs : ${e?.message || String(e)}`, "error");
+      addToast(`Échec de la récupération des définitions de blocs : ${getErrorMessage(e)}`, "error");
     }
     finally {
       stopDefsProgressPolling();
@@ -367,10 +365,9 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
       !activeFile || wsState.cadFileName === activeFile
         ? workspaceStore.getSection('blockInsertionPoints')
         : undefined;
-    const savedOverrides =
-      (wsOverrides && typeof wsOverrides === 'object'
-        ? wsOverrides
-        : readCachedJSON<Record<string, Point>>(cacheKeyInsertions)) || {};
+    const savedOverrides: Record<string, Point> = wsOverrides && typeof wsOverrides === 'object'
+      ? (wsOverrides as Record<string, Point>)
+      : readCachedJSON<Record<string, Point>>(cacheKeyInsertions) || {};
     setLocalInsertionOverrides(savedOverrides);
 
     if (!activeFile || !definitionsReady || definitionsFile !== activeFile || !isConnected) {
@@ -380,11 +377,14 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     }
 
     CADService.getBlockInsertionPoints({ includeXrefs })
-      .then((points: any) => {
+      .then((points: Record<string, unknown>) => {
         if (!alive || !points || points.error || typeof points !== 'object') return;
-        setInsertionPoints({ ...points, ...savedOverrides });
+        setInsertionPoints({
+          ...(points as Record<string, BlockInsertionPoint>),
+          ...savedOverrides,
+        });
       })
-      .catch((err: any) => {
+      .catch((err) => {
         console.warn(err);
       })
       .finally(() => {
@@ -427,11 +427,11 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     }
     setDetailsLoading(true);
     CADService.getBlockDetails(activeBlockName, 5000, activeFile)
-      .then((details: any) => {
+      .then((details) => {
         if (!alive) return;
         setBlockDetails(details?.success ? details : null);
       })
-      .catch((err: any) => {
+      .catch((err) => {
         if (!alive) return;
         console.warn(err);
         setBlockDetails(null);
@@ -590,8 +590,8 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
       } else {
         addToast(`Export partiel ou impossible : ${res?.error || 'réponse inattendue'}`, "error");
       }
-    } catch (e: any) {
-      addToast(`Export WBLOCK impossible : ${e?.message || String(e)}`, "error");
+    } catch (e) {
+      addToast(`Export WBLOCK impossible : ${getErrorMessage(e)}`, "error");
     } finally {
       setLoading(false);
     }
@@ -634,8 +634,8 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
       } else {
         addToast(`Surlignage impossible : ${res?.error || 'réponse inattendue'}`, "error");
       }
-    } catch (e: any) {
-      addToast(`Surlignage impossible : ${e?.message || String(e)}`, "error");
+    } catch (e) {
+      addToast(`Surlignage impossible : ${getErrorMessage(e)}`, "error");
     } finally {
       setLoading(false);
     }
@@ -656,8 +656,8 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
       if (Array.isArray(res.errors) && res.errors.length > 0) {
         addToast(`Effacement partiel : ${res.errors[0]}`, "error");
       }
-    } catch (e: any) {
-      addToast(`Effacement des cadres impossible : ${e?.message || String(e)}`, "error");
+    } catch (e) {
+      addToast(`Effacement des cadres impossible : ${getErrorMessage(e)}`, "error");
     } finally {
       setLoading(false);
     }
@@ -674,8 +674,8 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
       } else {
         addToast(`Audit de purge impossible : ${res?.error || 'réponse inattendue'}`, "error");
       }
-    } catch (e: any) {
-      addToast(`Audit de purge impossible : ${e?.message || String(e)}`, "error");
+    } catch (e) {
+      addToast(`Audit de purge impossible : ${getErrorMessage(e)}`, "error");
     } finally {
       setLoading(false);
     }
@@ -703,8 +703,8 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
       } else {
         addToast(`Purge impossible : ${res?.error || 'réponse inattendue'}`, "error");
       }
-    } catch (e: any) {
-      addToast(`Purge impossible : ${e?.message || String(e)}`, "error");
+    } catch (e) {
+      addToast(`Purge impossible : ${getErrorMessage(e)}`, "error");
     } finally {
       setLoading(false);
     }
@@ -749,8 +749,8 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
       } else {
         addToast(`Export XLSX impossible : ${res?.error || 'réponse inattendue'}`, "error");
       }
-    } catch (e: any) {
-      addToast(`Export XLSX impossible : ${e?.message || String(e)}`, "error");
+    } catch (e) {
+      addToast(`Export XLSX impossible : ${getErrorMessage(e)}`, "error");
     } finally {
       setLoading(false);
     }
@@ -775,8 +775,8 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
   // A block definition can hold several insertions, so the first occurrence is used.
   const resolveBlockZoomTarget = async (name: string) => {
     const blockDef = blocks.find((b) => b.name === name);
-    let detailsObj: any = blockDetails?.name === name ? blockDetails : null;
-    let firstInst: any = detailsObj?.instances?.[0];
+    let detailsObj: BlockDetailsInfo | null = blockDetails?.name === name ? blockDetails : null;
+    let firstInst: BlockDetailsInfo['instances'][number] | undefined = detailsObj?.instances?.[0];
 
     if (!firstInst?.handle) {
       // Always re-read at least one real occurrence: the cached inspector payload
@@ -799,14 +799,24 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     // Last resort, mirroring Advanced Search: ask AutoCAD for a block instance
     // by name. This recovers blocks whose details payload has no instance handle
     // (unloaded XRef, dynamic alias, cache from another document, ...).
-    const search = await CADService.searchDrawing({
+    type ZoomSearchResult = {
+      handle?: string;
+      blockName?: string;
+      matchedText?: string;
+      isXref?: boolean;
+      xrefName?: string;
+      xrefHandleChain?: string[];
+      layoutName?: string;
+      bounds?: BlockInstanceInfo['bounds'];
+    };
+    const search = (await CADService.searchDrawing({
       query: name,
       includeXrefs,
       exactMatch: false,
       categories: ['block'],
       maxResults: 50,
-    });
-    const results: any[] = Array.isArray(search?.results) ? search.results : [];
+    })) as { results?: ZoomSearchResult[] } | undefined;
+    const results: ZoomSearchResult[] = Array.isArray(search?.results) ? search.results : [];
     const normalized = name.trim().toLowerCase();
     const target =
       results.find((item) => String(item?.blockName || '').trim().toLowerCase() === normalized) ||
@@ -873,8 +883,8 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
           throw blockZoomError instanceof Error ? blockZoomError : new Error(res?.error || 'Zoom AutoCAD refusé.');
         }
       }
-    } catch (e: any) {
-      addToast(`Zoom impossible : ${e?.message || String(e)}`, 'error');
+    } catch (e) {
+      addToast(`Zoom impossible : ${getErrorMessage(e)}`, 'error');
     } finally {
       if (blockZoomInFlight.current === name) blockZoomInFlight.current = null;
     }
@@ -936,12 +946,16 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
     scaleZ: number;
     rotation: number;
   }) => {
-    setBlockDetails((previous: any) => previous
-      ? {
-        ...previous,
-        instances: previous.instances?.map((item: any) => item.handle === instance.handle ? { ...item, ...instance } : item),
-      }
-      : previous);
+    setBlockDetails((previous) =>
+      previous
+        ? {
+            ...previous,
+            instances: previous.instances?.map((item) =>
+              item.handle === instance.handle ? { ...item, ...instance } : item
+            ),
+          }
+        : previous
+    );
     if (instanceEditorBlock && blockDetails?.instances?.[0]?.handle === instance.handle) {
       setInsertionPoints((previous) => ({
         ...previous,
@@ -978,8 +992,8 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
       } else {
         addToast(`Aperçu impossible : ${res?.error || 'réponse inattendue'}`, "error");
       }
-    } catch (err: any) {
-      addToast(`Aperçu impossible : ${err?.message || String(err)}`, "error");
+    } catch (err) {
+      addToast(`Aperçu impossible : ${getErrorMessage(err)}`, "error");
     } finally {
       setLoading(false);
     }
@@ -1006,8 +1020,8 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
       setRenameSuffix('');
       setRenameFind('');
       setRenameReplace('');
-    } catch (err: any) {
-      addToast(`Renommage impossible : ${err?.message || String(err)}`, "error");
+    } catch (err) {
+      addToast(`Renommage impossible : ${getErrorMessage(err)}`, "error");
     } finally {
       setLoading(false);
     }
@@ -1175,10 +1189,10 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                           </span>
                         )}
                       </div>
-                      {blockDetails.attributes?.length > 0 && (
+                      {Array.isArray(blockDetails.attributes) && blockDetails.attributes.length > 0 && (
                         <div className="space-y-1">
                           <span className="text-[7px] font-black text-slate-400 uppercase">ATTRIBUTS</span>
-                          {blockDetails.attributes.slice(0, 8).map((attr: any, idx: number) => (
+                          {blockDetails.attributes.slice(0, 8).map((attr, idx) => (
                             <div key={idx} className="flex justify-between gap-2 font-mono text-[9px] text-slate-600 dark:text-slate-300">
                               <span className="font-bold">{attr.tag}</span>
                               <span className="truncate">{attr.text}</span>
@@ -1186,10 +1200,10 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                           ))}
                         </div>
                       )}
-                      {blockDetails.properties?.length > 0 && (
+                      {Array.isArray(blockDetails.properties) && blockDetails.properties.length > 0 && (
                         <div className="space-y-1">
                           <span className="text-[7px] font-black text-slate-400 uppercase">PROPRIÉTÉS DYNAMIQUES</span>
-                          {blockDetails.properties.slice(0, 8).map((prop: any, idx: number) => (
+                          {blockDetails.properties.slice(0, 8).map((prop, idx) => (
                             <div key={idx} className="flex justify-between gap-2 font-mono text-[9px] text-slate-600 dark:text-slate-300">
                               <span className="font-bold">{prop.name}</span>
                               <span className="truncate">{String(prop.value)}</span>
@@ -1200,7 +1214,7 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                       {blockDetails.instances?.length > 0 && (
                         <div className="space-y-1">
                           <span className="text-[7px] font-black text-slate-400 uppercase">OCCURRENCES (CALQUE / POINT)</span>
-                          {blockDetails.instances.slice(0, 6).map((inst: any, idx: number) => (
+                          {blockDetails.instances.slice(0, 6).map((inst, idx) => (
                             <div key={idx} className="flex justify-between gap-2 font-mono text-[9px] text-slate-600 dark:text-slate-300">
                               <span className="truncate">{inst.layer || '—'}</span>
                               <span>{formatCoord(inst.x)} / {formatCoord(inst.y)}</span>
@@ -1361,16 +1375,16 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                 <div className="space-y-1.5">
                   <span className="text-[8px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-widest pl-1 block">Origin Pivot Presets</span>
                   <div className="grid grid-cols-4 gap-1.5 text-[8px] font-black uppercase">
-                    {[
+                    {([
                       { k: 'centroid', l: 'Centroid' },
                       { k: 'left', l: 'Left Base' },
                       { k: 'right', l: 'Right Base' },
                       { k: 'offset', l: 'Offset' }
-                    ].map(pr => (
+                    ] as const).map(pr => (
                       <button
                         key={pr.k}
                         disabled={activeIsReadOnlyXref}
-                        onClick={() => handlePresetCoord(pr.k as any)}
+                        onClick={() => handlePresetCoord(pr.k)}
                         className="py-1.5 bg-slate-50 dark:bg-slate-950 border border-slate-250 dark:border-slate-850 hover:border-cyan-500 hover:text-cyan-500 rounded-lg transition-all disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         {pr.l}
@@ -1483,15 +1497,15 @@ const BlockManager: React.FC<BlockManagerProps> = ({ activeFile = '' }) => {
                 <div className="space-y-1.5">
                   <span className="text-[8px] font-black text-slate-400 uppercase block tracking-widest">LETTER CASE OPTION</span>
                   <div className="grid grid-cols-3 gap-1 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-0.5 rounded-xl uppercase text-[8px] font-black">
-                    {[
+                    {([
                       { k: 'keep', l: 'Keep Case' },
                       { k: 'upper', l: 'UPPERCASE' },
                       { k: 'lower', l: 'lowercase' }
-                    ].map(cs => (
+                    ] as const).map(cs => (
                       <button
                         key={cs.k}
                         type="button"
-                        onClick={() => setRenameCase(cs.k as any)}
+                        onClick={() => setRenameCase(cs.k)}
                         className={`py-1.5 rounded-lg text-center font-extrabold ${renameCase === cs.k ? 'bg-amber-500 text-white dark:text-slate-950 shadow-sm' : 'text-slate-400'}`}
                       >
                         {cs.l}

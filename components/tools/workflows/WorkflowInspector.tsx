@@ -39,7 +39,7 @@ interface WorkflowInspectorProps {
   onRefreshLayers: () => void;
   onRefreshBlocks: () => void;
   onUpdateNode: (nodeId: string, patch: Partial<WorkflowNode>) => void;
-  onUpdateConfig: (nodeId: string, configPatch: Record<string, any>) => void;
+  onUpdateConfig: (nodeId: string, configPatch: Record<string, unknown>) => void;
   onDeleteNode: (nodeId: string) => void;
   onQuickChainNext?: (sourceNodeId: string, nextType: WorkflowNodeType) => void;
   hasBreakpoint?: boolean;
@@ -108,7 +108,7 @@ const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
   const meta = getCatalogItem(node.type);
   const contract = NODE_FLOW_CONTRACTS[node.type];
   const cfg = node.config || {};
-  const setCfg = (key: string, value: any) => onUpdateConfig(node.id, { [key]: value });
+  const setCfg = (key: string, value: unknown) => onUpdateConfig(node.id, { [key]: value });
   const SectionComponent = INSPECTOR_SECTION_REGISTRY[node.type];
 
   return (

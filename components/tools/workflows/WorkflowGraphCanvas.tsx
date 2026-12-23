@@ -413,7 +413,7 @@ function summarizeNodeConfig(node: WorkflowNode): { text: string; swatch?: strin
         text: `${c.filePrefix || 'Export'}.${c.format === 'csv' ? 'csv' : 'xlsx'}`,
       };
     case 'output_summary_report':
-      return { text: c.title || 'Synthèse pipeline' };
+      return { text: String(c.title || 'Synthèse pipeline') };
     default:
       return { text: '' };
   }

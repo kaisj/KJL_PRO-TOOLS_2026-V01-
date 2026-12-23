@@ -154,7 +154,7 @@ function collectNonEmptyStrings(values: unknown[]): string[] {
 
 function getSearchCandidatesForEntity(
   entity: WorkflowEntitySnapshot,
-  raw: Record<string, any>,
+  raw: Record<string, unknown>,
   target: SearchTargetMode
 ): string[] {
   const textFields = collectNonEmptyStrings([
@@ -226,7 +226,7 @@ function getSearchCandidatesForEntity(
 
 function matchesSearchSnapshot(
   entity: WorkflowEntitySnapshot,
-  raw: Record<string, any>,
+  raw: Record<string, unknown>,
   query: string,
   target: SearchTargetMode,
   matchMode: SearchMatchMode,
@@ -247,7 +247,7 @@ function matchesSearchSnapshot(
 
 function aggregateBlocksFromEntities(
   entities: WorkflowEntitySnapshot[]
-): { blockNames: string[]; blocks: Array<Record<string, any>>; layers: Array<Record<string, any>> } {
+): { blockNames: string[]; blocks: Array<Record<string, unknown>>; layers: Array<Record<string, unknown>> } {
   const blockCounts = new Map<string, { name: string; count: number; layers: Set<string> }>();
   const layerCounts = new Map<string, number>();
 
@@ -560,7 +560,7 @@ export class SearchCadStrategy implements INodeStrategy {
     }
 
     const res = await this.cadGateway.queryBatchObjects(queryPayload);
-    const entitiesRaw: Array<Record<string, any>> = Array.isArray(res?.items)
+    const entitiesRaw: Array<Record<string, unknown>> = Array.isArray(res?.items)
       ? res.items
       : Array.isArray(res?.entities)
         ? res.entities
@@ -824,8 +824,8 @@ export class SelectCadStrategy implements INodeStrategy {
     const res = await this.cadGateway.selectByCriteria({
       source: source as 'all' | 'current_view' | 'current_selection' | 'zone' | 'manual',
       operation: ((String(cfg.operation || 'none') === 'none' ? 'replace' : String(cfg.operation || 'replace')) as 'replace' | 'add' | 'remove' | 'invert' | 'clear'),
-      filters: cfg.filters as any,
-      zone: cfg.zone as any,
+      filters: cfg.filters as Parameters<ICadGateway['selectByCriteria']>[0]['filters'],
+      zone: cfg.zone as Parameters<ICadGateway['selectByCriteria']>[0]['zone'],
       highlight: Boolean(cfg.highlight),
       expectedDocument: String(cfg.expectedDocument || ''),
     });
@@ -864,17 +864,21 @@ export class ScanBlocksStrategy implements INodeStrategy {
 
   constructor(private readonly cadGateway: ICadGateway = CADService) {}
 
-  private resolveScope(cfg: Record<string, any>): ScanScope {
+  private resolveScope(cfg: Record<string, unknown>): ScanScope {
     return String(cfg.scope || 'drawing').trim().toLowerCase() === 'selection' ? 'selection' : 'drawing';
   }
 
-  private resolveFilter(cfg: Record<string, any>): { mode: BlockFilterMode; pattern: string } {
+  private resolveFilter(cfg: Record<string, unknown>): { mode: BlockFilterMode; pattern: string } {
     const rawMode = String(cfg.blockFilterMode || 'all').trim().toLowerCase();
     const mode: BlockFilterMode = rawMode === 'list' || rawMode === 'single' ? rawMode : 'all';
     return { mode, pattern: String(cfg.blockFilterText ?? '').trim() };
   }
 
-  private filterBlocks(blocks: any[], mode: BlockFilterMode, pattern: string): any[] {
+  private filterBlocks<T extends Record<string, unknown>>(
+    blocks: T[],
+    mode: BlockFilterMode,
+    pattern: string
+  ): T[] {
     if (mode === 'all' || !pattern) return blocks;
     const options = {
       exactWithoutWildcard: true,
@@ -946,17 +950,17 @@ export class ScanBlocksStrategy implements INodeStrategy {
         ? await this.cadGateway.runBlockCountSelection()
         : await this.cadGateway.scanBlocks({ includeXrefs });
     const scanned = Array.isArray(raw) ? raw : Array.isArray(raw?.blocks) ? raw.blocks : [];
-    const blocks = this.filterBlocks(scanned, mode, pattern).map((b: any) => ({
+    const blocks = this.filterBlocks(scanned, mode, pattern).map((b) => ({
       ...b,
       displayName: b?.displayName ?? b?.name ?? b?.blockName ?? '',
     }));
     const blockNames = Array.from(
       new Set(
-        blocks.map((b: any) => String(b?.name || b?.blockName || '').trim()).filter(Boolean)
+        blocks.map((b) => String(b?.name || b?.blockName || '').trim()).filter(Boolean)
       )
     ) as string[];
     const totalInstances = blocks.reduce(
-      (acc: number, b: any) => acc + Number(b?.count ?? b?.total ?? 1),
+      (acc: number, b) => acc + Number(b?.count ?? b?.total ?? 1),
       0
     );
     const scopeLabel = scope === 'selection' ? 'sélection AutoCAD' : 'dessin';
@@ -1014,7 +1018,7 @@ export class FetchLayersStrategy implements INodeStrategy {
     const cfg = node.config || {};
     const layersRaw = await this.cadGateway.fetchLayers();
     const layers = Array.isArray(layersRaw) ? layersRaw : [];
-    let takeoffRows: any[] = [];
+    let takeoffRows: Array<Record<string, unknown>> = [];
     if (cfg.includeTakeoff) {
       try {
         const takeoff = await this.cadGateway.getLayerTakeoff(Number(cfg.unitScale || 1));

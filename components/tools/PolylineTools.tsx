@@ -1,3 +1,4 @@
+import { getErrorMessage } from '../../utils/errors';
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Plus, Trash2, Loader2, Target, FileJson, Maximize, Type, AlignLeft,
@@ -174,7 +175,7 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
   const [importText, setImportText] = useState('');
   const [isImportOpen, setIsImportOpen] = useState(false);
 
-  const buildSettingsSnapshot = (overrides: Record<string, any> = {}) => ({
+  const buildSettingsSnapshot = (overrides: Record<string, unknown> = {}) => ({
     precision,
     tableTitle,
     tablePrefix,
@@ -212,8 +213,9 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
     ...overrides,
   });
 
-  const applyRestoredSettings = (s: any) => {
-    if (!s || typeof s !== 'object') return;
+  const applyRestoredSettings = (rawSettings: unknown) => {
+    if (!rawSettings || typeof rawSettings !== 'object') return;
+    const s = rawSettings as Record<string, unknown>;
     const nextPrecision = typeof s.precision === 'number' ? s.precision : 3;
     const nextTableTitle = typeof s.tableTitle === 'string' ? s.tableTitle : "TABLEAU D'IMPLANTATION";
     const nextTablePrefix = typeof s.tablePrefix === 'string' ? s.tablePrefix : 'PT-';
@@ -227,19 +229,23 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
         : typeof s.tableInteractive === 'boolean'
           ? (s.tableInteractive ? 'interactive' : 'view_center')
           : 'interactive';
-    const nextTableCoords: CadTableCoordinatesInput =
+    const tableCoordsRecord =
       s.tableCoords && typeof s.tableCoords === 'object'
-        ? {
-            x: String(s.tableCoords.x ?? '0'),
-            y: String(s.tableCoords.y ?? '0'),
-            z: String(s.tableCoords.z ?? '0'),
-          }
-        : { x: '0', y: '0', z: '0' };
+        ? (s.tableCoords as Record<string, unknown>)
+        : null;
+    const nextTableCoords: CadTableCoordinatesInput = tableCoordsRecord
+      ? {
+          x: String(tableCoordsRecord.x ?? '0'),
+          y: String(tableCoordsRecord.y ?? '0'),
+          z: String(tableCoordsRecord.z ?? '0'),
+        }
+      : { x: '0', y: '0', z: '0' };
     const nextTableZoomAfterInsert = typeof s.tableZoomAfterInsert === 'boolean' ? s.tableZoomAfterInsert : false;
     const nextTableIncludeSegInfo = typeof s.tableIncludeSegInfo === 'boolean' ? s.tableIncludeSegInfo : true;
-    const nextCalepinageConfig = s.calepinageConfig && typeof s.calepinageConfig === 'object'
-      ? { ...DEFAULT_CALEPINAGE, ...s.calepinageConfig }
-      : DEFAULT_CALEPINAGE;
+    const nextCalepinageConfig =
+      s.calepinageConfig && typeof s.calepinageConfig === 'object'
+        ? { ...DEFAULT_CALEPINAGE, ...(s.calepinageConfig as Partial<CalepinageConfig>) }
+        : DEFAULT_CALEPINAGE;
     const nextCalepinageLayer = typeof s.calepinageLayer === 'string' ? s.calepinageLayer : 'KJL_CALEPINAGE';
     const nextShowCalepinagePreview = typeof s.showCalepinagePreview === 'boolean' ? s.showCalepinagePreview : true;
     const nextTakeoffUnitScale = typeof s.takeoffUnitScale === 'number' ? s.takeoffUnitScale : 1.0;
@@ -247,7 +253,11 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
     const nextTakeoffMLeaderScale = typeof s.takeoffMLeaderScale === 'number' ? s.takeoffMLeaderScale : 2.5;
     const nextTakeoffShowLength = typeof s.takeoffShowLength === 'boolean' ? s.takeoffShowLength : true;
     const nextTakeoffShowArea = typeof s.takeoffShowArea === 'boolean' ? s.takeoffShowArea : true;
-    const nextTakeoffAreaMode = (['auto', 'curves', 'hatch', 'sum'].includes(s.takeoffAreaMode) ? s.takeoffAreaMode : 'auto') as 'auto' | 'curves' | 'hatch' | 'sum';
+    const nextTakeoffAreaMode: 'auto' | 'curves' | 'hatch' | 'sum' =
+      typeof s.takeoffAreaMode === 'string' &&
+      ['auto', 'curves', 'hatch', 'sum'].includes(s.takeoffAreaMode)
+        ? (s.takeoffAreaMode as 'auto' | 'curves' | 'hatch' | 'sum')
+        : 'auto';
     const nextBlockName = typeof s.blockName === 'string' ? s.blockName : 'PT';
     const nextBlockScale = typeof s.blockScale === 'number' ? s.blockScale : 1.0;
     const nextBlockRotation = typeof s.blockRotation === 'number' ? s.blockRotation : 0.0;
@@ -336,52 +346,55 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
     setSelectedDimStyle(nextSelectedDimStyle);
   };
 
-  const normalizeHandlesByType = (parsed: any): HandlesByType => {
+  const normalizeHandlesByType = (parsed: unknown): HandlesByType => {
+    const source = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
     const rawMap =
-      parsed?.handlesByType && typeof parsed.handlesByType === 'object' ? parsed.handlesByType : {};
-    const fallbackType = parsed?.activeType as LiveEntityType | null;
-    const fallbackHandles = Array.isArray(parsed?.activeHandles) ? parsed.activeHandles : [];
+      source.handlesByType && typeof source.handlesByType === 'object'
+        ? (source.handlesByType as Record<string, unknown>)
+        : {};
+    const fallbackType = source.activeType as LiveEntityType | null;
+    const fallbackHandles: string[] = Array.isArray(source.activeHandles)
+      ? source.activeHandles.map(String)
+      : [];
+    const pick = (key: LiveEntityType): string[] => {
+      if (Array.isArray(rawMap[key])) return (rawMap[key] as unknown[]).map(String);
+      return fallbackType === key ? fallbackHandles : [];
+    };
     return {
-      blocks: Array.isArray(rawMap.blocks)
-        ? rawMap.blocks
-        : fallbackType === 'blocks'
-          ? fallbackHandles
-          : [],
-      texts: Array.isArray(rawMap.texts)
-        ? rawMap.texts
-        : fallbackType === 'texts'
-          ? fallbackHandles
-          : [],
-      mleaders: Array.isArray(rawMap.mleaders)
-        ? rawMap.mleaders
-        : fallbackType === 'mleaders'
-          ? fallbackHandles
-          : [],
-      dims: Array.isArray(rawMap.dims)
-        ? rawMap.dims
-        : fallbackType === 'dims'
-          ? fallbackHandles
-          : [],
+      blocks: pick('blocks'),
+      texts: pick('texts'),
+      mleaders: pick('mleaders'),
+      dims: pick('dims'),
     };
   };
 
-  const buildPolylinePayload = (parsed: any) => ({
-    coords: Array.isArray(parsed?.coords) ? parsed.coords : [],
-    sampledPoints: Array.isArray(parsed?.sampledPoints) ? parsed.sampledPoints : [],
-    isClosed: !!parsed?.isClosed,
-    polylineHandle: parsed?.polylineHandle || '',
-    polylineLayer: parsed?.polylineLayer || '0',
-    entityType: parsed?.entityType || 'Polyline',
-    polylineSignature: parsed?.polylineSignature || '',
-    trueLength: typeof parsed?.trueLength === 'number' ? parsed.trueLength : 0,
-    trueArea: typeof parsed?.trueArea === 'number' ? parsed.trueArea : 0,
-    activeHandles: Array.isArray(parsed?.activeHandles) ? parsed.activeHandles : [],
-    activeType: (parsed?.activeType || null) as LiveEntityType | null,
-    handlesByType: normalizeHandlesByType(parsed),
-    syncStatus: (parsed?.syncStatus || (parsed?.polylineHandle ? 'synced' : 'none')) as 'synced' | 'modified' | 'none',
-  });
+  const buildPolylinePayload = (parsed: unknown) => {
+    const source =
+      parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+    return {
+      coords: Array.isArray(source.coords) ? (source.coords as PolylineVertex[]) : [],
+      sampledPoints: Array.isArray(source.sampledPoints)
+        ? (source.sampledPoints as SampledCurvePoint[])
+        : [],
+      isClosed: Boolean(source.isClosed),
+      polylineHandle: typeof source.polylineHandle === 'string' ? source.polylineHandle : '',
+      polylineLayer: typeof source.polylineLayer === 'string' ? source.polylineLayer : '0',
+      entityType: typeof source.entityType === 'string' ? source.entityType : 'Polyline',
+      polylineSignature:
+        typeof source.polylineSignature === 'string' ? source.polylineSignature : '',
+      trueLength: typeof source.trueLength === 'number' ? source.trueLength : 0,
+      trueArea: typeof source.trueArea === 'number' ? source.trueArea : 0,
+      activeHandles: Array.isArray(source.activeHandles)
+        ? source.activeHandles.map(String)
+        : [],
+      activeType: (source.activeType || null) as LiveEntityType | null,
+      handlesByType: normalizeHandlesByType(parsed),
+      syncStatus: (source.syncStatus ||
+        (source.polylineHandle ? 'synced' : 'none')) as 'synced' | 'modified' | 'none',
+    };
+  };
 
-  const hydrateFromCache = (parsed: any) => {
+  const hydrateFromCache = (parsed: unknown) => {
     const normalized = buildPolylinePayload(parsed);
     hydratedPolyJsonRef.current = JSON.stringify(normalized);
     lastLiveSnapshotRef.current = {};
@@ -478,7 +491,7 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
         !activeFile || wsState.cadFileName === activeFile
           ? workspaceStore.getSection('polyline')
           : undefined;
-      const parsed = wsPoly ?? readCachedJSON<any>(cacheKeyPolyline);
+      const parsed = wsPoly ?? readCachedJSON<Record<string, unknown>>(cacheKeyPolyline);
       if (parsed) {
         hydrateFromCache(parsed);
       }
@@ -490,7 +503,7 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
     const wsState = workspaceStore.getState();
     const matchesWs = !activeFile || wsState.cadFileName === activeFile;
     const wsPoly = matchesWs ? workspaceStore.getSection('polyline') : undefined;
-    const parsed = wsPoly ?? readCachedJSON<any>(cacheKeyPolyline);
+    const parsed = wsPoly ?? readCachedJSON<Record<string, unknown>>(cacheKeyPolyline);
     if (parsed) {
       hydrateFromCache(parsed);
     } else {
@@ -499,7 +512,7 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
 
     const wsTakeoff = matchesWs ? workspaceStore.getSection('polylineTakeoff') : undefined;
     const savedTakeoff = Array.isArray(wsTakeoff)
-      ? wsTakeoff
+      ? (wsTakeoff as LayerTakeoffRow[])
       : readCachedJSON<LayerTakeoffRow[]>(cacheKeyTakeoff);
     setTakeoffRows(Array.isArray(savedTakeoff) ? savedTakeoff : []);
 
@@ -507,7 +520,7 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
     const savedSettings =
       wsSettings && typeof wsSettings === 'object'
         ? wsSettings
-        : readCachedJSON<any>(cacheKeySettings);
+        : readCachedJSON<Record<string, unknown>>(cacheKeySettings);
     if (savedSettings) {
       applyRestoredSettings(savedSettings);
     }
@@ -816,8 +829,14 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
         setScannedBlocks(items);
         if (result.length > 0) {
           const forCache = result
-            .filter((r: any) => r && typeof r.name === 'string' && r.name.trim())
-            .map((r: any) => ({
+            .filter(
+              (r): r is Record<string, unknown> =>
+                Boolean(r) &&
+                typeof r === 'object' &&
+                typeof (r as Record<string, unknown>).name === 'string' &&
+                String((r as Record<string, unknown>).name).trim().length > 0
+            )
+            .map((r) => ({
               name: String(r.name).trim(),
               count: Number(r.count) || 0,
               type: r.type === 'Dynamic' ? 'Dynamic' : 'Static',
@@ -832,10 +851,10 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
           );
         }
       }
-    } catch (e: any) {
+    } catch (e) {
       console.warn('Error refreshing scanned blocks:', e);
       if (!silent) {
-        addToast(`Scan des blocs impossible : ${e?.message || e}`, 'error');
+        addToast(`Scan des blocs impossible : ${getErrorMessage(e)}`, 'error');
       }
     } finally {
       setIsRefreshingBlocks(false);
@@ -860,7 +879,7 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
     }
   }, [blockCounterCacheKey, isActive, activeFile]);
 
-  const liveConfigsByType = useMemo<Record<LiveEntityType, Record<string, any>>>(
+  const liveConfigsByType = useMemo<Record<LiveEntityType, Record<string, unknown>>>(
     () => ({
       blocks: { blockScale, blockRotation, attrTag, autoNumber },
       texts: { textHeight, textLayer, textRotation, offsetX, offsetY, textAlignment, coords },
@@ -891,7 +910,11 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
   // Live update linked existing AutoCAD entities in-place when their parameters change
   useEffect(() => {
     const types: LiveEntityType[] = ['blocks', 'texts', 'mleaders', 'dims'];
-    const changedToUpdate: Array<{ type: LiveEntityType; handles: string[]; payload: any }> = [];
+    const changedToUpdate: Array<{
+      type: LiveEntityType;
+      handles: string[];
+      payload: Record<string, unknown>;
+    }> = [];
 
     for (const t of types) {
       const handles = handlesByType[t] || [];
@@ -1007,19 +1030,30 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
     return () => clearInterval(interval);
   }, [isActive, leftTab, isLiveModeEnabled, takeoffUnitScale, takeoffRows, activeFile]);
 
-  const applyCadPolylineSnapshot = (data: any) => {
-    const coordsList: PolylineVertex[] = Array.isArray(data) ? data : data.coords || [];
-    const closedStatus = Array.isArray(data) ? false : !!data.isClosed;
-    const sampled: SampledCurvePoint[] = Array.isArray(data.sampledPoints) ? data.sampledPoints : [];
+  const applyCadPolylineSnapshot = (rawData: unknown) => {
+    const data: Record<string, unknown> = Array.isArray(rawData)
+      ? {}
+      : rawData && typeof rawData === 'object'
+        ? (rawData as Record<string, unknown>)
+        : {};
+    const coordsList: PolylineVertex[] = Array.isArray(rawData)
+      ? (rawData as PolylineVertex[])
+      : Array.isArray(data.coords)
+        ? (data.coords as PolylineVertex[])
+        : [];
+    const closedStatus = Array.isArray(rawData) ? false : Boolean(data.isClosed);
+    const sampled: SampledCurvePoint[] = Array.isArray(data.sampledPoints)
+      ? (data.sampledPoints as SampledCurvePoint[])
+      : [];
     modifiedAlertShownRef.current = false;
     isDeletedInCadRef.current = false;
     setCoords(coordsList);
     setSampledPoints(sampled);
     setIsClosed(closedStatus);
-    setPolylineHandle(data.handle || '');
-    setPolylineLayer(data.layer || '0');
-    setEntityType(data.entityType || 'Polyline');
-    setPolylineSignature(data.signature || '');
+    setPolylineHandle(typeof data.handle === 'string' ? data.handle : '');
+    setPolylineLayer(typeof data.layer === 'string' ? data.layer : '0');
+    setEntityType(typeof data.entityType === 'string' ? data.entityType : 'Polyline');
+    setPolylineSignature(typeof data.signature === 'string' ? data.signature : '');
     setCadTrueLength(typeof data.trueLength === 'number' ? data.trueLength : 0);
     setCadTrueArea(typeof data.trueArea === 'number' ? data.trueArea : 0);
     setSyncStatus('synced');
@@ -1036,8 +1070,8 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
     try {
       const prevHandle = polylineHandle;
       const data = await CADService.selectPolyline();
-      if (data && !data.error) {
-        if (prevHandle && data.handle && data.handle !== prevHandle) {
+      if (data && (Array.isArray(data) || !data.error)) {
+        if (prevHandle && !Array.isArray(data) && data.handle && data.handle !== prevHandle) {
           lastLiveSnapshotRef.current = {};
           setHandlesByType(EMPTY_HANDLES_BY_TYPE);
           setActiveHandles([]);
@@ -1045,14 +1079,15 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
         }
         const { coordsList, closedStatus } = applyCadPolylineSnapshot(data);
         const arcCount = coordsList.filter((c) => Math.abs(c.bulge || 0) > 1e-7).length;
+        const entityLabel = Array.isArray(data) ? 'Polyligne' : data.entityType || 'Polyligne';
         addToast(
-          `${data.entityType || 'Polyligne'} importée (${coordsList.length} sommets${
+          `${entityLabel} importée (${coordsList.length} sommets${
             arcCount > 0 ? `, ${arcCount} arc${arcCount > 1 ? 's' : ''}` : ''
           } • ${closedStatus ? 'Fermée' : 'Ouverte'}).`,
           'success'
         );
       } else {
-        addToast(`Échec de sélection: ${data?.error || 'Aucune polyligne sélectionnée'}`, 'error');
+        addToast(`Échec de sélection: ${(!Array.isArray(data) && data?.error) || 'Aucune polyligne sélectionnée'}`, 'error');
       }
     } catch {
       addToast('Erreur réseau: impossible de communiquer avec AutoCAD.', 'error');
@@ -1078,8 +1113,8 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
           return;
         }
         isDeletedInCadRef.current = true;
-      } catch (e: any) {
-        addToast(`Mise à jour impossible : ${e?.message || 'Erreur AutoCAD'}`, 'error');
+      } catch (e) {
+        addToast(`Mise à jour impossible : ${getErrorMessage(e, 'Erreur AutoCAD')}`, 'error');
         return;
       } finally {
         setIsScanning(false);
@@ -1122,7 +1157,9 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
       if (existingHandles.length > 0) {
         const updateRes = await CADService.updateEntitiesLive(existingHandles, config);
         const updatedList: string[] = Array.isArray(updateRes?.updated) ? updateRes.updated : [];
-        const failedList: any[] = Array.isArray(updateRes?.failed) ? updateRes.failed : [];
+        const failedList: string[] = Array.isArray(updateRes?.failed)
+          ? updateRes.failed.map(String)
+          : [];
 
         if (updatedList.length > 0) {
           lastLiveSnapshotRef.current[type] = JSON.stringify(liveConfigsByType[type]);
@@ -1162,8 +1199,8 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
       } else {
         addToast(`Échec insertion AutoCAD: ${res?.error || 'Connexion indisponible'}`, 'error');
       }
-    } catch (e: any) {
-      addToast(`Erreur de transmission: ${e.message || 'Pont AutoCAD inaccessible'}`, 'error');
+    } catch (e) {
+      addToast(`Erreur de transmission: ${getErrorMessage(e, 'Pont AutoCAD inaccessible')}`, 'error');
     } finally {
       setIsScanning(false);
     }
@@ -1192,8 +1229,8 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
       } else {
         addToast(`Échec de suppression: ${res?.error || 'Connexion indisponible'}`, 'error');
       }
-    } catch (e: any) {
-      addToast(`Erreur réseau: ${e.message || e}`, 'error');
+    } catch (e) {
+      addToast(`Erreur réseau: ${getErrorMessage(e)}`, 'error');
     } finally {
       setIsScanning(false);
     }
@@ -1208,8 +1245,8 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
           'info'
         );
       }
-    } catch (e: any) {
-      addToast(`Vérification impossible : ${e?.message || e}`, 'error');
+    } catch (e) {
+      addToast(`Vérification impossible : ${getErrorMessage(e)}`, 'error');
     }
   };
 
@@ -1248,8 +1285,8 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
           return;
         }
         addToast(`Inversion impossible : ${res?.error || 'Erreur AutoCAD'}`, 'error');
-      } catch (e: any) {
-        addToast(`Inversion impossible : ${e?.message || 'Pont AutoCAD inaccessible'}`, 'error');
+      } catch (e) {
+        addToast(`Inversion impossible : ${getErrorMessage(e, 'Pont AutoCAD inaccessible')}`, 'error');
       } finally {
         setIsScanning(false);
       }
@@ -1285,8 +1322,8 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
         } else {
           addToast(`Cadrage impossible : ${res?.error || 'Erreur AutoCAD'}`, 'error');
         }
-      } catch (e: any) {
-        addToast(`Cadrage impossible : ${e?.message || 'Pont AutoCAD inaccessible'}`, 'error');
+      } catch (e) {
+        addToast(`Cadrage impossible : ${getErrorMessage(e, 'Pont AutoCAD inaccessible')}`, 'error');
       } finally {
         setIsScanning(false);
       }
@@ -1314,8 +1351,8 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
       } else {
         addToast(`Création impossible : ${res?.error || 'Erreur AutoCAD'}`, 'error');
       }
-    } catch (e: any) {
-      addToast(`Création impossible : ${e?.message || 'Pont AutoCAD inaccessible'}`, 'error');
+    } catch (e) {
+      addToast(`Création impossible : ${getErrorMessage(e, 'Pont AutoCAD inaccessible')}`, 'error');
     } finally {
       setIsScanning(false);
     }
@@ -1457,8 +1494,8 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
       if (res?.success) {
         addToast(`Export CSV généré : ${res.path}`, 'success');
       }
-    } catch (e: any) {
-      addToast(`Export impossible : ${e?.message || e}`, 'error');
+    } catch (e) {
+      addToast(`Export impossible : ${getErrorMessage(e)}`, 'error');
     } finally {
       setIsExporting(false);
     }
@@ -1516,8 +1553,8 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
       } else {
         addToast(`Création du tableau impossible : ${res?.error || 'Erreur AutoCAD'}`, 'error');
       }
-    } catch (e: any) {
-      addToast(`Création du tableau impossible : ${e?.message || e}`, 'error');
+    } catch (e) {
+      addToast(`Création du tableau impossible : ${getErrorMessage(e)}`, 'error');
     } finally {
       setIsScanning(false);
     }
@@ -1569,8 +1606,8 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
       } else {
         addToast(`Calepinage impossible : ${res?.error || 'Erreur AutoCAD'}`, 'error');
       }
-    } catch (e: any) {
-      addToast(`Calepinage impossible : ${e?.message || e}`, 'error');
+    } catch (e) {
+      addToast(`Calepinage impossible : ${getErrorMessage(e)}`, 'error');
     } finally {
       setIsDistributing(false);
     }
@@ -1588,8 +1625,8 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
       } else {
         addToast(`Calcul du métré impossible : ${res?.error || 'Erreur AutoCAD'}`, 'error');
       }
-    } catch (e: any) {
-      addToast(`Calcul du métré impossible : ${e?.message || e}`, 'error');
+    } catch (e) {
+      addToast(`Calcul du métré impossible : ${getErrorMessage(e)}`, 'error');
     } finally {
       setIsLoadingTakeoff(false);
     }
@@ -1620,8 +1657,8 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
       } else {
         addToast(`Placement impossible : ${res?.error || 'Erreur AutoCAD'}`, 'error');
       }
-    } catch (e: any) {
-      addToast(`Placement impossible : ${e?.message || e}`, 'error');
+    } catch (e) {
+      addToast(`Placement impossible : ${getErrorMessage(e)}`, 'error');
     } finally {
       setIsLoadingTakeoff(false);
     }
@@ -1638,8 +1675,8 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
         );
         await handleScanTakeoff();
       }
-    } catch (e: any) {
-      addToast(`Synchronisation impossible : ${e?.message || e}`, 'error');
+    } catch (e) {
+      addToast(`Synchronisation impossible : ${getErrorMessage(e)}`, 'error');
     } finally {
       setIsLoadingTakeoff(false);
     }
@@ -1653,8 +1690,8 @@ const PolylineTools: React.FC<PolylineToolsProps> = ({ activeFile = '', isActive
         addToast(`${res.deleted ?? 0} MLeader(s) de métré supprimé(s).`, 'info');
         await handleScanTakeoff();
       }
-    } catch (e: any) {
-      addToast(`Suppression impossible : ${e?.message || e}`, 'error');
+    } catch (e) {
+      addToast(`Suppression impossible : ${getErrorMessage(e)}`, 'error');
     } finally {
       setIsLoadingTakeoff(false);
     }

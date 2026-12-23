@@ -34,7 +34,21 @@ const ColorizerPanel: React.FC<ColorizerPanelProps> = ({ activeFile, isConnected
     setIsApplying(true);
     setLastResult(null);
     try {
-      let payload: any;
+      let payload:
+        | {
+            mode: 'rgb';
+            red: number;
+            green: number;
+            blue: number;
+            names?: string[];
+            expectedDocument?: string;
+          }
+        | {
+            mode: 'aci';
+            aci: number;
+            names?: string[];
+            expectedDocument?: string;
+          };
       
       if (isHexColor) {
         // RGB mode

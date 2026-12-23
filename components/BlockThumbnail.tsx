@@ -129,6 +129,9 @@ export const BlockThumbnail: React.FC<BlockThumbnailProps> = ({
         svg: inlinePreview.svg || '',
         originX: inlinePreview.originX ?? 50,
         originY: inlinePreview.originY ?? 50,
+        entityCount: 0,
+        truncated: false,
+        source: 'inline',
       };
     }
     if (mode === 'asset') {

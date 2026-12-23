@@ -4,7 +4,13 @@ import type { CADInstanceInfo, InstalledAutoCADVersion } from '../types';
 export class CadWorkspaceClient {
   constructor(private readonly transport: HttpTransportClient) {}
 
-  public async getDrawingStats() {
+  public async getDrawingStats(): Promise<{
+    error?: string;
+    drawing?: string;
+    entities?: number;
+    blocks?: number;
+    xrefs?: Array<{ name: string; path: string }>;
+  }> {
     return this.transport.requestAPI('get_drawing_stats', {});
   }
 
@@ -65,7 +71,9 @@ export class CadWorkspaceClient {
     return this.transport.requestAPI('fetch_mleader_styles', {});
   }
 
-  public async startCoordinateLabeling(config: Record<string, unknown>) {
+  public async startCoordinateLabeling(
+    config: Record<string, unknown>
+  ): Promise<{ success?: boolean; handles?: string[]; error?: string }> {
     return this.transport.requestAPI('start_coordinate_labeling', { config });
   }
 

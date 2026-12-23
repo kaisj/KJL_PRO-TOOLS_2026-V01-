@@ -42,7 +42,7 @@ const CoordinateLabeler: React.FC<{ onClose: () => void }> = ({ onClose }) => {
         mode, format, precision, prefix, activeLayer, mleaderStyle, dist
       });
       if (res.success) {
-        setHandles(res.handles);
+        setHandles(Array.isArray(res.handles) ? res.handles : []);
       }
     } catch (e) {
       console.warn(e);
@@ -51,7 +51,7 @@ const CoordinateLabeler: React.FC<{ onClose: () => void }> = ({ onClose }) => {
     }
   };
 
-  const handleLiveUpdate = async (params: any) => {
+  const handleLiveUpdate = async (params: Record<string, unknown>) => {
     if (handles.length === 0) return;
     await CADService.updateLabelLive(handles, params);
   };
@@ -115,7 +115,7 @@ const CoordinateLabeler: React.FC<{ onClose: () => void }> = ({ onClose }) => {
              <div className="grid grid-cols-2 gap-4">
                 <div className="space-y-1.5">
                    <label className="text-[9px] font-bold text-slate-500 uppercase px-1">Format</label>
-                   <select value={format} onChange={(e) => setFormat(e.target.value as any)} className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2.5 px-4 text-xs font-bold text-slate-700 dark:text-slate-200 outline-none">
+                   <select value={format} onChange={(e) => setFormat(e.target.value as 'XY' | 'XYZ')} className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-xl py-2.5 px-4 text-xs font-bold text-slate-700 dark:text-slate-200 outline-none">
                       <option value="XY">XY ONLY</option>
                       <option value="XYZ">XYZ (3D)</option>
                    </select>

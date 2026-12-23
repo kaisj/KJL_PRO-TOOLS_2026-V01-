@@ -110,7 +110,11 @@ export const WorkflowDxfExplorerModal: React.FC<WorkflowDxfExplorerModalProps> =
       const cfg = activeNode.config || {};
       setLayer(String(cfg.layer || cfg.layerPattern || ''));
       setPattern(String(cfg.blockName || cfg.query || cfg.blockPattern || ''));
-      const cfgMax = Number(cfg.maxResults ?? cfg.filters?.maxResults);
+      const filters =
+        cfg.filters && typeof cfg.filters === 'object'
+          ? (cfg.filters as Record<string, unknown>)
+          : {};
+      const cfgMax = Number(cfg.maxResults ?? filters.maxResults);
       setMaxResults(Number.isFinite(cfgMax) && cfgMax > 0 ? cfgMax : 500);
       setNativeColor(String(cfg.nativeColor || ''));
     }

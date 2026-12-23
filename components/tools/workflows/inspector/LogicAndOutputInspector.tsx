@@ -236,7 +236,7 @@ export const LogicAndOutputInspector: React.FC<InspectorSectionProps> = ({
                 <input
                   type="number"
                   step="any"
-                  value={cfg.insertX ?? 0}
+                  value={typeof cfg.insertX === 'number' ? cfg.insertX : 0}
                   onChange={(e) => setCfg('insertX', Number(e.target.value))}
                   className={INSPECTOR_INPUT_CLASS}
                 />
@@ -246,7 +246,7 @@ export const LogicAndOutputInspector: React.FC<InspectorSectionProps> = ({
                 <input
                   type="number"
                   step="any"
-                  value={cfg.insertY ?? 0}
+                  value={typeof cfg.insertY === 'number' ? cfg.insertY : 0}
                   onChange={(e) => setCfg('insertY', Number(e.target.value))}
                   className={INSPECTOR_INPUT_CLASS}
                 />
@@ -256,7 +256,7 @@ export const LogicAndOutputInspector: React.FC<InspectorSectionProps> = ({
                 <input
                   type="number"
                   step="any"
-                  value={cfg.insertZ ?? 0}
+                  value={typeof cfg.insertZ === 'number' ? cfg.insertZ : 0}
                   onChange={(e) => setCfg('insertZ', Number(e.target.value))}
                   className={INSPECTOR_INPUT_CLASS}
                 />
@@ -357,7 +357,7 @@ export const LogicAndOutputInspector: React.FC<InspectorSectionProps> = ({
               value={String(cfg.exportProfile || 'auto')}
               onChange={(e) => {
                 const v = e.target.value;
-                const patch: Record<string, any> = { exportProfile: v };
+                const patch: Record<string, unknown> = { exportProfile: v };
                 if (v === 'coordinates') {
                   patch.columnsPreset = cfg.columnsPreset && cfg.columnsPreset !== 'auto' ? cfg.columnsPreset : 'coordinates';
                   patch.dataSource = cfg.dataSource && cfg.dataSource !== 'auto' ? cfg.dataSource : 'auto';

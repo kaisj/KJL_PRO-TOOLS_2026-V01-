@@ -21,7 +21,7 @@ async function postJson<T>(endpoint: string, payload: Record<string, unknown>, t
       signal: controller.signal,
     });
     const text = await res.text();
-    let parsed: any = null;
+    let parsed: unknown = null;
     try {
       parsed = text ? JSON.parse(text) : {};
     } catch {
@@ -33,7 +33,11 @@ async function postJson<T>(endpoint: string, payload: Record<string, unknown>, t
           `Endpoint /api/${endpoint} introuvable (redémarrez « npm run dev » pour charger le backend Python mis à jour).`
         );
       }
-      throw new Error(parsed?.error || parsed?.message || `HTTP ${res.status}`);
+      const errRecord =
+        parsed && typeof parsed === 'object' ? (parsed as { error?: unknown; message?: unknown }) : {};
+      throw new Error(
+        String(errRecord.error || errRecord.message || '') || `HTTP ${res.status}`
+      );
     }
     return (parsed ?? {}) as T;
   } finally {
@@ -49,7 +53,7 @@ export async function fetchInstalledAutoCADVersions(): Promise<{
 }> {
   const maybeFn = (CADService as unknown as Record<string, unknown>)?.getInstalledAutoCADVersions;
   if (typeof maybeFn === 'function') {
-    return (maybeFn as () => Promise<any>).call(CADService);
+    return (maybeFn as () => ReturnType<typeof fetchInstalledAutoCADVersions>).call(CADService);
   }
   return postJson('autocad_versions', {});
 }
@@ -65,7 +69,7 @@ export async function launchInstalledAutoCAD(versionId: string): Promise<{
 }> {
   const maybeFn = (CADService as unknown as Record<string, unknown>)?.launchAutoCAD;
   if (typeof maybeFn === 'function') {
-    return (maybeFn as (id: string) => Promise<any>).call(CADService, versionId);
+    return (maybeFn as (id: string) => ReturnType<typeof launchInstalledAutoCAD>).call(CADService, versionId);
   }
   return postJson('launch_autocad', { versionId });
 }

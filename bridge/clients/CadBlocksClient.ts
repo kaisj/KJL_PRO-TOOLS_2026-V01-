@@ -1,20 +1,32 @@
 import { HttpTransportClient } from '../HttpTransportClient';
-import type { ExternalDrawingBlockInfo } from '../types';
+import type {
+  BlockDefinitionInfo,
+  BlockDetailsInfo,
+  BlockHighlightResult,
+  BlockInsertionPoint,
+  ExternalDrawingBlockInfo,
+} from '../types';
 
 export class CadBlocksClient {
   private readonly blockDefinitionScanPromises = new Map<
     string,
-    Promise<Record<string, unknown>[]>
+    Promise<BlockDefinitionInfo[]>
   >();
-  private readonly blockInsertionPointsPromises = new Map<string, Promise<any>>();
-  private readonly blockDetailsPromises = new Map<string, Promise<any>>();
+  private readonly blockInsertionPointsPromises = new Map<
+    string,
+    Promise<Record<string, BlockInsertionPoint>>
+  >();
+  private readonly blockDetailsPromises = new Map<string, Promise<BlockDetailsInfo>>();
 
   constructor(private readonly transport: HttpTransportClient) {}
 
   private async waitForBlockDefinitionScan(
     includeXrefs = false
-  ): Promise<Record<string, unknown>[]> {
-    const started = await this.transport.requestAPI(
+  ): Promise<BlockDefinitionInfo[]> {
+    const started = await this.transport.requestAPI<BlockDefinitionInfo[] | {
+      running?: boolean;
+      error?: string;
+    }>(
       'scan_block_definitions',
       { includeXrefs },
       30000
@@ -25,10 +37,17 @@ export class CadBlocksClient {
     }
 
     while (true) {
-      const status = await this.transport.requestAPI('scan_definitions_status', {}, 5000);
+      const status = await this.transport.requestAPI<{
+        running?: boolean;
+        last_error?: string;
+      }>('scan_definitions_status', {}, 5000);
       if (status?.last_error) throw new Error(status.last_error);
       if (!status?.running) {
-        const result = await this.transport.requestAPI('scan_definitions_result', {}, 60000);
+        const result = await this.transport.requestAPI<{ blocks?: BlockDefinitionInfo[] }>(
+          'scan_definitions_result',
+          {},
+          60000
+        );
         if (Array.isArray(result?.blocks)) return result.blocks;
         throw new Error('Le scan est terminé, mais son résultat est indisponible.');
       }
@@ -44,15 +63,15 @@ export class CadBlocksClient {
     );
   }
 
-  public async getScanStatus() {
+  public async getScanStatus(): Promise<{ processed?: number; total?: number }> {
     return this.transport.requestAPI('scan_status', {}, 5000);
   }
 
-  public async exportToExcel(data: Record<string, unknown>, filepath?: string) {
+  public async exportToExcel(data: object, filepath?: string) {
     return this.transport.requestAPI('export_to_excel', { data, filepath });
   }
 
-  public async exportCounterXlsx(rows: Record<string, unknown>[], activeFile?: string) {
+  public async exportCounterXlsx(rows: ReadonlyArray<object>, activeFile?: string) {
     return this.transport.requestFileAPI('export_counter_xlsx', { rows, activeFile }, 120000);
   }
 
@@ -81,7 +100,7 @@ export class CadBlocksClient {
   }
 
   public async createCADTable(
-    data: Record<string, unknown> | Array<Record<string, unknown>>,
+    data: object,
     settings: {
       title?: string;
       headerName?: string;
@@ -123,8 +142,8 @@ export class CadBlocksClient {
   }
 
   public async exportCounterExcel(
-    data: Record<string, unknown>,
-    settings: Record<string, unknown>
+    data: object,
+    settings: object
   ) {
     return this.transport.requestAPI('export_counter_excel', { data, settings });
   }
@@ -156,7 +175,10 @@ export class CadBlocksClient {
     const key = `${includeXrefs ? 'xref' : 'host'}:${allInstances ? 'instances' : 'definitions'}`;
     let pending = this.blockInsertionPointsPromises.get(key);
     if (!pending) {
-      pending = this.transport.requestAPI('get_block_insertion_points', { includeXrefs, allInstances });
+      pending = this.transport.requestAPI<Record<string, BlockInsertionPoint>>(
+        'get_block_insertion_points',
+        { includeXrefs, allInstances }
+      );
       this.blockInsertionPointsPromises.set(key, pending);
     }
     try {
@@ -355,11 +377,17 @@ export class CadBlocksClient {
       transparency?: number;
       fillHatch?: boolean;
     } = {}
-  ) {
-    return this.transport.requestAPI('highlight_blocks', { names, ...options }, 300000);
+  ): Promise<BlockHighlightResult> {
+    return this.transport.requestAPI<BlockHighlightResult>('highlight_blocks', { names, ...options }, 300000);
   }
 
-  public async clearBlockHighlights(expectedDocument?: string) {
+  public async clearBlockHighlights(expectedDocument?: string): Promise<{
+    success: boolean;
+    removed: number;
+    unmanaged: number;
+    errors?: string[];
+    error?: string;
+  }> {
     return this.transport.requestAPI('clear_block_highlights', { expectedDocument }, 30000);
   }
 
@@ -445,7 +473,7 @@ export class CadBlocksClient {
   }
 
   public async exportBlocksXlsx(
-    rows: Record<string, unknown>[],
+    rows: ReadonlyArray<object>,
     savePath: string,
     activeFile?: string
   ) {

@@ -1,3 +1,4 @@
+import { getErrorMessage } from '../../utils/errors';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
@@ -217,8 +218,8 @@ const BlockReplacePanel: React.FC<BlockReplacePanelProps> = ({
       } else {
         setExternalError('Aucun bloc utilisateur trouvé dans ce dessin.');
       }
-    } catch (err: any) {
-      const msg = err?.message || String(err);
+    } catch (err) {
+      const msg = getErrorMessage(err);
       setExternalError(msg);
       addToast(`Lecture du dessin source impossible : ${msg}`, 'error');
     } finally {
@@ -232,8 +233,8 @@ const BlockReplacePanel: React.FC<BlockReplacePanelProps> = ({
     try {
       const listing = await CADService.browseFileSystem(initialPath, true);
       setFsListing(listing);
-    } catch (err: any) {
-      addToast(`Explorateur de fichiers impossible : ${err?.message || String(err)}`, 'error');
+    } catch (err) {
+      addToast(`Explorateur de fichiers impossible : ${getErrorMessage(err)}`, 'error');
       setFsBrowserTarget(null);
     } finally {
       setFsLoading(false);
@@ -245,8 +246,8 @@ const BlockReplacePanel: React.FC<BlockReplacePanelProps> = ({
     try {
       const listing = await CADService.browseFileSystem(path, true);
       setFsListing(listing);
-    } catch (err: any) {
-      addToast(`Dossier inaccessible : ${err?.message || String(err)}`, 'error');
+    } catch (err) {
+      addToast(`Dossier inaccessible : ${getErrorMessage(err)}`, 'error');
     } finally {
       setFsLoading(false);
     }
@@ -349,8 +350,8 @@ const BlockReplacePanel: React.FC<BlockReplacePanelProps> = ({
         sourceCounts: res.sourceCounts || {},
       });
       addToast(`${res.matchedCount ?? 0} occurrence(s) à remplacer trouvée(s).`, 'info');
-    } catch (err: any) {
-      addToast(`Vérification impossible : ${err?.message || String(err)}`, 'error');
+    } catch (err) {
+      addToast(`Vérification impossible : ${getErrorMessage(err)}`, 'error');
     } finally {
       setRunning(false);
     }
@@ -383,8 +384,8 @@ const BlockReplacePanel: React.FC<BlockReplacePanelProps> = ({
         locked > 0 || (res.failedCount ?? 0) > 0 ? 'info' : 'success'
       );
       await onReplaced(targetName);
-    } catch (err: any) {
-      addToast(`Remplacement impossible : ${err?.message || String(err)}`, 'error');
+    } catch (err) {
+      addToast(`Remplacement impossible : ${getErrorMessage(err)}`, 'error');
     } finally {
       setRunning(false);
     }

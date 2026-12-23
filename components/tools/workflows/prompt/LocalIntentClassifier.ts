@@ -224,7 +224,7 @@ export class LocalIntentClassifier {
 
     if (!bestMatch) return null;
     const m = bestMatch.rule;
-    let extra: Record<string, any> = {};
+    let extra: Record<string, unknown> = {};
     if (m.configJson && m.configJson.trim()) {
       try {
         const parsed = JSON.parse(m.configJson);
@@ -281,7 +281,7 @@ export class LocalIntentClassifier {
       kind: PromptIntentKind,
       score: number,
       label: string,
-      params: Record<string, any> = {},
+      params: Record<string, unknown> = {},
       warning?: string,
       fuzzy = false
     ) => {
@@ -314,7 +314,7 @@ export class LocalIntentClassifier {
     ]);
 
     if (isSelectPhrase) {
-      const selFilters: Record<string, any> = {};
+      const selFilters: Record<string, unknown> = {};
       if (entityTypeParam && entityTypeParam !== 'ALL') selFilters.entityTypes = [entityTypeParam];
       if (sourceLayerTarget || layerTarget) selFilters.layers = [sourceLayerTarget || layerTarget];
       if (colorParam) selFilters.colors = [colorParam];
@@ -1049,7 +1049,7 @@ export class LocalIntentClassifier {
       kind: PromptIntentKind,
       score: number,
       label: string,
-      params?: Record<string, any>,
+      params?: Record<string, unknown>,
       warning?: string
     ) => void,
     layerTarget?: string,

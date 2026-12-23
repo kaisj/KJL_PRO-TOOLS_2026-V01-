@@ -1,24 +1,26 @@
+import type { BlockDetailsInfo, BlockHighlightResult, BlockInsertionPoint } from '../../../../bridge/types';
+
 export interface ICadGateway {
   queryBatchObjects(payload: {
     layer?: string;
     entityType?: string;
     blockName?: string;
     maxResults?: number;
-  }): Promise<any>;
+  }): Promise<Record<string, unknown>>;
 
-  selectBatchObjects(): Promise<any>;
+  selectBatchObjects(): Promise<Record<string, unknown>>;
 
-  scanBlocks(options?: { includeXrefs?: boolean }): Promise<any>;
+  scanBlocks(options?: { includeXrefs?: boolean }): Promise<Record<string, unknown>>;
 
-  runBlockCountSelection(): Promise<any>;
+  runBlockCountSelection(): Promise<Record<string, unknown>>;
 
-  fetchLayers(): Promise<any>;
+  fetchLayers(): Promise<Record<string, unknown>>;
 
-  getLinetypes(): Promise<any>;
+  getLinetypes(): Promise<Record<string, unknown>>;
 
-  getLayerTakeoff(unitScale?: number): Promise<any>;
+  getLayerTakeoff(unitScale?: number): Promise<Record<string, unknown>>;
 
-  applyLayers(layers: unknown[]): Promise<any>;
+  applyLayers(layers: unknown[]): Promise<Record<string, unknown>>;
 
   batchProcessObjects(payload: {
     handles: string[];
@@ -28,7 +30,7 @@ export interface ICadGateway {
     linetype?: string;
     lineweight?: string;
     linetypeScale?: number;
-  }): Promise<any>;
+  }): Promise<Record<string, unknown>>;
 
   colorizeSelectedBlocks(color: {
     mode: 'aci' | 'rgb';
@@ -38,7 +40,7 @@ export interface ICadGateway {
     blue?: number;
     names?: string[];
     expectedDocument?: string;
-  }): Promise<any>;
+  }): Promise<Record<string, unknown>>;
 
   highlightBlocks(
     names: string[],
@@ -48,9 +50,15 @@ export interface ICadGateway {
       transparency?: number;
       fillHatch?: boolean;
     }
-  ): Promise<any>;
+  ): Promise<BlockHighlightResult>;
 
-  clearBlockHighlights(expectedDocument?: string): Promise<any>;
+  clearBlockHighlights(expectedDocument?: string): Promise<{
+    success: boolean;
+    removed: number;
+    unmanaged: number;
+    errors?: string[];
+    error?: string;
+  }>;
 
   runDrawingCleanup(options: {
     audit?: boolean;
@@ -61,11 +69,11 @@ export interface ICadGateway {
     ignoreLayer?: boolean;
     ignoreColor?: boolean;
     tolerance?: number;
-  }): Promise<any>;
+  }): Promise<Record<string, unknown>>;
 
-  previewPurgeBlocks(): Promise<any>;
+  previewPurgeBlocks(): Promise<Record<string, unknown>>;
 
-  purgeUnusedBlocks(names?: string[]): Promise<any>;
+  purgeUnusedBlocks(names?: string[]): Promise<Record<string, unknown>>;
 
   transformHandles(payload: {
     handles: string[];
@@ -90,7 +98,7 @@ export interface ICadGateway {
     copyCount?: number;
     angleDeg?: number;
     scaleFactor?: number;
-  }): Promise<any>;
+  }): Promise<Record<string, unknown>>;
 
   replaceBlocks(payload: {
     expectedDocument?: string;
@@ -109,7 +117,7 @@ export interface ICadGateway {
     preserveAttributes?: boolean;
     purgeOldBlocks?: boolean;
     dryRun?: boolean;
-  }): Promise<any>;
+  }): Promise<Record<string, unknown>>;
 
   executeCadCommand(payload: {
     command?: string;
@@ -122,7 +130,7 @@ export interface ICadGateway {
     outputCaptureMode?: 'created' | 'modified' | 'merged' | 'upstream';
     maxCaptured?: number;
     timeoutMs?: number;
-  }): Promise<any>;
+  }): Promise<Record<string, unknown>>;
 
   distributeBlocksOnPolyline(payload: {
     polylineHandle?: string;
@@ -148,9 +156,9 @@ export interface ICadGateway {
     startNumber?: number;
     padding?: number;
     numberPrefix?: string;
-  }): Promise<any>;
+  }): Promise<Record<string, unknown>>;
 
-  syncTakeoffMLeaders(layerName?: string, unitScale?: number): Promise<any>;
+  syncTakeoffMLeaders(layerName?: string, unitScale?: number): Promise<Record<string, unknown>>;
 
   batchEditAttributes(payload: {
     handles: string[];
@@ -163,10 +171,10 @@ export interface ICadGateway {
     step?: number;
     padDigits?: number;
     sortMode?: 'none' | 'left_right' | 'top_bottom';
-  }): Promise<any>;
+  }): Promise<Record<string, unknown>>;
 
   createCADTable(
-    data: Record<string, unknown> | Array<Record<string, unknown>>,
+    data: object,
     settings: {
       title?: string;
       headerName?: string;
@@ -210,11 +218,18 @@ export interface ICadGateway {
     xrefName?: string | null;
     xrefHandleChain?: string[] | null;
     layoutName?: string;
-  }): Promise<any>;
+  }): Promise<Record<string, unknown>>;
 
-  getBlockInsertionPoints(options?: { includeXrefs?: boolean; allInstances?: boolean }): Promise<any>;
+  getBlockInsertionPoints(options?: {
+    includeXrefs?: boolean;
+    allInstances?: boolean;
+  }): Promise<Record<string, BlockInsertionPoint>>;
 
-  getBlockDetails?(name: string, maxInstances?: number, expectedDocument?: string): Promise<any>;
+  getBlockDetails?(
+    name: string,
+    maxInstances?: number,
+    expectedDocument?: string
+  ): Promise<BlockDetailsInfo>;
 
   deleteHandles(handles: string[]): Promise<{
     success: boolean;

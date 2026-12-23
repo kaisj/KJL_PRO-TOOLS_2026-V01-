@@ -43,7 +43,7 @@ export type PromptRuleScope = 'segment' | 'workflow';
 export interface DistilledWorkflowStep {
   nodeType: WorkflowNodeType;
   label?: string;
-  config?: Record<string, any>;
+  config?: Record<string, unknown>;
   sourcePort?: 'out' | 'true' | 'false';
   connectFromStepIndex?: number;
 }

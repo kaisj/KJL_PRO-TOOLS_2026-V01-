@@ -61,14 +61,14 @@ export function resolveTemplateString(
 }
 
 export function resolveConfigVariables(
-  config: Record<string, any>,
+  config: Record<string, unknown>,
   variables: WorkflowVariable[]
-): { config: Record<string, any>; used: string[]; missing: string[] } {
+): { config: Record<string, unknown>; used: string[]; missing: string[] } {
   if (!variables.length || !config) {
     return { config, used: [], missing: [] };
   }
   const byName = new Map(variables.map((v) => [v.name.toLowerCase(), v]));
-  const next: Record<string, any> = { ...config };
+  const next: Record<string, unknown> = { ...config };
   const used = new Set<string>();
   const missing = new Set<string>();
   let mutated = false;

@@ -336,7 +336,7 @@ export function useWorkflowEditor({
   const addPaletteNode = useCallback(
     (
       type: WorkflowNodeType,
-      options?: { configPatch?: Record<string, any>; label?: string }
+      options?: { configPatch?: Record<string, unknown>; label?: string }
     ) => {
       const prev = workflowRef.current;
       const offset = (prev.nodes.length % 5) * 40;
@@ -579,7 +579,7 @@ export function useWorkflowEditor({
   );
 
   const updateConfig = useCallback(
-    (nodeId: string, configPatch: Record<string, any>) => {
+    (nodeId: string, configPatch: Record<string, unknown>) => {
       commitChange(
         'Configurer le nœud',
         (curr) => ({

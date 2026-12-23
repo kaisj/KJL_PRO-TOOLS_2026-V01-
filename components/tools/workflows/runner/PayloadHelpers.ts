@@ -25,11 +25,11 @@ export class PayloadUtils {
     const handleSet = new Set<string>();
     const entityMap = new Map<string, WorkflowEntitySnapshot>();
     const blockNameSet = new Set<string>();
-    const blocks: Array<Record<string, any>> = [];
-    const layers: Array<Record<string, any>> = [];
-    const summaryRows: Array<Record<string, any>> = [];
-    let cleanupReport: Record<string, any> | null = null;
-    let mergedMeta: Record<string, any> = {};
+    const blocks: Array<Record<string, unknown>> = [];
+    const layers: Array<Record<string, unknown>> = [];
+    const summaryRows: Array<Record<string, unknown>> = [];
+    let cleanupReport: Record<string, unknown> | null = null;
+    let mergedMeta: Record<string, unknown> = {};
 
     for (const item of list) {
       for (const h of item.handles) {
@@ -78,9 +78,19 @@ export class PayloadUtils {
     };
   }
 
-  public static processedCountSafe(res: any): number {
-    const n = Number(res?.count ?? res?.processed ?? 0);
+  public static processedCountSafe(res: unknown): number {
+    const record =
+      res && typeof res === 'object' ? (res as Record<string, unknown>) : {};
+    const n = Number(record.count ?? record.processed ?? 0);
     return Number.isFinite(n) ? n : 0;
+  }
+
+  public static resolveError(res: unknown, fallback: string): string {
+    if (res && typeof res === 'object') {
+      const err = (res as { error?: unknown }).error;
+      if (typeof err === 'string' && err.trim()) return err;
+    }
+    return fallback;
   }
 
   public static parseListInput(raw: unknown): string[] {
@@ -125,7 +135,7 @@ export class PayloadUtils {
 
   public static evaluateCondition(
     input: WorkflowPayload,
-    config: Record<string, any>
+    config: Record<string, unknown>
   ): { passed: boolean; actual: number; summary: string } {
     const metric = String(config.targetMetric || 'auto');
     let actual = input.count;
@@ -165,7 +175,7 @@ export class PayloadUtils {
 
   public static filterPayload(
     input: WorkflowPayload,
-    config: Record<string, any>
+    config: Record<string, unknown>
   ): WorkflowPayload {
     const layerPattern = String(config.layerPattern || '').trim();
     const blockPattern = String(config.blockPattern || '').trim();
@@ -320,24 +330,28 @@ export class PayloadUtils {
     return Number.isFinite(n) ? n : undefined;
   }
 
-  public static extractPointCoords(raw: any): { x?: number; y?: number; z?: number } {
+  public static extractPointCoords(raw: unknown): { x?: number; y?: number; z?: number } {
     if (!raw || typeof raw !== 'object') return {};
+    const record = raw as Record<string, unknown>;
     const pt =
-      raw.position ??
-      raw.insertionPoint ??
-      raw.basePoint ??
-      raw.coords ??
-      (raw.point && typeof raw.point === 'object' ? raw.point : undefined);
-    const arrPt = Array.isArray(pt) ? pt : undefined;
-    const objPt = pt && !Array.isArray(pt) && typeof pt === 'object' ? pt : undefined;
+      record.position ??
+      record.insertionPoint ??
+      record.basePoint ??
+      record.coords ??
+      (record.point && typeof record.point === 'object' ? record.point : undefined);
+    const arrPt = Array.isArray(pt) ? (pt as unknown[]) : undefined;
+    const objPt =
+      pt && !Array.isArray(pt) && typeof pt === 'object'
+        ? (pt as Record<string, unknown>)
+        : undefined;
     const x = PayloadUtils.parseFiniteCoord(
-      raw.x ?? raw.X ?? raw.posX ?? raw.positionX ?? objPt?.x ?? objPt?.X ?? arrPt?.[0]
+      record.x ?? record.X ?? record.posX ?? record.positionX ?? objPt?.x ?? objPt?.X ?? arrPt?.[0]
     );
     const y = PayloadUtils.parseFiniteCoord(
-      raw.y ?? raw.Y ?? raw.posY ?? raw.positionY ?? objPt?.y ?? objPt?.Y ?? arrPt?.[1]
+      record.y ?? record.Y ?? record.posY ?? record.positionY ?? objPt?.y ?? objPt?.Y ?? arrPt?.[1]
     );
     const z = PayloadUtils.parseFiniteCoord(
-      raw.z ?? raw.Z ?? raw.posZ ?? raw.positionZ ?? objPt?.z ?? objPt?.Z ?? arrPt?.[2]
+      record.z ?? record.Z ?? record.posZ ?? record.positionZ ?? objPt?.z ?? objPt?.Z ?? arrPt?.[2]
     );
     return { x, y, z };
   }
@@ -345,28 +359,30 @@ export class PayloadUtils {
   public static mapApiItemsToSnapshots(rawItems: unknown): WorkflowEntitySnapshot[] {
     if (!Array.isArray(rawItems)) return [];
     return rawItems
-      .map((e: any) => {
+      .map((e) => {
         const coords = PayloadUtils.extractPointCoords(e);
+        const rec: Record<string, unknown> =
+          e && typeof e === 'object' ? (e as Record<string, unknown>) : {};
         return {
-          handle: String(e?.handle || ''),
-          entityType: String(e?.entityType || ''),
-          layer: String(e?.layer || ''),
-          color: e?.color !== undefined ? String(e.color) : 'ByLayer',
-          linetype: e?.linetype ? String(e.linetype) : 'ByLayer',
-          lineweight: e?.lineweight ? String(e.lineweight) : 'ByLayer',
-          linetypeScale: typeof e?.linetypeScale === 'number' ? e.linetypeScale : undefined,
-          blockName: e?.blockName ? String(e.blockName) : null,
+          handle: String(rec.handle || ''),
+          entityType: String(rec.entityType || ''),
+          layer: String(rec.layer || ''),
+          color: rec.color !== undefined ? String(rec.color) : 'ByLayer',
+          linetype: rec.linetype ? String(rec.linetype) : 'ByLayer',
+          lineweight: rec.lineweight ? String(rec.lineweight) : 'ByLayer',
+          linetypeScale: typeof rec.linetypeScale === 'number' ? rec.linetypeScale : undefined,
+          blockName: rec.blockName ? String(rec.blockName) : null,
           ...(coords.x !== undefined ? { x: coords.x } : {}),
           ...(coords.y !== undefined ? { y: coords.y } : {}),
           ...(coords.z !== undefined ? { z: coords.z } : {}),
         };
       })
-      .filter((e: WorkflowEntitySnapshot) => Boolean(e.handle));
+      .filter((e) => Boolean(e.handle));
   }
 
   public static buildLoopGroups(
     input: WorkflowPayload,
-    config: Record<string, any>
+    config: Record<string, unknown>
   ): Array<{ key: string; payload: WorkflowPayload }> {
     const iterateBy = String(config.iterateBy || 'layer') === 'block' ? 'block' : 'layer';
     const filterPattern = String(config.filterPattern || '').trim();
@@ -433,12 +449,12 @@ export class PayloadUtils {
           ? input.blocks
               .map((b) => ({
                 name: String(b.name || b.blockName || '').trim(),
-                raw: b as Record<string, any>,
+                raw: b as Record<string, unknown>,
               }))
               .filter((x) => Boolean(x.name))
           : input.blockNames.map((name) => ({
               name,
-              raw: { name } as Record<string, any>,
+              raw: { name } as Record<string, unknown>,
             }));
 
       for (const item of names) {
@@ -473,7 +489,7 @@ export class PayloadUtils {
 export class SimulationDataFactory {
   public static buildLayers(
     simCtx?: WorkflowSimulationContext
-  ): Array<Record<string, any>> {
+  ): Array<Record<string, unknown>> {
     const realLayers = Array.isArray(simCtx?.layers) ? simCtx!.layers! : [];
     if (realLayers.length > 0) {
       return realLayers.slice(0, 12).map((l, idx) => ({
@@ -497,7 +513,7 @@ export class SimulationDataFactory {
 
   public static buildBlocks(
     simCtx?: WorkflowSimulationContext
-  ): Array<Record<string, any>> {
+  ): Array<Record<string, unknown>> {
     const realBlocks = Array.isArray(simCtx?.blocks) ? simCtx!.blocks! : [];
     if (realBlocks.length > 0) {
       return realBlocks.slice(0, 15).map((b, idx) => ({
@@ -539,7 +555,7 @@ export class SimulationDataFactory {
   }
 
   public static buildEntities(
-    cfg: Record<string, any>,
+    cfg: Record<string, unknown>,
     simCtx?: WorkflowSimulationContext,
     handlePrefix = 'SIM'
   ): WorkflowEntitySnapshot[] {
@@ -603,12 +619,12 @@ export class SimulationDataFactory {
   }
 
   public static buildBlockInstances(
-    blocks: Array<Record<string, any>>,
+    blocks: Array<Record<string, unknown>>,
     simCtx?: WorkflowSimulationContext,
     handlePrefix = 'SIM_BLK'
-  ): Array<Record<string, any>> {
+  ): Array<Record<string, unknown>> {
     const simLayers = SimulationDataFactory.buildLayers(simCtx).map((l) => String(l.name));
-    const result: Array<Record<string, any>> = [];
+    const result: Array<Record<string, unknown>> = [];
     let seq = 0;
     for (let bIdx = 0; bIdx < blocks.length; bIdx++) {
       const b = blocks[bIdx];

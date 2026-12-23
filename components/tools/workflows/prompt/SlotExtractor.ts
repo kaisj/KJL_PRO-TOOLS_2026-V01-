@@ -137,7 +137,7 @@ export interface ExtractedSlots {
   selectSource?: 'all' | 'current_view' | 'current_selection' | 'zone' | 'manual';
   minBlockCount?: number;
   maxResults?: number;
-  transformParams: Record<string, any>;
+  transformParams: Record<string, unknown>;
   exportParams: {
     format: 'xlsx' | 'csv';
     exportProfile: 'auto' | 'coordinates' | 'quantities';
@@ -423,8 +423,8 @@ export class SlotExtractor {
     };
   }
 
-  public extractTransformParams(raw: string, norm: string): Record<string, any> {
-    const params: Record<string, any> = {};
+  public extractTransformParams(raw: string, norm: string): Record<string, unknown> {
+    const params: Record<string, unknown> = {};
     const dxMatch = norm.match(/\bdx\s*[:=]?\s*(-?\d+(?:[.,]\d+)?)/);
     const dyMatch = norm.match(/\bdy\s*[:=]?\s*(-?\d+(?:[.,]\d+)?)/);
     const dzMatch = norm.match(/\bdz\s*[:=]?\s*(-?\d+(?:[.,]\d+)?)/);
@@ -460,7 +460,7 @@ export class SlotExtractor {
     quoted: string[],
     layerTarget?: string,
     blockTarget?: string
-  ): Record<string, any> {
+  ): Record<string, unknown> {
     const stepMatch = norm.match(
       /(?:tous\s+les|chaque|pas\s*(?:de)?|espacement\s*(?:de)?)\s*(\d+(?:[.,]\d+)?)\s*(?:m|cm|mm)?/
     );
@@ -484,7 +484,7 @@ export class SlotExtractor {
     raw: string,
     norm: string,
     quoted: string[]
-  ): Record<string, any> {
+  ): Record<string, unknown> {
     const startMatch = norm.match(/(?:depart|a partir de|debut|start)\s*(\d+)/);
     const stepMatch = norm.match(/\bpas\s*(?:de)?\s*(\d+)/);
     const padMatch = norm.match(/\bsur\s+(\d+)\s*chiffres?\b/);
@@ -545,8 +545,8 @@ export class SlotExtractor {
     raw: string,
     norm: string,
     layerTarget?: string
-  ): Record<string, any> {
-    const params: Record<string, any> = {};
+  ): Record<string, unknown> {
+    const params: Record<string, unknown> = {};
     if (layerTarget) params.layer = layerTarget;
 
     const wantsCoordinates =
@@ -801,7 +801,7 @@ export class SlotExtractor {
     };
   }
 
-  public buildSlotBadges(kind: string, params: Record<string, any>): string[] {
+  public buildSlotBadges(kind: string, params: Record<string, unknown>): string[] {
     const badges: string[] = [];
     if (kind === 'source_search') {
       const targetLabels: Record<string, string> = {
@@ -819,8 +819,10 @@ export class SlotExtractor {
         handle: 'Handles',
         entity: 'Entités',
       };
-      if (params.searchTarget && targetLabels[params.searchTarget]) {
-        badges.push(`Cible: ${targetLabels[params.searchTarget]}`);
+      const searchTarget =
+        typeof params.searchTarget === 'string' ? params.searchTarget : '';
+      if (searchTarget && targetLabels[searchTarget]) {
+        badges.push(`Cible: ${targetLabels[searchTarget]}`);
       }
       if (params.query) badges.push(`« ${String(params.query).trim()} »`);
       if (params.matchMode === 'wildcard') badges.push('Joker');
@@ -848,7 +850,8 @@ export class SlotExtractor {
         zone: 'Zone',
         manual: 'Manuel',
       };
-      if (srcLabels[params.source]) badges.push(srcLabels[params.source]);
+      const sourceKey = typeof params.source === 'string' ? params.source : '';
+      if (srcLabels[sourceKey]) badges.push(srcLabels[sourceKey]);
     }
     if (params.layer) badges.push(`Calque: ${params.layer}`);
     if (params.layerName) badges.push(`Calque: ${params.layerName}`);
@@ -862,7 +865,7 @@ export class SlotExtractor {
     }
     if (params.color) badges.push(`Couleur: ${formatCadColorLabel(String(params.color))}`);
     if (params.includeXrefs) badges.push('+XRefs');
-    if (params.minBlockCount && params.minBlockCount > 1) {
+    if (typeof params.minBlockCount === 'number' && params.minBlockCount > 1) {
       badges.push(`Min: ${params.minBlockCount}`);
     }
     if (kind === 'distribute_polyline') {
@@ -882,10 +885,12 @@ export class SlotExtractor {
       if (typeof params.dy === 'number') vec.push(`dY=${params.dy}`);
       if (typeof params.dz === 'number') vec.push(`dZ=${params.dz}`);
       if (vec.length > 0) badges.push(vec.join(', '));
-      if (params.copyCount > 1) badges.push(`×${params.copyCount}`);
+      if (typeof params.copyCount === 'number' && params.copyCount > 1) {
+        badges.push(`×${params.copyCount}`);
+      }
     }
     if (kind === 'export') {
-      badges.push((params.format || 'xlsx').toUpperCase());
+      badges.push(String(params.format || 'xlsx').toUpperCase());
       if (params.exportProfile === 'coordinates') badges.push('Coordonnées XYZ');
       else if (params.exportProfile === 'quantities') badges.push('Quantitatif');
       if (params.groupBy === 'blockName') badges.push('Par bloc');

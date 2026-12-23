@@ -1,3 +1,95 @@
+export interface BlockDefinitionInfo {
+  name: string;
+  displayName?: string;
+  type: 'Static' | 'Dynamic';
+  count: number;
+  isUsed: boolean;
+  isXRef: boolean;
+  isXrefContent?: boolean;
+  xrefName?: string;
+  path: string;
+}
+
+export interface BlockInsertionPoint {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface BlockAttributeInfo {
+  tag: string;
+  text: string;
+}
+
+export interface DynamicPropertyInfo {
+  name: string;
+  value: string | null;
+  unitsType?: string;
+  description?: string;
+  readOnly?: boolean;
+  show?: boolean;
+  allowedValues?: string[];
+}
+
+export interface BlockInstanceInfo {
+  handle: string;
+  instanceKey?: string;
+  layoutName?: string;
+  x: number;
+  y: number;
+  z: number;
+  layer: string;
+  scaleX: number;
+  scaleY: number;
+  scaleZ: number;
+  rotation: number;
+  dynamicName?: string;
+  isXref?: boolean;
+  xrefName?: string;
+  xrefHandleChain?: string[];
+  bounds?: {
+    minX: number;
+    minY: number;
+    minZ?: number;
+    maxX: number;
+    maxY: number;
+    maxZ?: number;
+  };
+  attributes?: BlockAttributeInfo[];
+  dynamicProperties?: DynamicPropertyInfo[];
+}
+
+export interface BlockDetailsInfo {
+  success: boolean;
+  name: string;
+  displayName?: string;
+  xrefName?: string;
+  type: string;
+  isXRef: boolean;
+  instanceCount: number;
+  truncated: boolean;
+  instances: BlockInstanceInfo[];
+  attributes?: BlockAttributeInfo[];
+  properties?: DynamicPropertyInfo[];
+  error?: string;
+}
+
+export interface BlockHighlightResult {
+  success: boolean;
+  framed: number;
+  matched?: number;
+  skipped: number;
+  hatchCreated?: number;
+  hatchSkipped?: number;
+  unmanagedExisting: number;
+  fallbackFrames: number;
+  truncated?: boolean;
+  layer?: string;
+  colors?: Record<string, number>;
+  errors?: string[];
+  error?: string;
+}
+
 export interface OpenDrawing {
   name: string;
   path: string;
@@ -98,6 +190,41 @@ export interface ExternalDrawingBlockInfo {
   svg: string;
   previewOriginX: number;
   previewOriginY: number;
+}
+
+export interface LibraryAsset {
+  id: string;
+  name: string;
+  path: string;
+  fullPath?: string;
+  relativePath?: string;
+  storageKey?: string;
+  libraryId?: string;
+  libraryName?: string;
+  tags: string[];
+  attributes: Record<string, string>;
+  isFolder?: boolean;
+  extension?: string;
+  category?: string;
+  mainCategory?: string;
+  size?: string;
+  modified?: string;
+  isFavorite?: boolean;
+  relativeDir?: string;
+  hash?: string;
+}
+
+export interface LibraryTrashItem extends LibraryAsset {
+  trash_path: string;
+  deleted_at: string;
+  size: string;
+  extension: string;
+}
+
+export interface LibraryDuplicateGroup {
+  hash: string;
+  name: string;
+  items: LibraryAsset[];
 }
 
 export type HeartbeatCallback = (state: HeartbeatState) => void;

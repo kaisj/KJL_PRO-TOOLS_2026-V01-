@@ -1,3 +1,4 @@
+import { getErrorMessage } from '../../utils/errors';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   Eye, EyeOff, Lock, Unlock, Printer, 
@@ -64,9 +65,9 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
         addToast(`Lecture des calques impossible : ${data.error}`, "error");
       }
     }
-    catch (e: any) {
+    catch (e) {
       console.warn(e);
-      addToast(`Lecture des calques impossible : ${e?.message || String(e)}`, "error");
+      addToast(`Lecture des calques impossible : ${getErrorMessage(e)}`, "error");
     }
     finally { setLoading(false); }
     return false;
@@ -82,8 +83,8 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
       const merged = Array.from(new Set([...real, ...localLinetypesRef.current]));
       setLinetypes(merged);
       workspaceStore.updateSection('linetypes', merged, activeFile);
-    } catch (e: any) {
-      addToast(`Lecture des types de ligne impossible : ${e?.message || String(e)}`, "error");
+    } catch (e) {
+      addToast(`Lecture des types de ligne impossible : ${getErrorMessage(e)}`, "error");
     }
   };
 
@@ -100,9 +101,9 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
       !activeFile || wsState.cadFileName === activeFile
         ? workspaceStore.getSection('layers')
         : undefined;
-    const savedLayers = Array.isArray(wsLayers)
-      ? wsLayers
-      : readCachedJSON<LayerData[]>(cacheKeyLayers);
+    const savedLayers: LayerData[] = (Array.isArray(wsLayers)
+      ? (wsLayers as LayerData[])
+      : readCachedJSON<LayerData[]>(cacheKeyLayers)) || [];
     const nextLayers = Array.isArray(savedLayers) && savedLayers.length > 0 ? [...savedLayers] : [];
     hydratedLayersRef.current = nextLayers;
     setLayers(nextLayers);
@@ -433,9 +434,9 @@ const LayerManager: React.FC<LayerManagerProps> = ({ activeFile = '' }) => {
                       } else {
                         addToast(`${result?.applied?.length || 0} calque(s) appliqué(s) dans AutoCAD.`, "success");
                       }
-                    } catch (err: any) {
+                    } catch (err) {
                       console.warn(err);
-                      addToast(`Application impossible : ${err?.message || String(err)}`, "error");
+                      addToast(`Application impossible : ${getErrorMessage(err)}`, "error");
                     }
                   }}
                >

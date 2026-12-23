@@ -1,3 +1,4 @@
+import { getErrorMessage } from '../../utils/errors';
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { 
   FileText, FileSpreadsheet, FileType, Check, 
@@ -46,7 +47,7 @@ const DocumentVisualizer: React.FC<DocumentVisualizerProps> = ({
   const [aiSummary, setAiSummary] = useState<string>('');
 
   // Excel Spreadsheet state
-  const [excelData, setExcelData] = useState<any[]>([]);
+  const [excelData, setExcelData] = useState<Array<Record<string, unknown>>>([]);
   const [excelColumns, setExcelColumns] = useState<string[]>([]);
   const [excelSheetNames, setExcelSheetNames] = useState<string[]>([]);
   const [activeSheet, setActiveSheet] = useState('');
@@ -74,7 +75,9 @@ const DocumentVisualizer: React.FC<DocumentVisualizerProps> = ({
   const [documentMeta, setDocumentMeta] = useState<{ fileName: string; createdAt: string } | null>(null);
   const [pdfPages, setPdfPages] = useState<{ page: number; text: string }[]>([]);
   const [imageDataUrl, setImageDataUrl] = useState('');
-  const [sheetsData, setSheetsData] = useState<Record<string, { columns: string[]; rows: any[] }>>({});
+  const [sheetsData, setSheetsData] = useState<
+    Record<string, { columns: string[]; rows: Array<Record<string, unknown>> }>
+  >({});
   const [copiedStats, setCopiedStats] = useState(false);
 
   useEffect(() => {
@@ -82,7 +85,15 @@ const DocumentVisualizer: React.FC<DocumentVisualizerProps> = ({
     const loadDocument = async () => {
       setDocumentError(null);
       try {
-        const data = await CADService.readDocument(filePath);
+        const data = (await CADService.readDocument(filePath)) as {
+          fileName?: unknown;
+          createdAt?: unknown;
+          sheets?: Array<{ name?: unknown; columns?: unknown[]; rows?: unknown[] }>;
+          pages?: Array<{ page?: unknown; text?: unknown }>;
+          image?: unknown;
+          text?: unknown;
+          wordCount?: unknown;
+        } | null;
         if (!alive) return;
         setDocumentMeta(data?.fileName ? {
           fileName: String(data.fileName),
@@ -90,12 +101,12 @@ const DocumentVisualizer: React.FC<DocumentVisualizerProps> = ({
         } : null);
 
         if (Array.isArray(data?.sheets)) {
-          const names: string[] = data.sheets.map((sheet: any) => String(sheet.name));
-          const mapped: Record<string, { columns: string[]; rows: any[] }> = {};
+          const names: string[] = data.sheets.map((sheet) => String(sheet.name));
+          const mapped: Record<string, { columns: string[]; rows: Array<Record<string, unknown>> }> = {};
           for (const sheet of data.sheets) {
             mapped[String(sheet.name)] = {
               columns: Array.isArray(sheet.columns) ? sheet.columns.map(String) : [],
-              rows: Array.isArray(sheet.rows) ? sheet.rows : [],
+              rows: Array.isArray(sheet.rows) ? (sheet.rows as Array<Record<string, unknown>>) : [],
             };
           }
           setSheetsData(mapped);
@@ -104,7 +115,7 @@ const DocumentVisualizer: React.FC<DocumentVisualizerProps> = ({
           setExcelData(mapped[names[0]]?.rows || []);
           setExcelColumns(mapped[names[0]]?.columns || []);
         } else if (Array.isArray(data?.pages)) {
-          const pages = data.pages.map((page: any) => ({
+          const pages = data.pages.map((page) => ({
             page: Number(page.page) || 1,
             text: typeof page.text === 'string' ? page.text : '',
           }));
@@ -117,8 +128,8 @@ const DocumentVisualizer: React.FC<DocumentVisualizerProps> = ({
           setDocumentText(typeof data?.text === 'string' ? data.text : '');
           setDocWordCount(typeof data?.wordCount === 'number' ? data.wordCount : 0);
         }
-      } catch (err: any) {
-        if (alive) setDocumentError(err instanceof Error ? err.message : String(err));
+      } catch (err) {
+        if (alive) setDocumentError(getErrorMessage(err));
       }
     };
     loadDocument();
