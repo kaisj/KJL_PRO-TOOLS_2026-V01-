@@ -41,7 +41,10 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import { aciHex } from '../../../utils/blockHighlightColors';
-import type { WorkflowAlignMode } from './hooks/useWorkflowEditor';
+import type {
+  DuplicateNodesResult,
+  WorkflowAlignMode,
+} from './hooks/useWorkflowEditor';
 import {
   WorkflowContextMenu,
   type CanvasContextMenuState,
@@ -103,7 +106,10 @@ interface WorkflowGraphCanvasProps {
   onDeleteEdge: (edgeId: string) => void;
   onDeleteNode: (nodeId: string) => void;
   onDeleteNodes?: (nodeIds: string[]) => void;
-  onDuplicateNodes?: (nodeIds: string[]) => void;
+  onDuplicateNodes?: (
+    nodeIds: string[],
+    options?: { dx?: number; dy?: number; select?: boolean }
+  ) => DuplicateNodesResult | void;
   onToggleDisableNode: (nodeId: string) => void;
   onToggleDisableNodes?: (nodeIds: string[]) => void;
   onAlignNodes?: (nodeIds: string[], mode: WorkflowAlignMode) => void;
@@ -1463,15 +1469,41 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                 setQuickAddMenu(null);
                 onSelectEdge(null);
 
+                const isInMultiSelection =
+                  selectedIdSetRef.current.has(node.id) &&
+                  effectiveSelectedIdsRef.current.length > 1;
+
+                if (e.altKey && onDuplicateNodes) {
+                  e.preventDefault();
+                  const sourceIds = isInMultiSelection
+                    ? effectiveSelectedIdsRef.current
+                    : [node.id];
+                  const duplicated = onDuplicateNodes(sourceIds);
+                  const clones = duplicated?.clones ?? [];
+                  if (clones.length > 0) {
+                    const anchorClone =
+                      clones.find((c) => c.sourceId === node.id) ?? clones[0];
+                    dragNodeRef.current = {
+                      anchorId: anchorClone.id,
+                      pointerStartX: e.clientX,
+                      pointerStartY: e.clientY,
+                      items: clones.map((c) => ({ id: c.id, origX: c.x, origY: c.y })),
+                      mergeKey: `move:${Date.now().toString(36)}:${clones
+                        .map((c) => c.id)
+                        .sort()
+                        .join(',')}`,
+                    };
+                    return;
+                  }
+                }
+
                 const isMultiToggle = e.shiftKey || e.ctrlKey || e.metaKey;
                 if (isMultiToggle && onToggleSelectNode) {
                   onToggleSelectNode(node.id);
                   return;
                 }
 
-                const draggingGroup =
-                  selectedIdSetRef.current.has(node.id) &&
-                  effectiveSelectedIdsRef.current.length > 1;
+                const draggingGroup = isInMultiSelection;
 
                 if (!draggingGroup) {
                   onSelectNode(node.id);

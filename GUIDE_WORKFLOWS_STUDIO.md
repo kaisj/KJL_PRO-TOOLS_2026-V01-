@@ -59,6 +59,11 @@ Le bouton **Macro…** de la barre supérieure capture les commandes exécutées
 ### 8) Template « Métré Blocs avec Aperçu » (NOUVEAU)
 Nouveau modèle prêt à l'emploi **Métré Blocs avec Aperçu (Tableau CAD + Excel)** : compte les blocs (tout le dessin ou sélection AutoCAD ; tous, une liste ou un seul bloc), insère un tableau AutoCAD **Rapport de Comptage de Blocs** avec **colonne Aperçu** (miniature native du bloc), Nom, Quantité et Type, et exporte le métré en Excel. Voir §12.
 
+### 9) Copie rapide de nœuds sur le canevas (NOUVEAU)
+- **Alt + clic sur un nœud puis glisser** : duplique le nœud (ou toute la sélection si plusieurs nœuds sont sélectionnés) et emmène directement la copie sous le curseur.
+- **Ctrl + C** : copie le ou les nœuds sélectionnés (ainsi que les liens entre eux).
+- **Ctrl + V** : colle la copie à côté (+40 px par collage successif). Comme toujours, `Ctrl + Z` annule.
+
 ---
 
 ## 1. Vue d'ensemble de l'interface
