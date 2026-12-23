@@ -246,7 +246,7 @@ export const WorkflowCommandPalette: React.FC<WorkflowCommandPaletteProps> = ({
 
     const savedItems: CommandPaletteItem[] = savedWorkflows.map((sw) => ({
       id: `saved_${sw.id}`,
-      group: 'Mes pipelines',
+      group: 'Mes modèles',
       label: sw.name,
       hint: `${sw.nodes.length} étapes`,
       icon: <FolderOpen size={13} className="text-amber-500" />,

@@ -159,6 +159,12 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
     new Set(WORKFLOW_TEMPLATES.map((t) => t.category || 'Général'))
   );
   const query = menuSearch.trim().toLowerCase();
+  const savedEntry = savedWorkflows.find((sw) => sw.id === workflow.id);
+  const titleStatus = workflow.isTemplate
+    ? 'Modèle prédéfini'
+    : savedEntry
+      ? 'Enregistré'
+      : 'Non enregistré';
 
   return (
     <header className="shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
@@ -200,8 +206,29 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
           <input
             value={workflow.name}
             onChange={(e) => onRenameWorkflow(e.target.value)}
-            className="bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-800 focus:border-emerald-500 focus:bg-slate-50 dark:focus:bg-slate-950 rounded-lg px-2 py-1 text-sm font-semibold text-slate-900 dark:text-white focus:outline-none min-w-[180px] max-w-[280px]"
+            placeholder="Titre du workflow"
+            aria-label="Titre du workflow"
+            title="Titre du workflow — cliquez pour renommer"
+            className="bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-slate-800 focus:border-emerald-500 focus:bg-slate-50 dark:focus:bg-slate-950 rounded-lg px-2 py-1 text-sm font-semibold text-slate-900 dark:text-white focus:outline-none min-w-[200px] max-w-[320px]"
           />
+          <span
+            title={
+              workflow.isTemplate
+                ? 'Workflow chargé depuis les modèles prêts à l’emploi'
+                : savedEntry
+                  ? 'Workflow enregistré dans vos modèles'
+                  : 'Workflow non encore enregistré dans vos modèles'
+            }
+            className={`hidden sm:inline-flex px-1.5 py-0.5 rounded-md border text-[9.5px] font-medium whitespace-nowrap ${
+              workflow.isTemplate
+                ? 'border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300'
+                : savedEntry
+                  ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                  : 'border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300'
+            }`}
+          >
+            {titleStatus}
+          </span>
         </div>
 
         <span className="hidden xl:inline text-xs font-mono tabular-nums text-slate-400 dark:text-slate-500 whitespace-nowrap">
@@ -261,7 +288,7 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
                 <>
                   <div className="px-3 py-1.5 bg-slate-50/70 dark:bg-slate-950/70 border-b border-slate-100 dark:border-slate-800">
                     <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                      Mes pipelines enregistrés ({savedWorkflows.length})
+                      Mes modèles enregistrés ({savedWorkflows.length})
                     </span>
                   </div>
                   <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-52 overflow-y-auto">
@@ -453,7 +480,7 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
           <button
             type="button"
             onClick={onSaveCurrent}
-            title="Enregistrer le pipeline actif"
+            title="Enregistrer ce workflow dans mes modèles"
             className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-emerald-500 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap transition-colors"
           >
             <Save size={13} />
@@ -463,7 +490,7 @@ export const WorkflowToolbar: React.FC<WorkflowToolbarProps> = ({
           <button
             type="button"
             onClick={() => onOpenSaveAs(workflow, true)}
-            title="Sauvegarder sous un nouveau nom pour réutiliser plus tard"
+            title="Enregistrer dans mes modèles sous un nouveau nom"
             className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-sky-500 text-xs font-medium text-slate-700 dark:text-slate-200 flex items-center gap-1.5 whitespace-nowrap transition-colors"
           >
             <CopyPlus size={13} className="text-sky-500" />

@@ -28,6 +28,7 @@ export interface UseHybridPromptOrchestratorOptions {
   getCurrentWorkflow: () => WorkflowDefinition;
   onReplaceWorkflow: (next: WorkflowDefinition) => void;
   onInsertWorkflow: (next: WorkflowDefinition, selectNodeId: string | null) => void;
+  onSaveGeneratedWorkflow?: (workflow: WorkflowDefinition) => void;
   onEnableDryRun: () => void;
   addToast: (msg: string, type?: 'success' | 'error' | 'warning' | 'info') => void;
 }
@@ -39,6 +40,7 @@ export function useHybridPromptOrchestrator({
   getCurrentWorkflow,
   onReplaceWorkflow,
   onInsertWorkflow,
+  onSaveGeneratedWorkflow,
   onEnableDryRun,
   addToast,
 }: UseHybridPromptOrchestratorOptions) {
@@ -251,8 +253,14 @@ export function useHybridPromptOrchestrator({
     ]
   );
 
+  const renamePreviewWorkflow = useCallback((name: string) => {
+    setPromptPreview((prev) =>
+      prev ? { ...prev, workflow: { ...prev.workflow, name } } : prev
+    );
+  }, []);
+
   const applyGeneratedWorkflow = useCallback(
-    async (mode: 'replace' | 'insert') => {
+    async (mode: 'replace' | 'insert', options?: { saveAsTemplate?: boolean }) => {
       const trimmed = promptText.trim();
       if (!trimmed) {
         addToast('Saisissez une commande de workflow.', 'warning');
@@ -279,6 +287,12 @@ export function useHybridPromptOrchestrator({
         if (aiPreview) preview = aiPreview;
       }
 
+      if (!preview.workflow.name.trim()) {
+        preview = {
+          ...preview,
+          workflow: { ...preview.workflow, name: 'Nouveau workflow' },
+        };
+      }
       setPromptPreview(preview);
       activeMatchedRuleIdsRef.current = preview.matchedRuleIds;
 
@@ -300,6 +314,11 @@ export function useHybridPromptOrchestrator({
         onInsertWorkflow(merged, insertedId);
       }
 
+      const saveAsTemplate = mode === 'replace' && Boolean(options?.saveAsTemplate);
+      if (saveAsTemplate) {
+        onSaveGeneratedWorkflow?.(preview.workflow);
+      }
+
       if (autoDistill && preview.sourceMode === 'hybrid_ai' && preview.workflow.nodes.length > 0) {
         distillPreviewOrWorkflow(trimmed, preview.workflow, {
           keywords: preview.aiMetadata?.distillationKeywords || trimmed,
@@ -312,9 +331,11 @@ export function useHybridPromptOrchestrator({
       if (promptModeSimulation) onEnableDryRun();
       addToast(
         mode === 'replace'
-          ? preview.sourceMode === 'hybrid_ai'
-            ? 'Workflow généré via IA et mémorisé pour la suite.'
-            : 'Workflow généré depuis la commande.'
+          ? saveAsTemplate
+            ? `Workflow « ${preview.workflow.name.trim()} » généré et enregistré dans vos modèles.`
+            : preview.sourceMode === 'hybrid_ai'
+              ? 'Workflow généré via IA et mémorisé pour la suite.'
+              : 'Workflow généré depuis la commande.'
           : 'Workflow généré et inséré dans le graphe.',
         'success'
       );
@@ -331,6 +352,7 @@ export function useHybridPromptOrchestrator({
       onReplaceWorkflow,
       getCurrentWorkflow,
       onInsertWorkflow,
+      onSaveGeneratedWorkflow,
       autoDistill,
       distillPreviewOrWorkflow,
       promptModeSimulation,
@@ -585,6 +607,7 @@ export function useHybridPromptOrchestrator({
     loadRuleToCanvas,
     previewPrompt,
     applyGeneratedWorkflow,
+    renamePreviewWorkflow,
     toggleCollapsed,
     toggleAutoAi,
     toggleAutoDistill,

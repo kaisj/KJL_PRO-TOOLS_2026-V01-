@@ -121,7 +121,7 @@ export function useWorkflowLibrary({
 
   const openSaveAsModal = useCallback(
     (sourceDef: WorkflowDefinition = getCurrentWorkflow(), appendCopySuffix = true) => {
-      const baseName = sourceDef.name.trim() || 'Nouveau Pipeline CAD';
+      const baseName = sourceDef.name.trim() || 'Nouveau workflow';
       const nextName = appendCopySuffix && !sourceDef.isTemplate ? `${baseName} (copie)` : baseName;
       setSaveAsModal({
         source: workflowRepository.clone(sourceDef),
@@ -145,6 +145,22 @@ export function useWorkflowLibrary({
     onSyncSavedMeta(saved);
     addToast(`Workflow « ${saved.name} » enregistré.`, 'success');
   }, [getCurrentWorkflow, openSaveAsModal, savedWorkflows, onSyncSavedMeta, addToast]);
+
+  const saveGeneratedAsTemplate = useCallback(
+    (def: WorkflowDefinition): WorkflowDefinition => {
+      const cleanName = def.name.trim() || 'Nouveau workflow';
+      const { list, saved } = workflowRepository.saveAs(savedWorkflows, def, {
+        name: cleanName,
+        category: def.category?.trim() || 'Généré',
+        description: def.description?.trim() || '',
+        isPinned: true,
+      });
+      setSavedWorkflows(list);
+      onSyncSavedMeta(saved);
+      return saved;
+    },
+    [savedWorkflows, onSyncSavedMeta]
+  );
 
   const confirmSaveAs = useCallback(
     (alsoExportJson = false) => {
@@ -243,6 +259,7 @@ export function useWorkflowLibrary({
     refreshBlocksFromCad,
     openSaveAsModal,
     saveCurrentWorkflow,
+    saveGeneratedAsTemplate,
     confirmSaveAs,
     togglePinSavedWorkflow,
     insertSavedIntoCanvas: onMergeSnippet,

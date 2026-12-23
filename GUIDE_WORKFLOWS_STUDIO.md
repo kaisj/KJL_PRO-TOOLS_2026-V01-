@@ -322,7 +322,10 @@ Le mode coordonnées est activé automatiquement dans les cas prévus (ex. comma
 
 ## 9. Sauvegarde, partage et réutilisation
 
-- **Sauvegarder / Sauvegarder sous…** : stocke les workflows dans l'app
+- **Titre du workflow** : le nom s'affiche et se modifie directement dans la barre supérieure, avec un badge d'état **Non enregistré / Enregistré / Modèle prédéfini** pour distinguer chaque workflow d'un coup d'œil. Le titre et son badge sont aussi rappelés en haut à droite du canevas.
+- **Titre automatique** : un workflow généré depuis le texte reçoit un titre lisible déduit des étapes (ex. `Blocs *pt* · Vert · Tableau coordonnées`). Le champ **Titre du workflow** de l'aperçu permet de le renommer avant de générer.
+- **Générer + modèle** : génère le graphe et l'enregistre aussitôt dans **Mes modèles enregistrés** (modèle épinglé en favori).
+- **Sauvegarder / Sauvegarder sous…** : stocke les workflows dans l'app ; `Sauvegarder sous…` crée un nouveau modèle réutilisable (nom, catégorie métier, description, épinglage).
 - **Exporter / Importer** : fichiers `.kjlflow.json` (partage/archivage)
 - **Insérer** un modèle/pipeline existant dans le graphe courant via le menu `Modèles & Pipelines` (`+`)
 - Les workflows générés depuis texte peuvent être renommés puis sauvegardés comme modèles internes d'équipe

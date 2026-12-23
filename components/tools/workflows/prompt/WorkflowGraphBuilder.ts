@@ -69,44 +69,112 @@ export class WorkflowGraphBuilder {
   }
 
   public suggestName(prompt: string, nodes: WorkflowNode[]): string {
-    const s = this.normalizer.normalize(prompt);
-    if (s.includes('coordonne') && (s.includes('excel') || s.includes('csv'))) {
-      return 'Export coordonnées (workflow généré)';
+    const parts: string[] = [];
+    const push = (value: string) => {
+      const clean = value.trim();
+      if (clean && !parts.includes(clean)) parts.push(clean);
+    };
+    const colorLabels: Record<string, string> = {
+      '1': 'Rouge',
+      '2': 'Jaune',
+      '3': 'Vert',
+      '4': 'Cyan',
+      '5': 'Bleu',
+      '6': 'Magenta',
+      '7': 'Blanc',
+    };
+    const targetLabels: Record<string, string> = {
+      block: 'Blocs',
+      layer: 'Calques',
+      text: 'Textes',
+      entity: 'Entités',
+    };
+
+    for (const node of nodes) {
+      const cfg = node.config || {};
+      switch (node.type) {
+        case 'source_search_cad': {
+          const query = String(cfg.query || '').trim();
+          const target = String(cfg.searchTarget || 'block').toLowerCase();
+          if (query) push(`${targetLabels[target] || 'Éléments'} ${query}`);
+          else push('Recherche AutoCAD');
+          break;
+        }
+        case 'source_scan_blocks':
+          push('Scan blocs');
+          break;
+        case 'source_query_entities':
+          push('Entités DWG');
+          break;
+        case 'source_select_cad':
+          if (nodes.length > 1) push('Sélection AutoCAD');
+          break;
+        case 'action_colorize_blocks': {
+          const color = String(cfg.color || '').trim();
+          if (colorLabels[color]) push(colorLabels[color]);
+          else if (color) push(`Couleur ${color}`);
+          break;
+        }
+        case 'action_highlight_blocks':
+          push('Surbrillance');
+          break;
+        case 'action_drawing_cleanup':
+          push('Nettoyage DWG');
+          break;
+        case 'action_purge_blocks':
+          push('Purge blocs');
+          break;
+        case 'action_replace_blocks':
+          push('Remplacement blocs');
+          break;
+        case 'action_distribute_polyline':
+          push('Calepinage');
+          break;
+        case 'action_edit_attributes':
+          push('Attributs');
+          break;
+        case 'action_transform_handles':
+          push('Transformation');
+          break;
+        case 'action_cad_command':
+          push('Chaîne AutoCAD');
+          break;
+        case 'logic_condition':
+          push('Conditionnel');
+          break;
+        case 'output_cad_table': {
+          const mode = String(cfg.contentMode || '').toLowerCase();
+          const title = String(cfg.title || '');
+          if (mode === 'coordinates' || /coordonn/i.test(title)) push('Tableau coordonnées');
+          else push('Tableau AutoCAD');
+          break;
+        }
+        case 'output_export_excel':
+          push(String(cfg.format || '').toLowerCase() === 'csv' ? 'Export CSV' : 'Export Excel');
+          break;
+        case 'output_zoom_entities':
+          push('Zoom AutoCAD');
+          break;
+        case 'output_summary_report':
+          push('Bilan');
+          break;
+        default:
+          break;
+      }
     }
-    if (s.includes('quantitatif') && (s.includes('excel') || s.includes('csv'))) {
-      return 'Quantitatif blocs (workflow généré)';
+
+    const composed = parts.slice(0, 4).join(' · ');
+    if (composed) return composed;
+
+    const fallback = String(prompt || '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/[.,;:!?]+$/g, '');
+    if (fallback) {
+      const short = fallback.length > 56 ? `${fallback.slice(0, 55).trim()}…` : fallback;
+      return short.charAt(0).toUpperCase() + short.slice(1);
     }
-    if (nodes.some((n) => n.type === 'logic_condition')) {
-      return 'Workflow conditionnel (généré)';
-    }
-    if (nodes.some((n) => n.type === 'action_distribute_polyline')) {
-      return 'Calepinage polyligne (généré)';
-    }
-    if (nodes.some((n) => n.type === 'action_edit_attributes')) {
-      return 'Édition attributs (généré)';
-    }
-    if (nodes.some((n) => n.type === 'output_cad_table')) {
-      return 'Tableau AutoCAD (workflow généré)';
-    }
-    if (nodes.some((n) => n.type === 'action_drawing_cleanup')) {
-      return 'Nettoyage & Maintenance DWG (généré)';
-    }
-    if (nodes.some((n) => n.type === 'action_replace_blocks')) {
-      return 'Remplacement blocs (généré)';
-    }
-    if (nodes.some((n) => n.type === 'action_cad_command')) {
-      return 'Chaîne AutoCAD native (généré)';
-    }
-    if (nodes.some((n) => n.type === 'output_export_excel')) {
-      return 'Workflow export généré';
-    }
-    if (nodes.some((n) => n.type === 'action_transform_handles')) {
-      return 'Workflow transformation généré';
-    }
-    if (nodes.some((n) => n.type === 'source_search_cad')) {
-      return 'Recherche AutoCAD (généré)';
-    }
-    return 'Workflow généré depuis commande';
+    return 'Nouveau workflow';
   }
 
   public buildNodeForIntent(intent: IntentMatch): { node: WorkflowNode; warning?: string } {

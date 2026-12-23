@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { PauseCircle, WifiOff, X } from 'lucide-react';
+import { GitBranch, PauseCircle, WifiOff, X } from 'lucide-react';
 import { useToast } from '../../ToastContext';
 import WorkflowGraphCanvas from './WorkflowGraphCanvas';
 import { WorkflowHotspotsOverlay, WorkflowSpotlightTour } from './WorkflowHelpSystem';
@@ -207,6 +207,7 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
       },
       [editor.commitChange, editor.setSelectedNodeId, editor.setSelectedEdgeId]
     ),
+    onSaveGeneratedWorkflow: library.saveGeneratedAsTemplate,
     onEnableDryRun: useCallback(() => execution.setDryRun(true), [execution.setDryRun]),
     addToast,
   });
@@ -415,6 +416,14 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isFullscreen, isActive, commandPaletteOpen, variablesOpen, dxfExplorerOpen, healthOpen, inspectHelpActive, tourActive, library.saveAsModal, editor.selectedNodeIds.length]);
 
+  const activeWorkflowName = editor.workflow.name.trim() || 'Nouveau workflow';
+  const activeWorkflowSaved = library.savedWorkflows.some((sw) => sw.id === editor.workflow.id);
+  const activeWorkflowStatus = editor.workflow.isTemplate
+    ? 'Modèle prédéfini'
+    : activeWorkflowSaved
+      ? 'Enregistré'
+      : 'Non enregistré';
+
   return (
     <div
       data-wf-fullscreen={isFullscreen ? 'true' : 'false'}
@@ -580,7 +589,10 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
         onToggleAutoAi={promptOrchestrator.toggleAutoAi}
         onToggleAutoDistill={promptOrchestrator.toggleAutoDistill}
         onPreviewPrompt={(forceAi) => void promptOrchestrator.previewPrompt(forceAi)}
-        onApplyPrompt={(mode) => void promptOrchestrator.applyGeneratedWorkflow(mode)}
+        onApplyPrompt={(mode, options) =>
+          void promptOrchestrator.applyGeneratedWorkflow(mode, options)
+        }
+        onRenamePreviewWorkflow={promptOrchestrator.renamePreviewWorkflow}
         onSelectExample={promptOrchestrator.selectExample}
         onToggleShowMapping={() => promptOrchestrator.setShowPromptMapping((v) => !v)}
         onDismissAiError={() => promptOrchestrator.setAiErrorMessage(null)}
@@ -675,6 +687,41 @@ const WorkflowStudio: React.FC<WorkflowStudioProps> = ({
               onOpenCommandPalette={() => setCommandPaletteOpen(true)}
               onAddNode={editor.addPaletteNode}
             />
+
+            <div className="pointer-events-none absolute top-3 right-3 z-30 max-w-[min(360px,calc(100%-1.5rem))]">
+              <div className="bg-white/90 dark:bg-slate-900/90 backdrop-blur border border-slate-200/80 dark:border-slate-700/80 rounded-xl shadow-sm px-3 py-2 flex items-center gap-2.5">
+                <span className="p-1.5 rounded-lg bg-emerald-500/12 text-emerald-500 shrink-0">
+                  <GitBranch size={15} />
+                </span>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[9px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                      Workflow
+                    </span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded-md border text-[9px] font-medium whitespace-nowrap ${
+                        editor.workflow.isTemplate
+                          ? 'border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300'
+                          : activeWorkflowSaved
+                            ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+                            : 'border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300'
+                      }`}
+                    >
+                      {activeWorkflowStatus}
+                    </span>
+                  </div>
+                  <p
+                    className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate"
+                    title={activeWorkflowName}
+                  >
+                    {activeWorkflowName}
+                  </p>
+                  <p className="text-[10px] text-slate-400 dark:text-slate-500">
+                    {editor.workflow.nodes.length} étapes · {editor.workflow.edges.length} liens
+                  </p>
+                </div>
+              </div>
+            </div>
           </div>
 
           <WorkflowLogsDrawer

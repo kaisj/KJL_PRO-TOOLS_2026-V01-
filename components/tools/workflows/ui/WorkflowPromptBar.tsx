@@ -7,6 +7,7 @@ import {
   Copy,
   CornerDownLeft,
   Loader2,
+  Save,
   Sparkles,
   Terminal,
   Wand2,
@@ -106,7 +107,8 @@ interface WorkflowPromptBarProps {
   onToggleAutoAi: (checked: boolean) => void;
   onToggleAutoDistill: (checked: boolean) => void;
   onPreviewPrompt: (forceAi: boolean) => void;
-  onApplyPrompt: (mode: 'replace' | 'insert') => void;
+  onApplyPrompt: (mode: 'replace' | 'insert', options?: { saveAsTemplate?: boolean }) => void;
+  onRenamePreviewWorkflow: (name: string) => void;
   onSelectExample: (example: string) => void;
   onToggleShowMapping: () => void;
   onDismissAiError: () => void;
@@ -154,6 +156,7 @@ export const WorkflowPromptBar: React.FC<WorkflowPromptBarProps> = ({
   onToggleAutoDistill,
   onPreviewPrompt,
   onApplyPrompt,
+  onRenamePreviewWorkflow,
   onSelectExample,
   onToggleShowMapping,
   onDismissAiError,
@@ -555,7 +558,7 @@ export const WorkflowPromptBar: React.FC<WorkflowPromptBarProps> = ({
                     IA
                   </button>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex gap-2 flex-wrap">
                   <button
                     type="button"
                     onClick={() => onApplyPrompt('insert')}
@@ -572,6 +575,15 @@ export const WorkflowPromptBar: React.FC<WorkflowPromptBarProps> = ({
                     className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
                   >
                     <CornerDownLeft size={13} /> Générer
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onApplyPrompt('replace', { saveAsTemplate: true })}
+                    disabled={isAiResolving}
+                    title="Générer le graphe et l’enregistrer dans vos modèles"
+                    className="px-2.5 py-1.5 rounded-lg border border-sky-300 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/40 hover:border-sky-500 text-xs font-medium text-sky-700 dark:text-sky-300 flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <Save size={12} /> Générer + modèle
                   </button>
                 </div>
               </div>
@@ -684,6 +696,23 @@ export const WorkflowPromptBar: React.FC<WorkflowPromptBarProps> = ({
                           Masquer
                         </button>
                       </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <label
+                        htmlFor="wf-prompt-workflow-title"
+                        className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 whitespace-nowrap"
+                      >
+                        Titre du workflow
+                      </label>
+                      <input
+                        id="wf-prompt-workflow-title"
+                        value={promptPreview.workflow.name}
+                        onChange={(e) => onRenamePreviewWorkflow(e.target.value)}
+                        placeholder="Ex : Blocs *pt* · Vert · Tableau coordonnées"
+                        title="Titre déduit de votre demande — modifiable avant de générer et d’enregistrer"
+                        className="flex-1 min-w-0 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-slate-800 dark:text-slate-100 focus:outline-none focus:border-emerald-500"
+                      />
                     </div>
 
                     {promptPreview.aiMetadata?.reasoning && (
