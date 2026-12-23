@@ -66,6 +66,7 @@ import {
 import { NODE_FLOW_CONTRACTS } from './workflowHelpData';
 import {
   NodeExecutionState,
+  NodeRunStatus,
   WorkflowEdge,
   WorkflowNode,
   WorkflowNodeCategory,
@@ -191,47 +192,60 @@ function getNodeIcon(type: WorkflowNodeType, size = 15) {
 }
 
 function categoryAccent(cat: WorkflowNodeCategory): {
-  topBar: string;
   iconBg: string;
   iconText: string;
   label: string;
   minimap: string;
+  rgb: string;
 } {
   switch (cat) {
     case 'source':
       return {
-        topBar: 'bg-emerald-500',
         iconBg: 'bg-emerald-500/10',
         iconText: 'text-emerald-600 dark:text-emerald-400',
         label: 'Source',
         minimap: '#10b981',
+        rgb: '16, 185, 129',
       };
     case 'action':
       return {
-        topBar: 'bg-sky-500',
         iconBg: 'bg-sky-500/10',
         iconText: 'text-sky-600 dark:text-sky-400',
         label: 'Action CAD',
         minimap: '#0ea5e9',
+        rgb: '14, 165, 233',
       };
     case 'logic':
       return {
-        topBar: 'bg-amber-500',
         iconBg: 'bg-amber-500/10',
         iconText: 'text-amber-600 dark:text-amber-400',
         label: 'Logique',
         minimap: '#f59e0b',
+        rgb: '245, 158, 11',
       };
     case 'output':
       return {
-        topBar: 'bg-violet-500',
         iconBg: 'bg-violet-500/10',
         iconText: 'text-violet-600 dark:text-violet-400',
         label: 'Sortie',
         minimap: '#8b5cf6',
+        rgb: '139, 92, 246',
       };
   }
 }
+
+const NODE_STATUS_META: Record<
+  NodeRunStatus,
+  { label: string; tone: 'idle' | 'queued' | 'running' | 'waiting' | 'success' | 'error' | 'skipped' }
+> = {
+  idle: { label: 'Prêt', tone: 'idle' },
+  queued: { label: 'En file', tone: 'queued' },
+  running: { label: 'Exéc.', tone: 'running' },
+  waiting_confirm: { label: 'Attente', tone: 'waiting' },
+  success: { label: 'OK', tone: 'success' },
+  skipped: { label: 'Ignoré', tone: 'skipped' },
+  error: { label: 'Échec', tone: 'error' },
+};
 
 function summarizeNodeConfig(node: WorkflowNode): { text: string; swatch?: string } {
   const c = node.config || {};
@@ -1448,18 +1462,8 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
           const summary = summarizeNodeConfig(node);
           const status = exec?.status || 'idle';
 
-          let borderClass = canvasPalette.nodeBorderIdleClass;
-          if (isSelected) {
-            borderClass =
-              'border-emerald-500 ring-2 ring-emerald-500/25 shadow-lg';
-          } else if (status === 'running' || status === 'waiting_confirm') {
-            borderClass =
-              'border-emerald-500 ring-2 ring-emerald-500/35 shadow-lg';
-          } else if (status === 'error') {
-            borderClass = 'border-red-500 ring-2 ring-red-500/20';
-          } else if (status === 'success') {
-            borderClass = 'border-emerald-500/60';
-          }
+          const statusMeta = NODE_STATUS_META[status];
+          const effectiveState = node.disabled ? 'skipped' : status;
 
           return (
             <div
@@ -1536,21 +1540,25 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                 top: node.y,
                 width: NODE_WIDTH,
                 minHeight: NODE_HEIGHT,
-              }}
-              className={`group absolute rounded-xl border transition-shadow duration-150 shadow-sm ${canvasPalette.nodeSurfaceClass} ${borderClass} ${
-                node.disabled || status === 'skipped' ? 'opacity-55' : ''
-              }`}
+                '--wf-accent-rgb': accent.rgb,
+                '--wf-select-rgb': canvasAccent.rgb,
+              } as React.CSSProperties}
+              data-wf-node="true"
+              data-theme={canvasPalette.isDark ? 'dark' : 'light'}
+              data-state={effectiveState}
+              data-selected={isSelected ? 'true' : 'false'}
+              data-disabled={node.disabled ? 'true' : 'false'}
+              className={`kjl-wf-node group absolute rounded-2xl ${canvasPalette.nodeSurfaceClass}`}
             >
+              <span className="kjl-wf-node__aura" aria-hidden="true" />
+              <span className="kjl-wf-node__beam" aria-hidden="true" />
+
               {/* Breakpoint indicator */}
               {breakpointSet.has(node.id) && (
-                <span
-                  title="Point d’arrêt actif (F9)"
-                  className="absolute -top-1.5 -left-1.5 w-3.5 h-3.5 rounded-full bg-rose-500 border-2 border-white dark:border-slate-900 shadow-sm z-20"
-                />
+                <span title="Point d’arrêt actif (F9)" className="kjl-wf-node__breakpoint">
+                  <span />
+                </span>
               )}
-
-              {/* Crisp 2px top category bar */}
-              <div className={`h-0.5 w-full rounded-t-xl ${accent.topBar}`} />
 
               {/* Input Port (left) */}
               {meta.hasInput && (
@@ -1568,13 +1576,17 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                       curr?.nodeId === node.id && curr?.portId === 'in' ? null : curr
                     )
                   }
-                  style={{ top: 50 }}
-                  className={`absolute -left-2 -translate-y-1/2 w-3.5 h-3.5 rounded-full border-2 transition-transform cursor-help ${
-                    hoveredInputNodeId === node.id
-                      ? 'scale-125 bg-emerald-500 border-white dark:border-slate-900'
-                      : incomingNodeIds.has(node.id)
-                        ? 'bg-emerald-500/20 border-emerald-500'
-                        : 'bg-white dark:bg-slate-900 border-slate-400 dark:border-slate-600'
+                  style={
+                    {
+                      top: 50,
+                      '--wf-port-rgb':
+                        hoveredInputNodeId === node.id || incomingNodeIds.has(node.id)
+                          ? '16, 185, 129'
+                          : '148, 163, 184',
+                    } as React.CSSProperties
+                  }
+                  className={`kjl-wf-port absolute -left-2 -translate-y-1/2 cursor-help ${
+                    hoveredInputNodeId === node.id ? 'kjl-wf-port--hot scale-125' : ''
                   }`}
                 />
               )}
@@ -1587,12 +1599,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                       ? 36
                       : 68
                     : 50;
-                const portColor =
-                  port.id === 'true'
-                    ? 'border-emerald-500 hover:bg-emerald-500'
-                    : port.id === 'false'
-                      ? 'border-amber-500 hover:bg-amber-500'
-                      : 'border-emerald-500 hover:bg-emerald-500';
+                const portRgb = port.id === 'false' ? '245, 158, 11' : '16, 185, 129';
 
                 return (
                   <div
@@ -1602,11 +1609,17 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                   >
                     {node.type === 'logic_condition' && (
                       <span
-                        className={`mr-3 text-[9px] font-bold uppercase pointer-events-none ${
-                          port.id === 'true'
-                            ? 'text-emerald-600 dark:text-emerald-400'
-                            : 'text-amber-600 dark:text-amber-400'
-                        }`}
+                        className="mr-3 text-[9px] font-bold uppercase tracking-wide pointer-events-none"
+                        style={{
+                          color:
+                            port.id === 'true'
+                              ? canvasPalette.isDark
+                                ? '#34d399'
+                                : '#047857'
+                              : canvasPalette.isDark
+                                ? '#fbbf24'
+                                : '#b45309',
+                        }}
                       >
                         {port.label}
                       </span>
@@ -1640,7 +1653,8 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                           y2: p.y,
                         });
                       }}
-                      className={`w-3.5 h-3.5 rounded-full border-2 bg-white dark:bg-slate-900 transition-transform hover:scale-125 cursor-crosshair ${portColor}`}
+                      style={{ '--wf-port-rgb': portRgb } as React.CSSProperties}
+                      className="kjl-wf-port cursor-crosshair hover:scale-125"
                     />
                     <button
                       type="button"
@@ -1656,7 +1670,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                           y: p.y - 16,
                         });
                       }}
-                      className="ml-1 w-5 h-5 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-emerald-600 hover:border-emerald-500 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity shadow-sm cursor-pointer"
+                      className="kjl-wf-add-btn ml-1 opacity-0 group-hover:opacity-100"
                     >
                       <Plus size={11} />
                     </button>
@@ -1664,12 +1678,45 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                 );
               })}
 
+              {/* Floating Quick Actions Dock */}
+              <div
+                className={`kjl-wf-node__actions absolute -top-9 right-2 z-30 flex items-center gap-0.5 p-1 rounded-xl border transition-all duration-200 ${
+                  isSelected
+                    ? 'opacity-100 translate-y-0 pointer-events-auto'
+                    : 'opacity-0 translate-y-1 pointer-events-none group-hover:opacity-100 group-hover:translate-y-0 group-hover:pointer-events-auto'
+                }`}
+              >
+                <button
+                  type="button"
+                  title={node.disabled ? 'Réactiver cette étape' : 'Désactiver cette étape'}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    onToggleDisableNode(node.id);
+                  }}
+                  className="kjl-wf-node__action"
+                >
+                  {node.disabled ? <EyeOff size={12} /> : <Eye size={12} />}
+                </button>
+                <button
+                  type="button"
+                  title="Supprimer ce nœud"
+                  data-danger="true"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    onDeleteNode(node.id);
+                  }}
+                  className="kjl-wf-node__action"
+                >
+                  <Trash2 size={12} />
+                </button>
+              </div>
+
               {/* Node Content */}
-              <div className="p-3 space-y-2">
+              <div className="relative z-10 px-3 pb-3 pt-2.5 space-y-2.5">
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-center gap-2.5 min-w-0">
                     <div
-                      className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${accent.iconBg} ${accent.iconText}`}
+                      className={`kjl-wf-node__icon w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${accent.iconText}`}
                     >
                       {status === 'running' ? (
                         <Loader2 size={15} className="animate-spin" />
@@ -1678,53 +1725,31 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                       )}
                     </div>
                     <div className="min-w-0">
-                      <p className={`text-xs font-semibold truncate ${canvasPalette.nodeTitleClass}`}>
+                      <p className={`text-[12.5px] leading-tight font-semibold truncate ${canvasPalette.nodeTitleClass}`}>
                         {node.label}
                       </p>
-                      <p className={`text-[10px] truncate ${canvasPalette.nodeSubtleClass}`}>
+                      <p className={`mt-0.5 text-[9px] font-semibold uppercase tracking-[0.09em] truncate ${canvasPalette.nodeSubtleClass}`}>
                         {accent.label}
                         {node.disabled ? ' · Désactivé' : ''}
                       </p>
                     </div>
                   </div>
 
-                  {/* Quick Hover Actions */}
-                  <div
-                    className={`flex items-center gap-0.5 transition-opacity ${
-                      isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
-                    }`}
+                  <span
+                    className="kjl-wf-status-pill shrink-0"
+                    data-tone={node.disabled ? 'skipped' : statusMeta.tone}
                   >
-                    <button
-                      type="button"
-                      title={node.disabled ? 'Réactiver cette étape' : 'Désactiver cette étape'}
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        onToggleDisableNode(node.id);
-                      }}
-                      className="p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-                    >
-                      {node.disabled ? <EyeOff size={12} /> : <Eye size={12} />}
-                    </button>
-                    <button
-                      type="button"
-                      title="Supprimer ce nœud"
-                      onPointerDown={(e) => {
-                        e.stopPropagation();
-                        onDeleteNode(node.id);
-                      }}
-                      className="p-1 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40"
-                    >
-                      <Trash2 size={12} />
-                    </button>
-                  </div>
+                    <span className="kjl-wf-status-dot" />
+                    {node.disabled ? 'Désactivé' : statusMeta.label}
+                  </span>
                 </div>
 
                 {/* Config Summary */}
                 <div
-                  className={`flex items-center gap-1.5 text-[11px] rounded-lg px-2 py-1.5 border ${
+                  className={`kjl-wf-node__well flex items-center gap-1.5 text-[11px] rounded-xl px-2.5 py-1.5 border ${
                     canvasPalette.isDark
-                      ? 'text-slate-300 bg-black/25 border-white/10'
-                      : 'text-slate-600 bg-slate-50/90 border-slate-200/70'
+                      ? 'text-slate-300 border-white/10'
+                      : 'text-slate-600 border-slate-200/70'
                   }`}
                 >
                   {summary.swatch && (
@@ -1736,22 +1761,18 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                   <span className="truncate font-mono text-[10.5px]">{summary.text}</span>
                 </div>
 
-                {/* Unboxed Execution Telemetry Row */}
-                <div className={`flex items-center justify-between gap-2 text-[10.5px] font-mono tabular-nums pt-0.5 border-t ${canvasPalette.nodeDividerClass}`}>
+                {/* Execution Telemetry Row */}
+                <div className={`flex items-center justify-between gap-2 text-[10.5px] font-mono tabular-nums pt-1.5 border-t ${canvasPalette.nodeDividerClass}`}>
                   <span
-                    className={`flex items-center gap-1 truncate ${
-                      status === 'success'
-                        ? 'text-emerald-600 dark:text-emerald-400'
-                        : status === 'error'
-                          ? 'text-red-600 dark:text-red-400'
-                          : status === 'running' || status === 'waiting_confirm'
-                            ? 'text-sky-600 dark:text-sky-400'
-                            : 'text-slate-400 dark:text-slate-500'
-                    }`}
+                    className="kjl-wf-node__status-text flex items-center gap-1.5 truncate"
+                    data-tone={node.disabled ? 'skipped' : statusMeta.tone}
                   >
                     {status === 'success' && <CheckCircle2 size={11} className="shrink-0" />}
                     {status === 'error' && <XCircle size={11} className="shrink-0" />}
                     {status === 'waiting_confirm' && <PauseCircle size={11} className="shrink-0" />}
+                    {(status === 'idle' || status === 'queued' || status === 'running' || status === 'skipped') && (
+                      <span className="kjl-wf-node__led" />
+                    )}
                     {status === 'idle' && 'Prêt'}
                     {status === 'queued' && 'En file'}
                     {status === 'running' && 'Exécution…'}
@@ -1764,7 +1785,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                         : 'Terminé')}
                   </span>
 
-                  <span className="text-slate-400 dark:text-slate-500 shrink-0">
+                  <span className="kjl-wf-node__duration shrink-0">
                     {typeof exec?.durationMs === 'number' ? `${exec.durationMs} ms` : '—'}
                   </span>
                 </div>
