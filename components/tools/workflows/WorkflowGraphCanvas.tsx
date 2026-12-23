@@ -76,6 +76,10 @@ import {
 export const NODE_WIDTH = 272;
 export const NODE_HEIGHT = 104;
 
+const MIN_CANVAS_ZOOM = 0.38;
+const MAX_CANVAS_ZOOM = 2.5;
+const MINIMAP_FOCUS_ZOOM = 2;
+
 interface ViewportState {
   x: number;
   y: number;
@@ -798,6 +802,25 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
     }));
   }, []);
 
+  const focusNodeInCanvas = useCallback((nodeId: string) => {
+    const host = containerRef.current;
+    const hostRect = host?.getBoundingClientRect();
+    const node = nodesRef.current.find((n) => n.id === nodeId);
+    if (!host || !hostRect || !node) return;
+    const nodeEl = host.querySelector<HTMLElement>(
+      `[data-wf-node="true"][data-wf-node-id="${CSS.escape(nodeId)}"]`
+    );
+    const width = nodeEl?.offsetWidth || NODE_WIDTH;
+    const height = nodeEl?.offsetHeight || NODE_HEIGHT;
+    const centerX = node.x + width / 2;
+    const centerY = node.y + height / 2;
+    setViewport({
+      zoom: MINIMAP_FOCUS_ZOOM,
+      x: hostRect.width / 2 - centerX * MINIMAP_FOCUS_ZOOM,
+      y: hostRect.height / 2 - centerY * MINIMAP_FOCUS_ZOOM,
+    });
+  }, []);
+
   useEffect(() => {
     const onPointerMove = (ev: PointerEvent) => {
       if (minimapDragRef.current) {
@@ -1010,7 +1033,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
     const mouseX = ev.clientX - rect.left;
     const mouseY = ev.clientY - rect.top;
     setViewport((prev) => {
-      const nextZoom = Math.min(1.65, Math.max(0.38, prev.zoom * factor));
+      const nextZoom = Math.min(MAX_CANVAS_ZOOM, Math.max(MIN_CANVAS_ZOOM, prev.zoom * factor));
       const scale = nextZoom / prev.zoom;
       return {
         zoom: nextZoom,
@@ -1059,7 +1082,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
   const zoomStep = (delta: number) => {
     const rect = containerRef.current?.getBoundingClientRect();
     setViewport((prev) => {
-      const nextZoom = Math.min(1.65, Math.max(0.38, prev.zoom + delta));
+      const nextZoom = Math.min(MAX_CANVAS_ZOOM, Math.max(MIN_CANVAS_ZOOM, prev.zoom + delta));
       if (!rect) return { ...prev, zoom: nextZoom };
       const cx = rect.width / 2;
       const cy = rect.height / 2;
@@ -1199,7 +1222,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
       <div
         className="absolute inset-0 origin-top-left"
         style={{
-          transform: `translate3d(${viewport.x}px, ${viewport.y}px, 0) scale(${viewport.zoom})`,
+          transform: `translate(${viewport.x}px, ${viewport.y}px) scale(${viewport.zoom})`,
         }}
       >
         {/* SVG Wire Layer */}
@@ -1544,6 +1567,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                 '--wf-select-rgb': canvasAccent.rgb,
               } as React.CSSProperties}
               data-wf-node="true"
+              data-wf-node-id={node.id}
               data-theme={canvasPalette.isDark ? 'dark' : 'light'}
               data-state={effectiveState}
               data-selected={isSelected ? 'true' : 'false'}
@@ -2133,11 +2157,25 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
           }}
           title="Mini-carte — cliquer ou glisser pour naviguer"
           style={{ backgroundColor: canvasPalette.bg }}
-          className="hidden md:block absolute bottom-4 right-4 w-48 h-32 backdrop-blur border border-slate-400/30 rounded-xl shadow-md overflow-hidden cursor-pointer opacity-95"
+          className="hidden md:flex flex-col absolute bottom-4 right-4 w-48 h-32 backdrop-blur border border-slate-400/30 rounded-xl shadow-md overflow-hidden cursor-pointer opacity-95"
         >
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            className="shrink-0 h-6 px-2 flex items-center gap-1.5 border-b select-none"
+            style={{
+              borderColor: canvasPalette.isDark ? 'rgba(148, 163, 184, 0.16)' : 'rgba(15, 23, 42, 0.08)',
+              backgroundColor: canvasPalette.isDark ? 'rgba(15, 23, 42, 0.42)' : 'rgba(255, 255, 255, 0.6)',
+              color: canvasPalette.isDark ? 'rgba(226, 232, 240, 0.72)' : 'rgba(30, 41, 59, 0.68)',
+            }}
+          >
+            <MapIcon size={10} className="shrink-0" style={{ color: canvasAccent.hex }} />
+            <span className="text-[9.5px] font-semibold uppercase tracking-[0.08em] truncate">
+              Mini-carte
+            </span>
+          </div>
           <svg
             viewBox={`${minimapBounds.minX} ${minimapBounds.minY} ${minimapBounds.width} ${minimapBounds.height}`}
-            className="w-full h-full"
+            className="flex-1 min-h-0 w-full"
           >
             {edges.map((e) => {
               const s = nodeMap.get(e.source);
@@ -2178,7 +2216,16 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
                   fillOpacity={isSel ? 1 : 0.72}
                   stroke={isSel ? canvasAccent.hex : 'none'}
                   strokeWidth={isSel ? 22 : 0}
-                />
+                  style={{ cursor: 'pointer' }}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    onSelectEdge(null);
+                    onSelectNode(n.id);
+                    focusNodeInCanvas(n.id);
+                  }}
+                >
+                  <title>{n.label} — cliquer pour centrer à 200 %</title>
+                </rect>
               );
             })}
             {/* Live viewport frame */}
@@ -2192,6 +2239,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
               strokeWidth={Math.max(8, minimapBounds.width * 0.01)}
               strokeOpacity={0.85}
               rx={12}
+              pointerEvents="none"
             />
           </svg>
         </div>
