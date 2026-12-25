@@ -31,3 +31,12 @@ def api_run_connection_test():
         return jsonify(_service.run_connection_test())
     except ServiceError as err:
         return api_error(str(err), err.status_code)
+
+
+@cad_bp.route("/api/cad_bridge_diagnostics", methods=["POST"])
+def api_cad_bridge_diagnostics():
+    try:
+        return jsonify(_service.run_bridge_diagnostics())
+    except ServiceError as err:
+        return api_error(str(err), err.status_code)
+

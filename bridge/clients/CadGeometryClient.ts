@@ -430,8 +430,15 @@ export class CadGeometryClient {
     message?: string;
     passed?: number;
     failed?: number;
-    steps?: Array<{ name: string; status: string; message?: string }>;
+    warnings?: number;
+    skipped?: number;
+    steps?: Array<{ name: string; status: string; message?: string; details?: string }>;
   }> {
     return this.transport.requestAPI('run_connection_test', {});
   }
+
+  public async getBridgeDiagnostics(): Promise<import('../types').CadBridgeDiagnosticsResponse> {
+    return this.transport.requestAPI('cad_bridge_diagnostics', {}, 15000);
+  }
 }
+

@@ -22,6 +22,15 @@ import type { ICadGateway } from './components/tools/workflows/ports/ICadGateway
 export type {
   BrowseFsPlace,
   BrowseFsResponse,
+  CadBridgeBundleInfo,
+  CadBridgeBundleScan,
+  CadBridgeCheckStatus,
+  CadBridgeDiagnosticCheck,
+  CadBridgeDiagnosticsResponse,
+  CadBridgePluginStatus,
+  CadBridgePortProbe,
+  CadBridgeRecommendation,
+  CadBridgeScannedDir,
   CADInstanceInfo,
   ExternalDrawingBlockInfo,
   HeartbeatCallback,
@@ -224,6 +233,8 @@ export class CadBridgeService extends HttpTransportClient implements ICadGateway
     this.geometry.clearCADLogs();
   public runConnectionTest: CadGeometryClient['runConnectionTest'] = () =>
     this.geometry.runConnectionTest();
+  public getBridgeDiagnostics: CadGeometryClient['getBridgeDiagnostics'] = () =>
+    this.geometry.getBridgeDiagnostics();
 
   // Blocks & Counting (delegated to CadBlocksClient)
   public scanBlocks: CadBlocksClient['scanBlocks'] = (options) =>

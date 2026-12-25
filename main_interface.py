@@ -109,9 +109,12 @@ def plugin_monitor_thread():
             signature = f"{type(err).__name__}: {err}"
             now_wall = time.monotonic()
             if signature != last_logged_signature or now_wall - last_logged_at >= 30.0:
-                print(f"[WATCHDOG] fetch_plugin_state error: {signature}", file=sys.stderr)
-                import traceback
-                traceback.print_exc(file=sys.stderr)
+                if isinstance(err, CADPluginError):
+                    print(f"[WATCHDOG] En attente du bridge AutoCAD : {err}", file=sys.stderr)
+                else:
+                    print(f"[WATCHDOG] fetch_plugin_state error: {signature}", file=sys.stderr)
+                    import traceback
+                    traceback.print_exc(file=sys.stderr)
                 last_logged_signature = signature
                 last_logged_at = now_wall
             within_grace = (

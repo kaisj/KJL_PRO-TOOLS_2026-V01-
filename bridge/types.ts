@@ -227,4 +227,103 @@ export interface LibraryDuplicateGroup {
   items: LibraryAsset[];
 }
 
+export type CadBridgeCheckStatus = 'pass' | 'warn' | 'fail' | 'info';
+
+export interface CadBridgeDiagnosticCheck {
+  id: string;
+  label: string;
+  status: CadBridgeCheckStatus;
+  detail: string;
+  hint: string;
+}
+
+export interface CadBridgePortProbe {
+  port: number;
+  url: string;
+  reachable: boolean;
+  httpStatus: number | null;
+  latencyMs: number;
+  tokenPresent: boolean;
+  tokenDir: string;
+  authRejected: boolean;
+  error: string | null;
+}
+
+export interface CadBridgePluginStatus {
+  loaded: boolean;
+  cadRunning: boolean;
+  cadState: string;
+  activeDocument: string;
+  documentPath: string;
+  activeLayer: string;
+  activePid: number;
+  activePort: number;
+  autocadVersion: string;
+  exePath: string;
+  isSaving: boolean;
+  activeCommands: string[];
+  selectionCount: number;
+  openDocumentsCount: number;
+  watchdogError: string;
+  lastHealthCheck: string;
+}
+
+export interface CadBridgeBundleInfo {
+  folderName: string;
+  source: string;
+  path: string;
+  status: 'primary' | 'conflict' | 'warning' | 'ok';
+  reason: string;
+  hasPackageXml: boolean;
+  appName: string;
+  appVersion: string;
+  author: string;
+  loadOnStartup: boolean;
+  seriesRanges: string[];
+  modules: string[];
+  dlls: string[];
+  hasDll: boolean;
+  parseError: string | null;
+}
+
+export interface CadBridgeScannedDir {
+  source: string;
+  path: string;
+  exists: boolean;
+  bundleCount: number;
+  error: string | null;
+}
+
+export interface CadBridgeBundleScan {
+  platformSupported: boolean;
+  scannedDirs: CadBridgeScannedDir[];
+  bundles: CadBridgeBundleInfo[];
+  totalCount: number;
+  primaryCount: number;
+  conflictCount: number;
+  warningCount: number;
+  message: string | null;
+}
+
+export interface CadBridgeRecommendation {
+  severity: 'error' | 'warn' | 'info';
+  title: string;
+  action: string;
+}
+
+export interface CadBridgeDiagnosticsResponse {
+  success: boolean;
+  timestamp: string;
+  platform: string;
+  overallStatus: 'healthy' | 'warning' | 'error';
+  checks: CadBridgeDiagnosticCheck[];
+  portProbe: CadBridgePortProbe;
+  activePortProbe: CadBridgePortProbe | null;
+  instances: CADInstanceInfo[];
+  plugin: CadBridgePluginStatus;
+  bundleScan: CadBridgeBundleScan;
+  recommendations: CadBridgeRecommendation[];
+}
+
 export type HeartbeatCallback = (state: HeartbeatState) => void;
+

@@ -14,6 +14,8 @@ const pydepsDir = path.resolve('./.pydeps_linux');
 const pythonEnv = {
   ...process.env,
   PYTHONUNBUFFERED: '1',
+  PYTHONIOENCODING: 'utf-8',
+  PYTHONUTF8: '1',
 };
 
 if (!isWin && fs.existsSync(pydepsDir)) {

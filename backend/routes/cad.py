@@ -50,6 +50,7 @@ from backend.routes.cad_browsing import (
     api_pick_save_path,
 )
 from backend.routes.cad_diagnostics import (
+    api_cad_bridge_diagnostics,
     api_clear_cad_logs,
     api_get_cad_logs,
     api_run_connection_test,

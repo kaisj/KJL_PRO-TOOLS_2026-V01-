@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { 
   Zap, ArrowRight,
-  Target, RefreshCw, Cpu, Layers
+  Target, Cpu, Layers, Stethoscope
 } from 'lucide-react';
 import { ToolType } from '../../types';
 import { NAV_ITEMS } from '../../constants';
 import { CADHeartbeat, HeartbeatState } from '../../bridge';
+import CadBridgeDiagnosticsModal from '../CadBridgeDiagnosticsModal';
 
 interface DashboardProps {
   onNavigate: (tool: ToolType) => void;
@@ -13,6 +14,7 @@ interface DashboardProps {
 
 const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
   const [heartbeat, setHeartbeat] = useState<HeartbeatState>(CADHeartbeat.getState());
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
 
   useEffect(() => CADHeartbeat.subscribe(setHeartbeat), []);
 
@@ -50,17 +52,25 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
         </div>
 
         <div className="grid grid-cols-1 gap-4">
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-[2rem] p-6 shadow-md dark:shadow-xl flex items-center justify-between">
-            <div className="flex flex-col">
+          <button
+            type="button"
+            onClick={() => setShowDiagnostics(true)}
+            className="w-full text-left bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-emerald-400/60 dark:hover:border-emerald-500/50 rounded-[2rem] p-6 shadow-md dark:shadow-xl flex items-center justify-between transition-colors group"
+            title="Ouvrir le diagnostic Bridge CAD"
+          >
+            <div className="flex flex-col min-w-0">
               <span className="text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase mb-1">Engine Status</span>
               <span className={`text-lg font-black flex items-center gap-2 ${engineClass}`}>
                 <Cpu size={18} /> {engineLabel}
               </span>
+              <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 group-hover:text-emerald-600 dark:group-hover:text-emerald-400 mt-1 transition-colors">
+                Diagnostic port 5055 &amp; bundles →
+              </span>
             </div>
-            <div className="w-12 h-12 bg-emerald-50 dark:bg-emerald-500/10 rounded-xl flex items-center justify-center text-emerald-500">
-              <RefreshCw size={24} />
+            <div className="w-12 h-12 shrink-0 bg-emerald-50 dark:bg-emerald-500/10 group-hover:bg-emerald-100 dark:group-hover:bg-emerald-500/20 rounded-xl flex items-center justify-center text-emerald-600 dark:text-emerald-400 transition-colors">
+              <Stethoscope size={22} />
             </div>
-          </div>
+          </button>
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-[2rem] p-6 shadow-md dark:shadow-xl flex items-center justify-between">
             <div className="flex flex-col">
               <span className="text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase mb-1">Default Precision</span>
@@ -118,6 +128,10 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate }) => {
           ))}
         </div>
       </div>
+      <CadBridgeDiagnosticsModal
+        isOpen={showDiagnostics}
+        onClose={() => setShowDiagnostics(false)}
+      />
     </div>
   );
 };

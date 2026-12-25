@@ -22,10 +22,12 @@ import {
   X,
   ArrowLeftRight,
   Layers,
+  Stethoscope,
 } from 'lucide-react';
 import { CADService, CADHeartbeat } from '../bridge.ts';
 import type { OpenDrawing, InstalledAutoCADVersion, CADInstanceInfo } from '../bridge.ts';
 import type { WorkspaceStoreState } from '../utils/workspaceStore';
+import CadBridgeDiagnosticsModal from './CadBridgeDiagnosticsModal';
 import { fetchInstalledAutoCADVersions } from '../utils/autocadLauncher.ts';
 import { matchesAnyWildcard } from '../utils/wildcardMatch.ts';
 
@@ -84,6 +86,7 @@ const Header: React.FC<HeaderProps> = ({
   const [showDropdown, setShowDropdown] = useState(false);
   const [showFileMenu, setShowFileMenu] = useState(false);
   const [showAcadLauncher, setShowAcadLauncher] = useState(false);
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [acadVersions, setAcadVersions] = useState<InstalledAutoCADVersion[]>([]);
   const [liveInstances, setLiveInstances] = useState<CADInstanceInfo[]>([]);
   const [isDetectingAcad, setIsDetectingAcad] = useState(false);
@@ -900,6 +903,15 @@ const Header: React.FC<HeaderProps> = ({
             </p>
           </div>
           <button
+            type="button"
+            onClick={() => setShowDiagnostics(true)}
+            className="p-2 rounded-xl transition-all border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 hover:border-emerald-400/50"
+            title="Diagnostic Bridge CAD (port 5055, plugin .NET, conflits de bundles)"
+            aria-label="Ouvrir le diagnostic Bridge CAD"
+          >
+            <Stethoscope size={14} />
+          </button>
+          <button
             onClick={onReconnect}
             className={`p-2 rounded-xl transition-all border duration-500 ${
               !isConnected
@@ -914,6 +926,10 @@ const Header: React.FC<HeaderProps> = ({
           </button>
         </div>
       </div>
+      <CadBridgeDiagnosticsModal
+        isOpen={showDiagnostics}
+        onClose={() => setShowDiagnostics(false)}
+      />
     </header>
   );
 };
