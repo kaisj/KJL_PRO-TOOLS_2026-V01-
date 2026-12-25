@@ -20,6 +20,7 @@ import DocumentVisualizer from './DocumentVisualizer';
 import BlockThumbnail from '../BlockThumbnail';
 import { useToast } from '../ToastContext';
 import { matchesWildcard, matchesAnyWildcard } from '../../utils/wildcardMatch';
+import { asRecord, normalizeAssets, normalizeBrowseFsResponse, normalizeCollections, responseArray } from '../../utils/libraryResponse';
 
 interface Asset {
   id: string;
@@ -160,7 +161,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
   const loadLibraryFolders = async (syncLocalPath: boolean = false) => {
     try {
       const state = await CADService.getLibraryFolders();
-      setLibraries(state.libraries || []);
+      setLibraries(Array.isArray(state.libraries) ? state.libraries : []);
       setActiveLibrary(state.activeLibrary || null);
       if (state.activeLibrary?.path && (syncLocalPath || !localPath)) {
         setLocalPath(state.activeLibrary.path);
@@ -281,7 +282,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
   const fetchVirtualCollections = async () => {
     try {
       const colls = await CADService.getVirtualCollections();
-      setVirtualCollections(colls || {});
+      setVirtualCollections(normalizeCollections(colls));
     } catch (e) {
       console.warn(e);
     }
@@ -316,7 +317,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
   const handleSelectSavedLibrary = async (lib: LibraryFolderEntry) => {
     try {
       const state = await CADService.activateLibraryFolder(lib.id);
-      setLibraries(state.libraries || []);
+      setLibraries(Array.isArray(state.libraries) ? state.libraries : []);
       setActiveLibrary(state.activeLibrary || lib);
       setLocalPath(state.activeLibrary?.path || lib.path);
       setActiveCollectionName(null);
@@ -400,7 +401,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
     try {
       if (folderModalMode === 'add') {
         const res = await CADService.addLibraryFolder(cleanPath, modalNameInput.trim() || undefined, true);
-        setLibraries(res.libraries || []);
+        setLibraries(Array.isArray(res.libraries) ? res.libraries : []);
         setActiveLibrary(res.activeLibrary || null);
         if (res.activeLibrary?.path) {
           setLocalPath(res.activeLibrary.path);
@@ -417,7 +418,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
           path: cleanPath,
           name: modalNameInput.trim() || undefined,
         });
-        setLibraries(res.libraries || []);
+        setLibraries(Array.isArray(res.libraries) ? res.libraries : []);
         setActiveLibrary(res.activeLibrary || null);
         if (res.activeLibrary?.id === editingLibrary.id && res.activeLibrary.path) {
           setLocalPath(res.activeLibrary.path);
@@ -445,7 +446,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       confirmLabel: 'Retirer de la liste',
       onConfirm: async () => {
         const state = await CADService.removeLibraryFolder(lib.id);
-        setLibraries(state.libraries || []);
+        setLibraries(Array.isArray(state.libraries) ? state.libraries : []);
         setActiveLibrary(state.activeLibrary || null);
         if (state.activeLibrary?.path) {
           setLocalPath(state.activeLibrary.path);
@@ -521,7 +522,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
     if (!trimmed) return;
     try {
       const colls = await CADService.createVirtualCollection(trimmed);
-      setVirtualCollections(colls || {});
+      setVirtualCollections(normalizeCollections(colls));
       setNewCollectionName('');
       setCollectionModalOpen(false);
       addToast(`Collection virtuelle "${trimmed}" créée.`, 'success');
@@ -539,7 +540,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
       danger: true,
       onConfirm: async () => {
         const colls = await CADService.deleteVirtualCollection(name);
-        setVirtualCollections(colls || {});
+        setVirtualCollections(normalizeCollections(colls));
         if (activeCollectionName === name) {
           setActiveCollectionName(null);
         }
@@ -652,7 +653,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
     try {
       const paths = getSelectedFilesPaths();
       const colls = await CADService.addToVirtualCollection(batchCollAssign, paths);
-      setVirtualCollections(colls || {});
+      setVirtualCollections(normalizeCollections(colls));
       addToast(`${paths.length} fichier(s) ajouté(s) à "${batchCollAssign}".`, 'success');
       setBatchCollAssign('');
       setSelectedLocalIds([]);
@@ -1446,7 +1447,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
 
                               {asset.tags && asset.tags.length > 0 && (
                                 <div className="flex flex-wrap gap-1 py-1">
-                                  {asset.tags.map((t, i) => (
+                                  {(asset.tags || []).map((t, i) => (
                                     <span key={i} className="text-[7px] bg-slate-100 dark:bg-slate-850 px-1 py-0.5 rounded font-black text-slate-400 uppercase tracking-tighter">#{t}</span>
                                   ))}
                                 </div>
@@ -1547,7 +1548,7 @@ const LibraryView: React.FC<{ isDarkMode: boolean }> = ({ isDarkMode }) => {
                                 <td className="p-3 max-w-[120px] truncate">
                                   {asset.tags && asset.tags.length > 0 ? (
                                     <div className="flex gap-1 overflow-x-auto scrollbar-none">
-                                      {asset.tags.map((t, idx) => (
+                                      {(asset.tags || []).map((t, idx) => (
                                         <span key={idx} className="bg-slate-100 dark:bg-slate-800 text-slate-400 dark:text-slate-300 font-extrabold text-[7px] uppercase tracking-tighter px-1 rounded">
                                           #{t}
                                         </span>

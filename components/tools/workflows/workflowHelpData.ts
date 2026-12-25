@@ -59,6 +59,26 @@ export const HELP_HOTSPOTS: HelpHotspotItem[] = [
     placement: 'bottom',
   },
   {
+    id: 'dxf-explorer',
+    title: 'Bibliothèque d’entités DXF',
+    zone: 'Barre supérieure',
+    summary:
+      'Explore les familles d’entités DXF, leurs classes AutoCAD et propriétés géométriques usuelles. Inspecte un échantillon du DWG connecté puis applique le type comme source ou filtre au workflow.',
+    gesture: 'DXF → sélectionner un type → Inspecter ou Appliquer',
+    cadTip: 'Les polylignes, textes et blocs partagent des filtres de requête génériques; la classe AutoCAD observée reste affichée dans les résultats.',
+    placement: 'bottom',
+  },
+  {
+    id: 'preflight',
+    title: 'Vérifier avant lancement',
+    zone: 'Barre supérieure',
+    summary:
+      'Contrôle les connexions, ports, cycles et paramètres obligatoires. En mode AutoCAD réel, repère aussi les commandes à risque et demande une confirmation avant leur lancement.',
+    gesture: 'Vérifier → corriger ou confirmer les avertissements',
+    cadTip: 'Une erreur structurelle bloque le lancement. Pour une action destructrice, placez une Validation Manuelle sur tous les chemins amont.',
+    placement: 'bottom',
+  },
+  {
     id: 'run-btn',
     title: 'Exécuter / Simuler le pipeline',
     zone: 'Contrôle d’exécution',
@@ -72,8 +92,8 @@ export const HELP_HOTSPOTS: HelpHotspotItem[] = [
     id: 'palette',
     title: 'Palette des blocs CAD',
     zone: 'Panneau gauche',
-    summary: `Catalogue de ${defaultNodeDescriptorRegistry.listAll().length} étapes réparties en Sources, Actions AutoCAD (dont Commandes & LISP), Logique (dont Boucles) et Sorties (dont Tableau AutoCAD).`,
-    gesture: 'Clic sur un bloc → ajout sur le canevas',
+    summary: `Catalogue de ${defaultNodeDescriptorRegistry.listAll().length} étapes réparties en Sources, Actions AutoCAD (dont Commandes & LISP), Logique (dont Boucles) et Sorties (dont Tableau AutoCAD). Le panneau entier et chaque catégorie peuvent être repliés indépendamment.`,
+    gesture: 'Cliquer sur une catégorie pour la replier · Clic sur un bloc → ajout sur le canevas',
     cadTip: 'Vous pouvez aussi ajouter et relier une étape directement depuis le bouton + d’un port de sortie.',
     placement: 'right',
   },
@@ -86,6 +106,16 @@ export const HELP_HOTSPOTS: HelpHotspotItem[] = [
     gesture: 'Glisser fond = Panoramique · Molette = Zoom · Suppr = Couper lien',
     cadTip: 'Les nœuds Condition disposent de deux sorties articulées (Oui en vert, Non en ambre).',
     placement: 'bottom',
+  },
+  {
+    id: 'canvas-style',
+    title: 'Thèmes et fonds du canevas',
+    zone: 'Contrôles du canevas',
+    summary:
+      'Personnalisez l’espace de travail avec cinq ambiances (Studio clair, Graphite, Aurora, Papier chaud et Menthe), puis choisissez un fond à points, quadrillé ou uni.',
+    gesture: 'Fond → choisir une ambiance et un motif',
+    cadTip: 'Le thème et le motif choisis sont mémorisés localement sur cet appareil.',
+    placement: 'top',
   },
   {
     id: 'canvas-controls',

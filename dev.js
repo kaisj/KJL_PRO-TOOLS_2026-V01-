@@ -7,6 +7,8 @@ console.log('--- STARTING AUTOCAD BACKEND (FLASK) & FRONTEND (VITE) ---');
 
 const isWin = process.platform === 'win32';
 const pythonCmd = isWin ? 'python' : 'python3';
+const backendPort = Number(process.env.KJL_BACKEND_PORT || process.env.KJL_PORT || 5000);
+const frontendPort = Number(process.env.KJL_FRONTEND_PORT || 3000);
 const pydepsDir = path.resolve('./.pydeps_linux');
 
 const pythonEnv = {
@@ -26,23 +28,22 @@ let aiServerProcess = null;
 let viteProcess = null;
 let tailwindProcess = null;
 
-function cleanupPort5000() {
+function cleanupBackendPort() {
   try {
     if (isWin) {
-      // Free port 5000 from stale/foreign bridges (e.g. an old backend_api.py).
-      // Without this, Flask fails to bind and the frontend receives 404s.
+      // Free a stale backend listener on the configured local API port.
       const out = execSync('netstat -ano -p tcp', { encoding: 'utf8' });
       const pids = new Set();
+      const backendPortPattern = new RegExp(`(?:127\\.0\\.0\\.1|0\\.0\\.0\\.0):${backendPort}\\s+.*LISTENING`, 'i');
       for (const line of out.split('\n')) {
-        if (!/127\.0\.0\.1:5000\s+.*LISTENING/i.test(line) &&
-            !/0\.0\.0\.0:5000\s+.*LISTENING/i.test(line)) continue;
+        if (!backendPortPattern.test(line)) continue;
         const pid = line.trim().split(/\s+/).pop();
         if (pid && /^\d+$/.test(pid) && pid !== String(process.pid)) pids.add(pid);
       }
       for (const pid of pids) {
         try { execSync(`taskkill /PID ${pid} /F /T`, { stdio: 'ignore' }); } catch {}
       }
-      if (pids.size) console.log(`[Flask] Libéré le port 5000 (PID: ${[...pids].join(', ')})`);
+      if (pids.size) console.log(`[Flask] Libéré le port ${backendPort} (PID: ${[...pids].join(', ')})`);
     } else {
       execSync('pkill -f "main_interface\\.py" || true', { stdio: 'ignore' });
     }
@@ -87,10 +88,10 @@ function waitForPort(port, host = '127.0.0.1', timeoutMs = 15000) {
 }
 
 function launchFlask() {
-  cleanupPort5000();
+  cleanupBackendPort();
   console.log(`[Flask] Spawning Python CAD bridge: ${pythonCmd} -u main_interface.py`);
   const proc = spawn(pythonCmd, ['-u', 'main_interface.py'], {
-    env: pythonEnv,
+    env: { ...pythonEnv, KJL_PORT: String(backendPort) },
   });
 
   if (proc.stdout) {
@@ -285,7 +286,7 @@ function installDepsAndLaunchFlask() {
             : pydepsDir;
         }
         launchFlask();
-        await waitForPort(5000, '127.0.0.1', 15000);
+        await waitForPort(backendPort, '127.0.0.1', 15000);
         resolve(true);
       } else {
         console.error(`[Flask] Pip install exited with code ${code}.`);
@@ -466,7 +467,7 @@ if (hasPythonDeps()) {
   launchFlask();
   watchPythonBackend();
   await Promise.all([
-    waitForPort(5000, '127.0.0.1', 15000),
+    waitForPort(backendPort, '127.0.0.1', 15000),
     waitForPort(5001, '127.0.0.1', 5000),
   ]);
   await launchTailwind();

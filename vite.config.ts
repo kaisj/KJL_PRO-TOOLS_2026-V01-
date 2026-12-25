@@ -4,11 +4,13 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig(({ mode }) => {
     const env = loadEnv(mode, '.', '');
-    const lanEnabled = process.env.KJL_LAN === '1' || env.KJL_LAN === '1';
+    const frontendPort = Number(process.env.KJL_FRONTEND_PORT || env.KJL_FRONTEND_PORT || 3000);
+    const backendPort = Number(process.env.KJL_BACKEND_PORT || env.KJL_BACKEND_PORT || 5000);
     return {
       server: {
-        port: 3000,
-        host: lanEnabled ? '0.0.0.0' : '127.0.0.1',
+        port: frontendPort,
+        host: '0.0.0.0',
+        allowedHosts: ['.e2b.app', 'localhost', '127.0.0.1'],
         proxy: {
           '/api/workflow/': {
             target: 'http://127.0.0.1:5001',
@@ -30,7 +32,7 @@ export default defineConfig(({ mode }) => {
             }
           },
           '/api': {
-            target: 'http://127.0.0.1:5000',
+            target: `http://127.0.0.1:${backendPort}`,
             changeOrigin: true,
             secure: false,
             configure: (proxy) => {

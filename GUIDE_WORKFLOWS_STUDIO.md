@@ -47,7 +47,31 @@ Le nœud **Commande AutoCAD** a été amélioré :
 ### 4) Export coordonnées amélioré
 L’export Excel/CSV peut produire un tableau orienté **coordonnées** (X/Y/Z) quand le contexte le demande (ex. « export coordonnées »), avec enrichissement best-effort des positions de blocs.
 
-### 5) Correctif UX
+### 5) Vérification avant exécution (inspirée du Studio 2027)
+Le bouton **Vérifier** contrôle le graphe avant son lancement et présente un rapport lisible :
+- liens cassés, ports incompatibles, identifiants manquants/dupliqués et cycles (bloquants)
+- commandes/scripts vides et paramètres indispensables oubliés
+- actions risquées en mode réel, avec avertissement si aucun nœud **Validation Manuelle** ne protège tous les chemins amont
+- confirmation globale avant un lancement réel qui contient des actions à risque ; les nœuds de validation manuelle gardent leur pause individuelle
+- l’exécution réelle est bloquée si AutoCAD est déconnecté ; la Simulation reste disponible
+
+Les erreurs structurelles bloquent l’exécution. Les avertissements peuvent être confirmés explicitement ; cliquer sur le nom d’une étape dans le rapport la sélectionne dans le canevas.
+
+### 6) Thèmes et fonds interactifs du canevas
+Le bouton **Fond** dans les contrôles du canevas ouvre un sélecteur d’apparence :
+- cinq thèmes : **Studio clair**, **Graphite**, **Aurora**, **Papier chaud** et **Menthe**
+- trois motifs de fond : **Points**, **Grille** ou **Uni**
+- préférences mémorisées localement sur l’appareil ; le magnétisme des nœuds reste indépendant du motif choisi
+
+### 7) Bibliothèque d’entités DXF
+Le bouton **DXF** ouvre un explorateur intégré au Workflow Studio :
+- catalogue recherchable des familles de courbes, surfaces/solides, annotations, blocs/attributs et références
+- correspondance entre noms DXF, classes AutoCAD et filtres réellement compris par le bridge
+- propriétés géométriques usuelles documentées et échantillon d’objets (handle, type, calque, couleur, point d’ancrage) inspectable si AutoCAD est connecté
+- configuration directe d’une source : type, pattern de calque, nom de bloc et limite de résultats
+- le type sélectionné met à jour une source existante ou crée un nœud **Lire entités DWG**; les filtres sont également proposés dans l’inspecteur
+
+### 8) Correctif UX
 - Le scroll dans la liste **« Chaîner une étape »** ne zoome plus le canevas quand le pointeur est au-dessus du menu.
 
 ### 6) Exécution en lot multi-DWG (NOUVEAU)
@@ -102,6 +126,7 @@ L'espace de travail est organisé en 6 zones :
 3. **Palette gauche (Blocs de traitement)**
    - Nœuds par familles : **Sources & Lecture**, **Actions AutoCAD**, **Logique & Contrôle**, **Sorties & Livrables**
    - Clic pour ajouter un nœud
+   - En-tête **Blocs de traitement** repliable, ainsi que chaque famille (état mémorisé localement)
    - **Sync DWG** (calques/blocs/types de ligne selon contexte)
 
 4. **Canevas nodal (centre)**

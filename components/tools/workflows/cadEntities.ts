@@ -731,4 +731,3 @@ export function buildEntityLispSnippet(
   }
   return `(setq ss ${ssget})\n(if ss (sssetfirst nil ss))`;
 }
-

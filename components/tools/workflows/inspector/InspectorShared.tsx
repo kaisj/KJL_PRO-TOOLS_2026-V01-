@@ -2,6 +2,7 @@ import type { SelectableBlockItem } from '../../BlockNameSelector';
 import type { SelectableLayerItem } from '../../LayerComboSelector';
 import { CAD_ENTITY_CATALOG } from '../cadEntities';
 import type { WorkflowNode } from '../workflowTypes';
+import { DXF_ENTITY_FILTER_OPTIONS } from '../workflowDxfEntities';
 
 export interface InspectorSectionProps {
   node: WorkflowNode;

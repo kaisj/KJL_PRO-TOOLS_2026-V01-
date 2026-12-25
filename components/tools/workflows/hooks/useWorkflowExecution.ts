@@ -140,6 +140,7 @@ export function useWorkflowExecution({
           'AutoCAD est déconnecté. Activez le mode Simulation ou connectez AutoCAD.',
           'warning'
         );
+        return;
       }
 
       const controller = new AbortController();

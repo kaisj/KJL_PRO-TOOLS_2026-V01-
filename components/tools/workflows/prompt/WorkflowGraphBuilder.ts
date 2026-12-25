@@ -7,6 +7,7 @@ import type {
   WorkflowNodeType,
 } from '../workflowTypes';
 import type { DistilledWorkflowStep } from './promptMappingTypes';
+import { DXF_ENTITY_FILTER_OPTIONS } from '../workflowDxfEntities';
 import { TextNormalizer } from './TextNormalizer';
 import type { IntentMatch, WorkflowPromptChip } from './types';
 

@@ -1013,6 +1013,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
           }
         }
       } else if (ev.key === 'Escape') {
+        setThemePopoverOpen(false);
         setQuickAddMenu(null);
         setWireDraft(null);
         setMarquee(null);
@@ -1045,6 +1046,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
 
   const handleCanvasPointerDown = (ev: React.PointerEvent<HTMLDivElement>) => {
     if (ev.button !== 0 && ev.button !== 1) return;
+    setThemePopoverOpen(false);
     setQuickAddMenu(null);
 
     const startMarquee = ev.button === 0 && (toolMode === 'select' || ev.shiftKey);
@@ -1306,7 +1308,7 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
               strokeWidth = 2.4;
               opacity = 0.95;
             } else if (state === 'skipped') {
-              strokeColor = '#94a3b8';
+              strokeColor = canvasPalette.wireIdle;
               dashArray = '4 4';
               opacity = 0.38;
             } else if (state === 'error') {
@@ -2006,6 +2008,13 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
         }}
       />
 
+      <WorkflowThemePopover
+        open={themePopoverOpen}
+        prefs={themePrefs}
+        onChange={handleThemePrefsChange}
+        onClose={() => setThemePopoverOpen(false)}
+      />
+
       {/* Bottom-Left Canvas Controls */}
       <div
         data-wf-help="canvas-controls"
@@ -2044,8 +2053,8 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
           aria-pressed={snapToGrid}
           title={
             snapToGrid
-              ? 'Magnétisme grille 20 px activé (maintenir Alt pour désactiver temporairement)'
-              : 'Activer le magnétisme grille 20 px et les guides d’alignement'
+              ? 'Magnétisme activé (maintenir Alt pour désactiver temporairement)'
+              : 'Activer le magnétisme et les guides d’alignement'
           }
           className={`px-2 py-1.5 rounded-lg text-[11px] font-medium flex items-center gap-1 whitespace-nowrap transition-colors ${
             snapToGrid
@@ -2054,7 +2063,23 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
           }`}
         >
           <Magnet size={13} />
-          Grille
+          Aimant
+        </button>
+        <button
+          type="button"
+          onClick={() => setThemePopoverOpen((open) => !open)}
+          aria-expanded={themePopoverOpen}
+          data-wf-theme-toggle="true"
+          data-wf-help="canvas-style"
+          title="Choisir un thème et un motif de fond"
+          className={`px-2 py-1.5 rounded-lg text-[11px] font-medium flex items-center gap-1 whitespace-nowrap transition-colors ${
+            themePopoverOpen
+              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+              : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+          }`}
+        >
+          <Palette size={13} />
+          Thème
         </button>
         <div className="w-px h-4 bg-slate-200 dark:bg-slate-800 mx-0.5" />
         <button

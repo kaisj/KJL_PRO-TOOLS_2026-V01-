@@ -181,10 +181,13 @@ watchdog_daemon.start()
 class BridgeServer:
     """OOP bootstrap for the local Flask+AutoCAD bridge server (behavior-preserving)."""
 
-    def __init__(self, flask_app, host: str | None = None, port: int = 5000):
+    def __init__(self, flask_app, host: str | None = None, port: int | None = None):
         self.app = flask_app
         self.host = host or os.environ.get("KJL_HOST", "127.0.0.1")
-        self.port = port
+        try:
+            self.port = int(port if port is not None else os.environ.get("KJL_PORT", "5000"))
+        except (TypeError, ValueError):
+            self.port = 5000
 
     def log_startup(self) -> None:
         print_banner()
