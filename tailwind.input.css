@@ -1,3 +1,11 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 @source "./";
+@source not "./.kjl_cache";
+@source not "./workspaces";
+@source not "./library_source";
+@source not "./acad_plugin";
+@source not "./backend";
+@source not "./cad_backend";
+@source not "./tests";
+@source not "./.pydeps_linux";

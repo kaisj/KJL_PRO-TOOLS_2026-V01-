@@ -39,7 +39,6 @@ public sealed class ApiException : Exception
 public sealed class BridgeRuntime
 {
     private readonly Dispatcher _uiDispatcher;
-    private readonly ConcurrentQueue<Action> _idleQueue = new();
     private readonly ConcurrentQueue<Action<Document>> _cmdContextQueue = new();
     private readonly HashSet<IntPtr> _hookedDocs = new();
     private readonly HashSet<IntPtr> _hookedDbs = new();
@@ -47,6 +46,7 @@ public sealed class BridgeRuntime
     private readonly HashSet<string> _activeCommands = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<object> _recentCommands = new();
     private int _activeSaveCount;
+    private int _refreshingSnapshot;
     private long _lastIdleRefreshTick;
     private int _activePort = PluginEntry.DefaultPort;
     private readonly string _exePath = ResolveExePath();
@@ -192,7 +192,7 @@ public sealed class BridgeRuntime
             }
             catch (Autodesk.AutoCAD.Runtime.Exception acadEx) when (IsTransientLockOrBusy(acadEx))
             {
-                ScheduleRetry(TryExecute, 80);
+                ScheduleRetry(TryExecute, 120);
             }
             catch (ApiException apiEx)
             {
@@ -326,10 +326,9 @@ public sealed class BridgeRuntime
 
     private void ScheduleRetry(Action action, int delayMs)
     {
-        _idleQueue.Enqueue(action);
         var timer = new DispatcherTimer(DispatcherPriority.Background, _uiDispatcher)
         {
-            Interval = TimeSpan.FromMilliseconds(delayMs)
+            Interval = TimeSpan.FromMilliseconds(Math.Max(50, delayMs))
         };
         timer.Tick += (_, _) =>
         {
@@ -344,7 +343,6 @@ public sealed class BridgeRuntime
         var status = ex.ErrorStatus;
         return status == Autodesk.AutoCAD.Runtime.ErrorStatus.LockViolation
             || status == Autodesk.AutoCAD.Runtime.ErrorStatus.LockConflict
-            || status == Autodesk.AutoCAD.Runtime.ErrorStatus.NotApplicable
             || status == Autodesk.AutoCAD.Runtime.ErrorStatus.Vetoed;
     }
 
@@ -367,13 +365,11 @@ public sealed class BridgeRuntime
 
     private void OnApplicationIdle(object? sender, EventArgs e)
     {
-        while (_idleQueue.TryDequeue(out var pending))
-        {
-            try { pending(); } catch { /* handled inside TryExecute */ }
-        }
+        if (IsBusyOrSaving)
+            return;
 
         var now = CadHelpers.GetTickCount64();
-        if (now - _lastIdleRefreshTick >= 800)
+        if (now - _lastIdleRefreshTick >= 1000)
         {
             _lastIdleRefreshTick = now;
             RefreshSnapshot();
@@ -467,8 +463,21 @@ public sealed class BridgeRuntime
 
     public void RefreshSnapshot()
     {
+        if (Interlocked.CompareExchange(ref _refreshingSnapshot, 1, 0) != 0)
+            return;
+
         try
         {
+            List<string> cmds;
+            bool saving;
+            lock (_eventLock)
+            {
+                cmds = _activeCommands.ToList();
+                saving = _activeSaveCount > 0;
+            }
+            bool busy = saving || cmds.Count > 0;
+
+            var prev = _snapshot;
             var dm = AcadApp.DocumentManager;
             var activeDoc = dm.MdiActiveDocument;
             var openDocs = new List<OpenDrawingInfo>();
@@ -482,35 +491,53 @@ public sealed class BridgeRuntime
             {
                 activeName = Path.GetFileName(activeDoc.Name);
                 activePath = activeDoc.Database?.Filename ?? activeDoc.Name ?? "";
-                try
+                bool sameActiveDoc = string.Equals(prev.document_path, activePath, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(prev.active_document, activeName, StringComparison.OrdinalIgnoreCase);
+
+                if (saving)
                 {
-                    var db = activeDoc.Database;
-                    if (db != null)
-                    {
-                        using var tr = db.TransactionManager.StartOpenCloseTransaction();
-                        if (tr.GetObject(db.Clayer, OpenMode.ForRead) is LayerTableRecord ltr)
-                        {
-                            activeLayer = ltr.Name ?? "0";
-                        }
-                        tr.Commit();
-                    }
+                    activeLayer = sameActiveDoc ? prev.active_layer : "0";
                 }
-                catch
+                else
                 {
-                    activeLayer = "0";
+                    try
+                    {
+                        var db = activeDoc.Database;
+                        if (db != null)
+                        {
+                            using var tr = db.TransactionManager.StartOpenCloseTransaction();
+                            if (tr.GetObject(db.Clayer, OpenMode.ForRead) is LayerTableRecord ltr)
+                            {
+                                activeLayer = ltr.Name ?? "0";
+                            }
+                            tr.Commit();
+                        }
+                    }
+                    catch
+                    {
+                        activeLayer = sameActiveDoc && !string.IsNullOrEmpty(prev.active_layer) ? prev.active_layer : "0";
+                    }
                 }
 
-                try
+                // Never call Editor.SelectImplied() while a command or save is active.
+                if (busy)
                 {
-                    var sel = activeDoc.Editor?.SelectImplied();
-                    if (sel != null && sel.Status == Autodesk.AutoCAD.EditorInput.PromptStatus.OK && sel.Value != null)
-                    {
-                        selectionCount = sel.Value.Count;
-                    }
+                    selectionCount = sameActiveDoc ? prev.selection_count : 0;
                 }
-                catch
+                else
                 {
-                    selectionCount = 0;
+                    try
+                    {
+                        var sel = activeDoc.Editor?.SelectImplied();
+                        if (sel != null && sel.Status == Autodesk.AutoCAD.EditorInput.PromptStatus.OK && sel.Value != null)
+                        {
+                            selectionCount = sel.Value.Count;
+                        }
+                    }
+                    catch
+                    {
+                        selectionCount = 0;
+                    }
                 }
             }
 
@@ -520,14 +547,6 @@ public sealed class BridgeRuntime
                 var docPath = doc.Database?.Filename ?? doc.Name ?? "";
                 bool isActive = activeDoc != null && doc.UnmanagedObject == activeDoc.UnmanagedObject;
                 openDocs.Add(new OpenDrawingInfo(docName, docPath, isActive));
-            }
-
-            List<string> cmds;
-            bool saving;
-            lock (_eventLock)
-            {
-                cmds = _activeCommands.ToList();
-                saving = _activeSaveCount > 0;
             }
 
             string cadState = saving
@@ -558,6 +577,10 @@ public sealed class BridgeRuntime
         catch
         {
             // Keep last valid snapshot if AutoCAD is transiently mid-transition.
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _refreshingSnapshot, 0);
         }
     }
 

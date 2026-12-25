@@ -470,7 +470,7 @@ public sealed class CadDocumentOps
             var maximum = new Point3d(center.X + halfW, center.Y + halfH, center.Z);
 
             doc.Editor.SetImpliedSelection(new[] { entId });
-            doc.Editor.Command("_.ZOOM", "_W", minimum, maximum);
+            CadHelpers.ZoomDocumentToWindow(doc, minimum, maximum);
             doc.Editor.Regen();
             return new { success = true, handle };
         }, bringToFront: true);
@@ -656,8 +656,8 @@ public sealed class CadDocumentOps
             double halfH = Math.Max((maxY - minY) * 0.65, 2.0);
 
             doc.Editor.SetImpliedSelection(new[] { newId });
-            doc.Editor.Command(
-                "_.ZOOM", "_W",
+            CadHelpers.ZoomDocumentToWindow(
+                doc,
                 new Point3d(cx - halfW, cy - halfH, vertices[0].z),
                 new Point3d(cx + halfW, cy + halfH, vertices[0].z)
             );

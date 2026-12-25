@@ -775,4 +775,35 @@ public static class CadHelpers
             // Never abort a CAD command due to focus management
         }
     }
+
+    /// <summary>
+    /// Zooms the active viewport to the given window bounds using ViewTableRecord
+    /// so it works safely from application context without calling Editor.Command("_.ZOOM").
+    /// </summary>
+    public static void ZoomDocumentToWindow(Document doc, Point3d minPt, Point3d maxPt)
+    {
+        try
+        {
+            var center = new Point3d(
+                (minPt.X + maxPt.X) * 0.5,
+                (minPt.Y + maxPt.Y) * 0.5,
+                (minPt.Z + maxPt.Z) * 0.5);
+            double width = Math.Abs(maxPt.X - minPt.X);
+            double height = Math.Abs(maxPt.Y - minPt.Y);
+            using var view = doc.Editor.GetCurrentView();
+            double currentAspect = view.Height > 1e-9 ? (view.Width / view.Height) : 1.6;
+            double safeAspect = Math.Max(currentAspect, 0.25);
+            double targetH = Math.Max(height, width / safeAspect);
+            targetH = Math.Max(targetH, 1.0);
+            view.Target = center;
+            view.CenterPoint = Point2d.Origin;
+            view.Height = targetH;
+            view.Width = targetH * safeAspect;
+            doc.Editor.SetCurrentView(view);
+        }
+        catch
+        {
+            // Keep bridge resilient if view cannot be updated transiently.
+        }
+    }
 }

@@ -870,7 +870,7 @@ public sealed class CadBlockOps
                 var maxX = new Point3d(centerX.X + halfSizeX, centerX.Y + halfSizeX, centerX.Z);
 
                 doc.Editor.SetImpliedSelection(CadHelpers.EmptyArray<ObjectId>());
-                doc.Editor.Command("_.ZOOM", "_W", minX, maxX);
+                CadHelpers.ZoomDocumentToWindow(doc, minX, maxX);
                 doc.Editor.Regen();
                 return new { success = true, handle, isXref = true };
             }
@@ -913,7 +913,7 @@ public sealed class CadBlockOps
             var maximum = new Point3d(center.X + halfSize, center.Y + halfSize, center.Z);
 
             doc.Editor.SetImpliedSelection(new[] { instanceId });
-            doc.Editor.Command("_.ZOOM", "_W", minimum, maximum);
+            CadHelpers.ZoomDocumentToWindow(doc, minimum, maximum);
             doc.Editor.Regen();
             return new { success = true, handle };
         });

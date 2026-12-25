@@ -226,6 +226,30 @@ function waitForFile(filePath, timeoutMs = 15000) {
   });
 }
 
+function runTailwindBuildOnce(tailwindEntry, inputPath, tempOutputPath) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [
+      tailwindEntry,
+      '-i', inputPath,
+      '-o', tempOutputPath,
+    ], { stdio: 'inherit', env: process.env });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code === 0) resolve();
+      else reject(new Error(`Tailwind CSS a échoué (code ${code}).`));
+    });
+  });
+}
+
+function replaceFileAtomically(tempPath, targetPath) {
+  try {
+    fs.renameSync(tempPath, targetPath);
+  } catch {
+    fs.copyFileSync(tempPath, targetPath);
+    try { fs.rmSync(tempPath, { force: true }); } catch {}
+  }
+}
+
 async function launchTailwind() {
   const tailwindEntry = path.resolve('./node_modules/@tailwindcss/cli/dist/index.mjs');
   const inputPath = path.resolve('./tailwind.input.css');
@@ -239,9 +263,22 @@ async function launchTailwind() {
     );
   }
 
-  // Ensure Vite does not serve a stale generated stylesheet while Tailwind starts.
-  try { fs.rmSync(outputPath, { force: true }); } catch {}
+  // Build to a temp file and atomically replace so Vite/HMR never sees a missing stylesheet.
+  const cacheDir = path.resolve('./.kjl_cache');
+  fs.mkdirSync(cacheDir, { recursive: true });
+  const tempOutputPath = path.join(cacheDir, `tailwind.generated.${process.pid}.css`);
   console.log('[Tailwind] Generating utility CSS and watching source files...');
+  try {
+    await runTailwindBuildOnce(tailwindEntry, inputPath, tempOutputPath);
+    if (fs.existsSync(tempOutputPath)) {
+      replaceFileAtomically(tempOutputPath, outputPath);
+    }
+  } catch (err) {
+    try { fs.rmSync(tempOutputPath, { force: true }); } catch {}
+    if (!fs.existsSync(outputPath)) throw err;
+    console.warn('[Tailwind] Initial build warning (keeping existing stylesheet):', err?.message || err);
+  }
+
   tailwindProcess = spawn(process.execPath, [
     tailwindEntry,
     '-i', inputPath,
