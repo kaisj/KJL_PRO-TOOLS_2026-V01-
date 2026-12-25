@@ -2008,13 +2008,6 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
         }}
       />
 
-      <WorkflowThemePopover
-        open={themePopoverOpen}
-        prefs={themePrefs}
-        onChange={handleThemePrefsChange}
-        onClose={() => setThemePopoverOpen(false)}
-      />
-
       {/* Bottom-Left Canvas Controls */}
       <div
         data-wf-help="canvas-controls"
@@ -2064,22 +2057,6 @@ const WorkflowGraphCanvas: React.FC<WorkflowGraphCanvasProps> = ({
         >
           <Magnet size={13} />
           Aimant
-        </button>
-        <button
-          type="button"
-          onClick={() => setThemePopoverOpen((open) => !open)}
-          aria-expanded={themePopoverOpen}
-          data-wf-theme-toggle="true"
-          data-wf-help="canvas-style"
-          title="Choisir un thème et un motif de fond"
-          className={`px-2 py-1.5 rounded-lg text-[11px] font-medium flex items-center gap-1 whitespace-nowrap transition-colors ${
-            themePopoverOpen
-              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-              : 'text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-          }`}
-        >
-          <Palette size={13} />
-          Thème
         </button>
         <div className="w-px h-4 bg-slate-200 dark:bg-slate-800 mx-0.5" />
         <button
